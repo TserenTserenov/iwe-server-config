@@ -33,7 +33,8 @@ run() { bash "$SCRIPT" "$@" >/dev/null; }
 count() { [ ! -f "$CALLS" ] && echo 0 || grep -c '^\(0\|1\)|' "$CALLS"; }
 run failure "$P"
 [ "$(count)" -eq 1 ] && [ -s "$STATE/announced-at" ]
-grep -q '^1|проверить сервер LMS' "$CALLS"
+grep -q '^1|проверить сервер LMS и сообщить его администратору' "$CALLS"
+grep -q '^Что делать: проверить сервер LMS и сообщить его администратору' "$CALLS"
 run failure "$C"
 [ "$(count)" -eq 1 ]
 echo "$(( $(date +%s) - 21601 ))" > "$STATE/announced-at"
@@ -61,4 +62,16 @@ run failure "$P"
 before=$(count)
 run failure "$P"
 [ "$(count)" -eq "$before" ] && [ -s "$STATE/announced-at" ]
+# Unknown causes must still give a concrete pilot action, in metadata and text.
+rm -rf "$STATE"
+echo auto > "$RESULT"
+printf '#!/bin/bash\necho "unclassified failure"\n' > "$T/bin/journalctl"
+: > "$CALLS"
+run failure "$P"
+[ "$(count)" -eq 1 ]
+grep -q '^1|открыть новую беседу с Claude' "$CALLS"
+grep -q '^Что делать: открыть новую беседу с Claude' "$CALLS"
+run success "$P"
+[ "$(count)" -eq 2 ]
+grep -q '^0|пока ничего|✅' "$CALLS"
 echo 'payment delivery: first/repeat/recovery, 4 failures, durable deferral and team isolation passed'

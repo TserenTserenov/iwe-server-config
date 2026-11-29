@@ -81,7 +81,7 @@ exit "${NOTIFY_RC:-0}"
         self.seed_urgent()
         result = self.run_alert(OUTCOME="sent")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1|Что делать:", self.calls())
+        self.assertIn("1|Что делать: открыть новую беседу", self.calls())
         self.assertTrue((self.state / (self.unit + ".urgent")).is_file())
         self.assertNotIn("raw-curl", self.calls())
 

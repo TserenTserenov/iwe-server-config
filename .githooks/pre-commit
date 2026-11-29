@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# WP-625: validate staged urgent notifications before other hooks unset GIT_INDEX_FILE.
+ACTION_REPO=$(git rev-parse --show-toplevel) || exit 1
+bash "$ACTION_REPO/.githooks/urgent-action-check" || exit 1
