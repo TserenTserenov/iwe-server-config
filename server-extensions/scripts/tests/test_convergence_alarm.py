@@ -354,11 +354,21 @@ class MainTest(unittest.TestCase):
 
     def test_gateway_outcomes_are_not_counted_as_delivered(self):
         # Only a direct send confirmed by Telegram counts; a gateway verdict here means the flag was ignored.
-        for outcome in ("sent", "deferred", "quarantined", "not-sent", "direct-failed"):
+        for outcome in ("sent", "quarantined", "not-sent", "direct-failed"):
             with self.subTest(outcome=outcome):
                 self.state.unlink(missing_ok=True)
                 self.fake_notify(f'echo "iwe-notify: outcome={outcome}"')
                 self.assert_not_delivered()
+
+    def test_durable_digest_acceptance_does_not_repeat_the_episode(self):
+        self.fake_notify('echo "iwe-notify: outcome=deferred"')
+        self.main()
+        self.assertEqual(self.main(), 0)
+        state = json.loads(self.state.read_text())["a"]
+        self.assertTrue(state["alerted"])
+        self.assertEqual(state["last_delivery"], "deferred")
+        self.fake_notify('echo unexpected-call >&2; exit 1')
+        self.assertEqual(self.main(), 0)
 
     def test_message_without_any_outcome_is_not_counted_as_sent(self):
         self.fake_notify("exit 0")  # an old iwe-notify without --direct dies on the flag before any outcome

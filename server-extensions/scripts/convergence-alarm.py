@@ -372,9 +372,9 @@ DELIVERED_OUTCOME = "direct-sent"
 
 
 def send_telegram(notify, secrets, text):
-    """Send `text` with `iwe-notify --direct`, the bot keys sourced from `secrets`; True when delivered.
+    """Send `text` with `iwe-notify --direct`; return the accepted route or False on failure.
 
-    Only `direct-sent` (Telegram answered ok:true) counts: not-sent (no keys), direct-failed or no
+    A confirmed `direct-sent` or durable `deferred` counts as policy acceptance: not-sent (no keys), direct-failed or no
     outcome line at all keep the episode unsent, retried on the next run. The secrets file is sourced
     with its stdout sent to stderr, so nothing but iwe-notify can print an outcome line; the last such
     line wins. A send that went out and then failed late (outcome direct-sent, non-zero exit) is
@@ -393,11 +393,11 @@ def send_telegram(notify, secrets, text):
         return False
     outcome = next((line[len(OUTCOME_PREFIX):] for line in reversed(proc.stdout.splitlines())
                     if line.startswith(OUTCOME_PREFIX)), "")
-    if outcome == DELIVERED_OUTCOME:
+    if outcome == DELIVERED_OUTCOME or (outcome == "deferred" and proc.returncode == 0):
         if proc.returncode != 0:
             print(f"convergence-alarm: iwe-notify exited {proc.returncode} after outcome {outcome}; counted as delivered",
                   file=sys.stderr)
-        return True
+        return outcome
     print(f"convergence-alarm: message not delivered (outcome: {outcome or 'none'}, exit {proc.returncode}): "
           f"{proc.stderr.strip()[-300:]} - episode stays unsent", file=sys.stderr)
     return False
@@ -485,12 +485,13 @@ def main():
     elif in_quiet_hours(now, args.quiet_from, args.quiet_to):
         log_messages(now, "deferred (quiet hours)", pending)
         status = 0
-    elif send_telegram(args.notify, args.secrets, "🔄 Сходимость git, Мак\n\n" + "\n\n".join(t for _, t in pending)):
+    elif outcome := send_telegram(args.notify, args.secrets, "🔄 Сходимость git, Мак\n\n" + "\n\n".join(t for _, t in pending)):
         for path, _ in pending:
             if path in state:
                 state[path]["alerted"] = True
                 state[path]["last_alert"] = now.isoformat()
-        log_messages(now, "sent", pending)
+                state[path]["last_delivery"] = outcome
+        log_messages(now, "digest" if outcome == "deferred" else "sent", pending)
         status = 0
     else:
         log_messages(now, "send failed, retried next run", pending)
