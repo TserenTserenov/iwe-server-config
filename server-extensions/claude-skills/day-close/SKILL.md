@@ -260,8 +260,9 @@ bash ${GOV_REPO_ROOT:?}/scripts/ledger-append.sh day "$IWE_CLOSE_DATE" pilot_ans
 
 ```bash
 DC_CONTEXT=$(bash "$HOME/IWE/.iwe-runtime/day-close-interactive.sh" --context '<токен из шага 0.5>') || exit 1; eval "$DC_CONTEXT"
-bash ${GOV_REPO_ROOT:?}/scripts/ledger-append.sh day "$IWE_CLOSE_DATE" conversational_close_done '{"source":"interactive-skill","handoff":"pilot_free"}'
+bash ${GOV_REPO_ROOT:?}/scripts/ledger-append.sh day "$IWE_CLOSE_DATE" conversational_close_done '{"source":"interactive-skill","handoff":"pilot_free"}' day-close --dedup-by-kind
 ```
+`--dedup-by-kind` (РП-561 Ф91): в воскресенье ту же отметку может раньше записать закрытие недели — одна отметка на день, повтора нет.
 
 ---
 

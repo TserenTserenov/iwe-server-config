@@ -112,6 +112,36 @@ check "note-publication --repo: exit code" "0" "$RC"
 check "note-publication --repo: receipt recorded for the named repository" "1" \
   "$(grep -c "^publication_receipt_v2: .*\"repo\":\"DS-strategy\".*\"source_commit\":\"$GOV_SHA\"" "$SEM" || true)"
 
+echo "== F93 audit (29.11): the other per-command flags are refused outside their readers =="
+# Before the fix note-file accepted each of these with exit 0 and claimed the path.
+refused_flag() {  # refused_flag <label> <expected refusal text> <flag args...>
+  local label="$1" needle="$2"; shift 2
+  local path="audit-${label//[^a-z]/}.md"
+  echo draft > "$GOV/$path"
+  local before; before=$(sem_hash)
+  OUT=$(guard note-file "$path" "$@" --agent fixture --slug repoflag 2>&1); RC=$?
+  check "note-file $label: refused with code 1" "1" "$RC"
+  contains "note-file $label: names its readers" "$needle" "$OUT"
+  check "note-file $label: semaphore unchanged" "$before" "$(sem_hash)"
+}
+refused_flag "--source-checkout" "--source-checkout и --branch применимы только к note-commit" --source-checkout "$GOV"
+refused_flag "--branch" "--source-checkout и --branch применимы только к note-commit" --branch main
+refused_flag "--target-ref" "--target-ref и --claim-source применимы только к note-publication" --target-ref refs/heads/main
+refused_flag "--claim-source" "--target-ref и --claim-source применимы только к note-publication" --claim-source "$GOV_SHA"
+refused_flag "--expected-hash" "--expected-hash и --expected-absent применимы только к wp-context-guarded-edit" --expected-hash deadbeef
+refused_flag "--expected-absent" "--expected-hash и --expected-absent применимы только к wp-context-guarded-edit" --expected-absent
+refused_flag "--token" "--token применим только к check-hot-lock и unlock-hot-file" --token abc
+OUT=$(guard check-hot-lock some/path.md --token abc --agent fixture --slug repoflag 2>&1)
+case "$OUT" in
+  *"--token применим только"*) check "check-hot-lock --token not refused by the scope check" "passed" "refused" ;;
+  *) check "check-hot-lock --token not refused by the scope check" "passed" "passed" ;;
+esac
+OUT=$(guard note-publication "$GOV_SHA" --repo DS-strategy --target-ref refs/heads/main --agent fixture --slug repoflag 2>&1)
+case "$OUT" in
+  *"--target-ref и --claim-source применимы только"*) check "note-publication --target-ref not refused by the scope check" "passed" "refused" ;;
+  *) check "note-publication --target-ref not refused by the scope check" "passed" "passed" ;;
+esac
+
 if [ "$FAILURES" -gt 0 ]; then
   echo "FAILED: $FAILURES check(s)"
   exit 1

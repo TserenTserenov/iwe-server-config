@@ -142,6 +142,19 @@ bash ~/IWE/DS-my-strategy/scripts/ledger-append.sh week "$WEEK" week_summary "$S
 
 Сказать пилоту: **«Ты свободен, дальше довожу закрытие недели сам»** — и продолжить Часть Б (сбор данных, метрики, платформенные шаги, верификация, коммит) без дальнейшего участия пилота.
 
+**Правило воскресенья (РП-561 Ф91, таблица тактов `docs/orz-pipeline-registry.yaml`, TACT-04 `sunday_rule_2026_11_29`).** В воскресенье разговорную часть закрытия дня поглощает закрытие недели, поэтому отметку дня `conversational_close_done` пишет этот шаг. Закрытие недели в воскресенье отмечает сегодняшний день, в понедельник — вчерашнее воскресенье, в другие дни ничего не пишет. Закрытие дня пишет ту же отметку тоже с `--dedup-by-kind`, поэтому в каком бы порядке они ни прошли, отметка за день одна. Ограничение: сверка идёт по журналу своей машины и опубликованному; неопубликованную отметку с другой машины она не видит.
+
+```bash
+SUNDAY=$(python3 -c '
+from datetime import date, timedelta
+t = date.today()
+print({7: t, 1: t - timedelta(days=1)}.get(t.isoweekday(), ""))')
+if [ -n "$SUNDAY" ]; then
+  bash ~/IWE/DS-my-strategy/scripts/ledger-append.sh day "$SUNDAY" conversational_close_done \
+    '{"source":"week-close","handoff":"pilot_free","absorbed_by":"week_close"}' week-close --dedup-by-kind
+fi
+```
+
 ---
 
 ## ЧАСТЬ Б. Полное закрытие (агент один, без пилота)

@@ -5492,6 +5492,7 @@ ABANDON_PREPARED=0
 ABANDON_ACK=0
 ABANDON_SOURCE_COMMITS=()
 PUBLICATION_TARGET_REF="refs/heads/main"
+PUBLICATION_TARGET_REF_SET=0
 CLAIM_SOURCE_ARG=""
 EXPECTED_HASH=""
 EXPECTED_ABSENT=0
@@ -5588,7 +5589,7 @@ while [[ $# -gt 0 ]]; do
       REPO_ARG="$2"; shift 2 ;;
     --target-ref)
       [[ $# -ge 2 && -n "$2" ]] || fail "--target-ref требует значение" 1
-      PUBLICATION_TARGET_REF="$2"; shift 2 ;;
+      PUBLICATION_TARGET_REF="$2"; PUBLICATION_TARGET_REF_SET=1; shift 2 ;;
     --claim-source)
       [[ $# -ge 2 && "$2" =~ ^[0-9a-f]{40,64}$ ]] || fail "--claim-source требует полный SHA коммита" 1
       CLAIM_SOURCE_ARG="$2"; shift 2 ;;
@@ -5771,6 +5772,21 @@ if [ -n "$REPO_ARG" ] && [ "$CMD" != "note-commit" ] && [ "$CMD" != "note-public
     fail "note-file не принимает --repo: репозиторий заявки берётся из пути или из текущего каталога, ключ ничего не менял. Будущий файл: запусти из каталога репозитория '${REPO_ARG}' и передай путь относительно него: (cd <каталог репозитория> && session-guard.sh note-file <путь> ...); существующий файл можно передать абсолютным путём; пакет путей: --paths-from0 <файл> --repo-root <корень репозитория>" 1
   fi
   fail "--repo применим только к note-commit и note-publication" 1
+fi
+# WP-561 F93 audit (29.11): a sandbox probe found seven more per-command flags
+# that every other command dropped with exit 0 (note-file claimed the path as
+# if the flag were absent). Same WP-7 Ф83 contract, one check per reader set.
+if { [ -n "$SOURCE_CHECKOUT_ARG" ] || [ -n "$BRANCH_ARG" ]; } && [ "$CMD" != "note-commit" ]; then
+  fail "--source-checkout и --branch применимы только к note-commit" 1
+fi
+if { [ "$PUBLICATION_TARGET_REF_SET" -eq 1 ] || [ -n "$CLAIM_SOURCE_ARG" ]; } && [ "$CMD" != "note-publication" ]; then
+  fail "--target-ref и --claim-source применимы только к note-publication" 1
+fi
+if { [ -n "$EXPECTED_HASH" ] || [ "$EXPECTED_ABSENT" -eq 1 ]; } && [ "$CMD" != "wp-context-guarded-edit" ]; then
+  fail "--expected-hash и --expected-absent применимы только к wp-context-guarded-edit" 1
+fi
+if [ -n "$HOT_LOCK_TOKEN" ] && [ "$CMD" != "check-hot-lock" ] && [ "$CMD" != "unlock-hot-file" ]; then
+  fail "--token применим только к check-hot-lock и unlock-hot-file" 1
 fi
 if { [ "$HEAL_APPLY" -eq 1 ] || [ "$HEAL_DISCARD_UNPUBLISHED" -eq 1 ]; } && [ "$CMD" != "heal" ]; then
   fail "--apply и --discard-unpublished применимы только к heal" 1
