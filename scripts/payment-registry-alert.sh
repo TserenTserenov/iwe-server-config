@@ -29,34 +29,30 @@ case "$unit" in
   *) echo "неизвестная служба: $unit" >&2; exit 2 ;;
 esac
 
-# Only the personal chat decides success: a failed team copy must not re-announce.
-send_direct() {
-  send_tg "${TELEGRAM_CHAT_ID}" "$1" || return 1
-  if [ -n "${TELEGRAM_TEAM_CHAT_ID:-}" ]; then
-    send_tg "${TELEGRAM_TEAM_CHAT_ID}" "$1" || echo "не доставлено в командный чат" >&2
-  fi
+# The personal delivery goes through the shared rule once. A team copy does not
+# decide whether the personal incident was accepted, and never retries it.
+notify_personal() {
+  local text="$1" needs="$2" action="$3" route="${4:-gateway}" notify out rc=0
+  local flags=()
+  [ "$route" != direct ] || flags+=(--direct)
+  notify="${IWE_NOTIFY_BIN:-${HOME:-/home/tseren}/IWE/scripts/iwe-notify}"
+  [ -x "$notify" ] || { echo "iwe-notify unavailable" >&2; return 1; }
+  out=$(TELEGRAM_NEEDS_DECISION="$needs" TELEGRAM_ACTION="$action" \
+    "$notify" ${flags[@]+"${flags[@]}"} --source iwe-failure-alert -- "$text") || rc=$?
+  echo "$out"
+  [ "$rc" = 0 ] || return 1
+  case "$out" in
+    "iwe-notify: outcome=sent"|"iwe-notify: outcome=direct-sent"|"iwe-notify: outcome=deferred") return 0 ;;
+  esac
+  return 1
 }
 
-send_tg() {
+send_team() {
+  [ -n "${TELEGRAM_TEAM_CHAT_ID:-}" ] || return 0
   curl -s --fail --max-time 10 -X POST \
     "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-    -d "chat_id=$1" --data-urlencode "text=$2" > /dev/null
-}
-
-# repeat_via_gateway <text>: the shared gateway (iwe-tg, source iwe-failure-alert,
-# channel "decision" without TELEGRAM_NEEDS_DECISION) puts the repeat into the
-# digest, or delivers it live itself where no digest is read on the host. Either
-# outcome is a delivery; a refusal (no gateway, quarantine, failed digest write)
-# returns 1 and the caller sends it directly as before.
-repeat_via_gateway() {
-  command -v iwe-tg >/dev/null 2>&1 || return 1
-  local out
-  out=$(iwe-tg --source iwe-failure-alert "$1" 2>&1) || { echo "шлюз отказал: $out" >&2; return 1; }
-  case "$out" in
-    *"iwe-tg: outcome=deferred"*|*"iwe-tg: outcome=sent"*) return 0 ;;
-  esac
-  echo "шлюз не подтвердил доставку, отправляю сам: $out" >&2
-  return 1
+    -d "chat_id=${TELEGRAM_TEAM_CHAT_ID}" --data-urlencode "text=$1" > /dev/null \
+    || echo "не доставлено в командный чат" >&2
 }
 
 # Duration in Russian without declension traps: "2 ч 15 мин", "40 мин".
@@ -118,13 +114,14 @@ if [ "$mode" = "failure" ]; then
 Причина: ${cause%%|*}.
 Данные, как правило, не теряются: после восстановления обмен догонит их сам.
 Что делать: ${cause#*|}.
-Следующее сообщение в чат: при восстановлении. Пока простой длится, раз в $((repeat_sec / 3600)) ч — строка в утренней сводке."
-  if [ "$announced_at" -gt 0 ] && repeat_via_gateway "$text"; then
-    echo "$now" > "$state_dir/announced-at"
-    exit 0
+Сообщу, когда обмен восстановится. Пока простой длится, раз в $((repeat_sec / 3600)) ч — строка в утренней сводке."
+  if [ "$announced_at" -gt 0 ]; then
+    notify_personal "$text" 0 "пока ничего" || exit 1
+  else
+    notify_personal "$text" 1 "${cause#*|}" direct || exit 1
+    send_team "$text"
   fi
-  # A failed send leaves announced-at untouched, so the next tick retries.
-  send_direct "$text" || exit 1
+  # Failed/ambiguous delivery leaves the incident eligible for the next run.
   echo "$now" > "$state_dir/announced-at"
   exit 0
 fi
@@ -132,6 +129,8 @@ fi
 rm -f "$state_dir/failing/$what"
 [ -z "$(failing_list)" ] || exit 0
 if [ "$announced_at" -gt 0 ]; then
-  send_direct "✅ Платёжный реестр: обмен восстановлен, простой $(human_duration $((now - since))). Отставшие данные подтягиваются штатно." || exit 1
+  text="✅ Платёжный реестр: обмен восстановлен, простой $(human_duration $((now - since))). Отставшие данные подтягиваются штатно."
+  notify_personal "$text" 0 "пока ничего" direct || exit 1
+  send_team "$text"
 fi
 rm -f "$state_dir/announced-at" "$state_dir/since"
