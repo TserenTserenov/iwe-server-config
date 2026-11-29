@@ -23,6 +23,7 @@ case "$*" in
   *ESC_UNKNOWN*) echo '{"guard_version":"2.2","verdict":"escalate","rules_triggered":["R9"],"evidence":[{"line":1,"rule":"R9","text":"q"}],"incoming_links":[]}'; exit 2;;
   *MUTATE*)      printf '\n<!-- external writer touched the card during guard checks -->\n' >> "$1"; echo '{"guard_version":"2.2","verdict":"allow","rules_triggered":[],"evidence":[],"incoming_links":[]}'; exit 0;;
   *GUARD_ERR*)   echo 'usage: archive-section-guard.sh <file> --section ...' >&2; exit 3;;
+  *SLOW*)        sleep 3; echo '{"guard_version":"2.2","verdict":"allow","rules_triggered":[],"evidence":[],"incoming_links":[]}'; exit 0;;
 esac
 echo '{"guard_version":"2.2","verdict":"allow","rules_triggered":[],"evidence":[],"incoming_links":[]}'; exit 0
 G
@@ -258,6 +259,22 @@ reset_rt; mkcard '' $'## Ф1 ✅ GUARD_ERR — broken guard call\nBody.\n\n## Ф
 out=$(run --apply); rc=$?
 assert "$rc" "3" "exit 3"
 assert "$(printf '%s' "$out" | jq_ "'guard.sh error' in d['result'].get('refused','')")" "True" "refusal names the guard error"
+
+echo "scenario 17a (WP-484 Ф299, И-55): a guard timeout leaves only that section in the card, the others still move"
+reset_rt; mkcard '' $'## Ф1 ✅ SLOW — guard runs past its limit\nBody.\n\n## Ф2 ✅ — moves\nBody.\n\n## Ф3 ✅ — pad\nBody.\n\n## Ф4 ✅ — pad\nBody.\n'
+out=$(run --apply --guard-timeout 1); rc=$?
+assert "$rc" "0" "exit 0 (a slow section is not a refusal of the whole move)"
+assert "$(printf '%s' "$out" | jq_ "','.join(d['result']['moved'])")" "Ф2" "the section checked in time moved"
+assert "$(printf '%s' "$out" | jq_ "','.join(u['phase'] for u in d['result']['unchecked_by_time'])")" "Ф1" "the slow section is reported as unchecked by time"
+assert "$(grep -c '^## Ф1 ' "$CARD")" "1" "the slow section stays in the card"
+
+echo "scenario 17b (WP-484 Ф299, И-55): --deadline bounds all guard calls; sections not reached stay and are named"
+reset_rt; mkcard '' $'## Ф1 ✅ SLOW — eats the whole deadline\nBody.\n\n## Ф2 ✅ — not reached\nBody.\n\n## Ф3 ✅ — pad\nBody.\n\n## Ф4 ✅ — pad\nBody.\n'
+out=$(run --apply --guard-timeout 10 --deadline 2); rc=$?
+assert "$rc" "0" "exit 0"
+assert "$(printf '%s' "$out" | jq_ "d['result']['applied']")" "False" "nothing moved"
+assert "$(printf '%s' "$out" | jq_ "d['result']['reason']")" "no candidate passed the guard in time" "reason names time, not the guard verdict"
+assert "$(printf '%s' "$out" | jq_ "','.join(u['phase'] for u in d['result']['unchecked_by_time'])")" "Ф1,Ф2" "both sections reported as unchecked by time"
 
 echo "scenario 18 (review M6): file mode survives the atomic rewrite"
 reset_rt; mkcard '' $'## Ф1 ✅ — pad\nBody.\n\n## Ф2 ✅ — pad\nBody.\n\n## Ф3 ✅ — pad\nBody.\n'; chmod 644 "$CARD"

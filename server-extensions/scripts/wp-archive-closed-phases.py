@@ -43,6 +43,7 @@ is inspected/reconciled; only a completed move can be replayed as a no-op.
 Usage:
   wp-archive-closed-phases.py <WP_NUM> [--governance-repo DIR] [--apply]
         [--keep-last K] [--ostalos-check] [--json] [--guard-timeout SEC]
+        [--deadline SEC]
 Exit: 0 = ok (dry-run report, or applied, or nothing to do)
       1 = usage / card not found
       3 = safety refusal (lock busy, recovery pending, guard unavailable for
@@ -515,7 +516,7 @@ def resolve_runtime_dir(arg, environ, ws: str) -> str:
 
 
 def apply(card: Card, wp: str, cands: list[dict], gov: str, inbox: str, runtime: str,
-          guard_timeout: int, lock_wait: int) -> dict:
+          guard_timeout: int, lock_wait: int, deadline: int = 0) -> dict:
     archive_path = os.path.join(os.path.dirname(card.path), f"WP-{wp}-archive.md")
     lock_dir = os.path.join(runtime, "wp-archive-locks", f"WP-{wp}.lock")
     journal_dir = os.path.join(runtime, "wp-archive-journal")
@@ -538,14 +539,26 @@ def apply(card: Card, wp: str, cands: list[dict], gov: str, inbox: str, runtime:
             if j.get("state") not in ("done", "rolled_back", "aborted_card_changed", "aborted_interrupted"):
                 raise Refusal(f"recovery pending: unfinished journal {f} (state={j.get('state')}) -- complete or inspect it before a new run")
 
-        # guard per section (fail closed: guard missing or timeout -> refuse the whole apply)
-        moved, skipped = [], []
+        # Guard per section. A missing or broken guard refuses the whole apply. A guard
+        # that runs out of time is no verdict for that one section: it stays in the card
+        # and is reported in `unchecked_by_time`, the other sections still move (WP-484
+        # Ф299 / И-55: one slow section used to cancel the whole archive, and the close
+        # step dropped it silently). `deadline` > 0 bounds all guard calls together, so
+        # the move fits the close step's own time limit; sections not reached are
+        # reported the same way.
+        moved, skipped, unchecked = [], [], []
+        started = time.monotonic()
         for c in cands:
-            rc, msg, payload = run_guard(gov, card.path, c["heading"], inbox, guard_timeout)
+            left = deadline - (time.monotonic() - started) if deadline > 0 else guard_timeout
+            if left < 1:
+                unchecked.append({"phase": c["phase"], "reason": f"deadline {deadline}s reached before the guard ran"})
+                continue
+            rc, msg, payload = run_guard(gov, card.path, c["heading"], inbox, int(min(guard_timeout, left)))
             if rc == -1:
                 raise Refusal("archive-section-guard.sh недоступен -- --apply запрещён (dry-run работает)")
             if rc == -2:
-                raise Refusal(msg)
+                unchecked.append({"phase": c["phase"], "reason": msg})
+                continue
             if rc == 3 or (payload or {}).get("verdict") == "error":
                 raise Refusal(f"archive-section-guard.sh error (rc={rc}) for {c['phase']}: {msg[:200]} -- a broken guard call is not a verdict")
             guard_rec = {"exit": rc, "version": (payload or {}).get("guard_version"), "payload": payload}
@@ -560,7 +573,9 @@ def apply(card: Card, wp: str, cands: list[dict], gov: str, inbox: str, runtime:
             else:
                 skipped.append({**c, "guard_exit": rc, "guard_msg": msg, "guard_skip_reason": "block or error"})
         if not moved:
-            return {"applied": False, "moved": [], "skipped_by_guard": skipped, "reason": "no candidate passed the guard"}
+            reason = "no candidate passed the guard in time" if unchecked else "no candidate passed the guard"
+            return {"applied": False, "moved": [], "skipped_by_guard": skipped,
+                    "unchecked_by_time": unchecked, "reason": reason}
 
         # Re-read the card from disk right before deciding what to write: an
         # external writer that ignores the per-WP lock may have changed it since
@@ -663,7 +678,7 @@ def apply(card: Card, wp: str, cands: list[dict], gov: str, inbox: str, runtime:
         atomic_write(jpath, json.dumps(journal, ensure_ascii=False, indent=1))
         return {"applied": True, "moved": [c["phase"] for c in moved],
                 "moved_under_escalation": [c["phase"] for c in moved if (c.get("guard") or {}).get("verdict") == "escalate-overridden-pure-R3"],
-                "skipped_by_guard": skipped,
+                "skipped_by_guard": skipped, "unchecked_by_time": unchecked,
                 "archive": archive_path, "journal": jpath,
                 "card_lines_before": card_before.count("\n") + 1, "card_lines_after": card_after.count("\n") + 1}
     finally:
@@ -695,7 +710,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--keep-last", type=int, default=2, help="never move the last K phase sections (policy, not proof)")
     ap.add_argument("--ostalos-check", action="store_true", help="also report «Осталось» hygiene")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
-    ap.add_argument("--guard-timeout", type=int, default=30)
+    ap.add_argument("--guard-timeout", type=int, default=30, help="limit for one section's guard call")
+    ap.add_argument("--deadline", type=int, default=0,
+                    help="limit for all guard calls together, 0 = none; sections not checked in time stay in the card")
     ap.add_argument("--lock-wait", type=int, default=10)
     ap.add_argument("--runtime-dir", default=None, help="default: $IWE_RUNTIME_DIR, a legacy absolute $IWE_RUNTIME, or $IWE_WORKSPACE/.iwe-runtime")
     a = ap.parse_args(argv)
@@ -703,6 +720,10 @@ def main(argv: list[str]) -> int:
     wp = re.sub(r"^(?i:wp-)", "", a.wp.strip())
     if not wp.isdigit():
         print(f"usage: WP number expected, got {a.wp!r}", file=sys.stderr)
+        return 1
+    if a.guard_timeout < 1 or a.deadline < 0:
+        print(f"usage: --guard-timeout must be >= 1 and --deadline >= 0 (0 = no overall limit), "
+              f"got {a.guard_timeout} and {a.deadline}", file=sys.stderr)
         return 1
     ws = os.environ.get("IWE_WORKSPACE", os.path.expanduser("~/IWE"))
     gov = a.governance_repo or find_governance_repo(ws)
@@ -732,7 +753,7 @@ def main(argv: list[str]) -> int:
         rc = 3
     if a.apply and rc == 0 and report["candidates"]:
         try:
-            report["result"] = apply(card, wp, report["candidates"], gov, inbox, runtime, a.guard_timeout, a.lock_wait)
+            report["result"] = apply(card, wp, report["candidates"], gov, inbox, runtime, a.guard_timeout, a.lock_wait, a.deadline)
         except Refusal as e:
             report["result"] = {"applied": False, "refused": str(e)}
             rc = 3
