@@ -19,7 +19,8 @@ bad() { echo "  ❌ $1 — факт: ${2:-нет данных}"; FAIL=$((FAIL + 
 mkdir -p "$WORK/bin" "$WORK/iwe/DS-strategy/scripts"
 # CURL_BODY: Telegram's reply (default ok:true); CURL_RC: curl's own failure.
 printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$CURL_CALLS"' \
-  'printf "%s" "${CURL_BODY-{\"ok\":true\}}"' 'exit "${CURL_RC:-0}"' > "$WORK/bin/curl"
+  'if [ "${CURL_BODY+x}" = x ]; then printf "%s" "$CURL_BODY"; else printf '\''%s'\'' '\''{"ok":true}'\''; fi' \
+  'exit "${CURL_RC:-0}"' > "$WORK/bin/curl"
 GATEWAY="$WORK/iwe/DS-strategy/scripts/iwe-tg"
 # GATEWAY_STAGE: what the gateway's library would have written before dying.
 printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$GATEWAY_CALLS"' \
@@ -211,6 +212,7 @@ TELEGRAM_PROXY=socks5://p:1080 IWE_ROOT="$WORK/empty" "$NOTIFY" --source s-test 
 grep -q -- "--proxy socks5://p:1080" "$CURL_CALLS" 2>/dev/null && ok "TELEGRAM_PROXY: прямая отправка идёт через прокси" \
   || bad "прокси" "$(cat "$CURL_CALLS" 2>&1)"
 outcome_case "Telegram ответил ok:false с кодом 200" direct-failed CURL_BODY='{"ok":false}' IWE_ROOT="$WORK/empty"
+outcome_case "повреждённый JSON не подтверждает доставку" direct-failed CURL_BODY='{"ok":true}\' IWE_ROOT="$WORK/empty"
 
 # The gateway's own stdout never reaches the caller's outcome line.
 reset
@@ -232,21 +234,24 @@ IWE_ROOT="$WORK/empty" "$NOTIFY" --source s-test --reply-markup '{"inline_keyboa
 grep -q "reply_markup=" "$CURL_CALLS" 2>/dev/null && [ "$(count "$CURL_CALLS")" = 1 ] \
   && ok "кнопки без шлюза: одна прямая отправка с кнопками" || bad "кнопки без шлюза" "$(cat "$CURL_CALLS" 2>&1)"
 
-# Copies of this canon (server-extensions, template) must be byte-equal, or the
-# three hosts would run three different 0/2/3 contracts (peer-session
-# 2026-11-08-06, Kimi). A copy whose repository is not on this host is skipped.
-# IWE_NOTIFY_COPIES overrides the list (colon-separated paths).
-COPIES="${IWE_NOTIFY_COPIES:-$HOME/IWE/iwe-server-config/server-extensions/scripts/iwe-notify:$HOME/IWE/FMT-exocortex-template/scripts/iwe-notify}"
-IFS=: read -r -a copy_list <<< "$COPIES"
-for copy in "${copy_list[@]}"; do
-  if [ ! -d "$(dirname "$(dirname "$copy")")" ]; then
-    echo "  ⏭  копия $copy: репозитория нет на этом хосте — пропуск"
-  elif cmp -s "$NOTIFY" "$copy"; then
-    ok "копия совпадает с каноном: $copy"
-  else
-    bad "копия расходится с каноном (перенесите scripts/iwe-notify побайтово)" "$copy"
-  fi
-done
+# Delivery audit is explicit: this smoke also runs BEFORE a candidate may
+# replace a server copy. Requiring that copy (or an independent template
+# release) to match already would make delivery depend on its own result.
+# After server delivery, pass its path in IWE_NOTIFY_COPIES. For a coordinated
+# template release, pass both delivered paths, colon-separated. Every requested
+# copy must exist and match; without a list no copy equivalence is claimed.
+if [ -n "${IWE_NOTIFY_COPIES:-}" ]; then
+  IFS=: read -r -a copy_list <<< "$IWE_NOTIFY_COPIES"
+  for copy in "${copy_list[@]}"; do
+    if [ ! -f "$copy" ]; then
+      bad "запрошенная копия отсутствует" "$copy"
+    elif cmp -s "$NOTIFY" "$copy"; then
+      ok "копия совпадает с каноном: $copy"
+    else
+      bad "копия расходится с каноном (перенесите scripts/iwe-notify побайтово)" "$copy"
+    fi
+  done
+fi
 
 echo "итог: ✅ $PASS  ❌ $FAIL"
 [ "$FAIL" -eq 0 ]
