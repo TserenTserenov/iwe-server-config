@@ -5,6 +5,33 @@ set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="${HERE}/../mac-hygiene.sh"
+# Focused commit/CI gate: only the critical notification, no sweep or real home.
+if [ "${1:-}" = --urgent-action-only ]; then
+  set -e
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/mac-urgent-action.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT
+  mkdir -p "$WORK/home" "$WORK/state"
+  cat > "$WORK/notify" <<'NOTIFY'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$NOTIFY_LOG"
+NOTIFY
+  chmod +x "$WORK/notify"
+  env -i PATH="$PATH" HOME="$WORK/home" NOTIFY_LOG="$WORK/messages" \
+    IWE_HYGIENE_STATE_DIR="$WORK/state" IWE_HYGIENE_NOTIFY="$WORK/notify" \
+    IWE_HYGIENE_SWAP_MB=0 IWE_HYGIENE_DISK_FREE_GB=5 IWE_HYGIENE_SESSIONS=0 \
+    IWE_HYGIENE_FORCE_HOUR=12 bash "$SCRIPT" check
+  python3 - "$WORK/messages" <<'CHECK'
+from pathlib import Path
+import sys
+messages = Path(sys.argv[1]).read_text().splitlines()
+assert len(messages) == 1, messages
+assert messages[0].startswith("--source mac-hygiene-critical "), messages
+assert "Что делать: очистить " in messages[0], "critical disk alert has no cleanup action"
+print("critical disk alert names the pilot's action")
+CHECK
+  exit 0
+fi
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mac-hygiene-smoke.XXXXXX")"
 FAILS=0
 
