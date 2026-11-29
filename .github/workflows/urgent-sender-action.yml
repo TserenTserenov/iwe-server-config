@@ -1,0 +1,35 @@
+name: Urgent sender action
+on:
+  pull_request:
+    paths:
+      - modules/systemd-timers.nix
+      - scripts/payment-registry-alert.sh
+      - scripts/tests/payment-registry-alert-smoke.sh
+      - scripts/tests/test_failure_alert_delivery.py
+      - .githooks/urgent-action-check
+      - .githooks/pre-commit
+      - .githooks/test-urgent-action-check.py
+      - .github/workflows/urgent-sender-action.yml
+  push:
+    branches: [main]
+    paths:
+      - modules/systemd-timers.nix
+      - scripts/payment-registry-alert.sh
+      - scripts/tests/payment-registry-alert-smoke.sh
+      - scripts/tests/test_failure_alert_delivery.py
+      - .githooks/urgent-action-check
+      - .githooks/pre-commit
+      - .githooks/test-urgent-action-check.py
+      - .github/workflows/urgent-sender-action.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  urgent-sender-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check urgent notifications without network or credentials
+        run: bash .githooks/urgent-action-check --all
+      - name: Prove index isolation and fail-closed checks
+        run: python3 .githooks/test-urgent-action-check.py

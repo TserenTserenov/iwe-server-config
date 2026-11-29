@@ -44,6 +44,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check urgent sender action before deployment
+        run: bash .githooks/urgent-action-check --all
+
       - name: Install Nix
         uses: cachix/install-nix-action@v27
         with:
