@@ -26,34 +26,32 @@ bash "${GOV_REPO_ROOT:?}/scripts/ledger-append.sh" day "$TODAY" facts_digest "$D
 
 Идемпотентно по построению (append-only, `render-open.py` берёт последнее значение поля) — повторный запуск с тем же числом просто добавит ещё одну согласованную запись, без вреда.
 
-### Emit day_close (WP-151 Блок B)
+### Emit day_plan_closed (WP-151 Блок B)
 
 > Выполнить **после** `day-close.sh` (основных шагов Close) и commit DayPlan.
 > `executed_slots_count` — взять из DayPlan: число РП со статусом done/✅ за день.
-> Идемпотентно: повторный запуск → 200 `{idempotent: true}`.
+> Тип события — `day_plan_closed` (решение пилота 29.11.2026): его поля читает проекция плана дня (`learning.daily_plan`, миграция neon-migrations 107). Событие `day_close` (баллы за день) этот шаг НЕ шлёт — его отмечает ночная сборка активности (решение пилота 19.11.2026).
+> Проекция только обновляет строку, созданную `day_plan_opened` на открытии дня; без него закрытие плана не запишется.
+> Отправка — общим отправителем (`.claude/lib/iwe_event_emit.sh`): он ставит обязательное время события (`occurred_at`) и печатает отказ шлюза с кодом и текстом. Номер аккаунта берётся через `scripts/with-aist-env.sh`, файл настроек напрямую не читается. Повтор безопасен: 200 = уже принято.
 
-Перед запуском: определить `EXECUTED_SLOTS` из DayPlan (число закрытых за день) и `GOLDEN_HOUR_USED` (true/false).
+Перед запуском: определить `EXECUTED_SLOTS` из DayPlan (число закрытых за день), `SELF_RATING` и `GOLDEN_HOUR` (true/false).
 
 ```bash
-DATE=$(date +%Y-%m-%d)
-ENV_FILE="$HOME/.config/aist/env"
-ACCOUNT_ID=$(grep '^export DT_USER_ID=' "$ENV_FILE" 2>/dev/null | cut -d'=' -f2- | tr -d '"' || echo "")
-EVENT_GW="${EVENT_GATEWAY_URL:-https://event-gateway.aisystant.workers.dev}"
-EXT_ID="day-close-${DATE}-${ACCOUNT_ID:0:8}"
+DATE="${IWE_CLOSE_DATE:-$(date +%Y-%m-%d)}"
 
 # Заполнить по контексту DayPlan:
 EXECUTED_SLOTS=<число done-РП из DayPlan>
 SELF_RATING=<самооценка результата 1-5>
 GOLDEN_HOUR=<true или false>
 
-if [ -z "$ACCOUNT_ID" ]; then
-  echo "⚠️ DT_USER_ID не задан — пропуск emit day_close"
-else
-  RESP=$(curl -sf -X POST "$EVENT_GW/events" \
-    -H "Content-Type: application/json" \
-    -d "{\"source\":\"iwe\",\"event_type\":\"day_close\",\"schema_version\":\"v1\",\"external_id\":\"$EXT_ID\",\"account_id\":\"$ACCOUNT_ID\",\"payload\":{\"plan_date\":\"$DATE\",\"executed_slots_count\":$EXECUTED_SLOTS,\"self_rating_outcome\":$SELF_RATING,\"golden_hour_used\":$GOLDEN_HOUR}}" 2>&1)
-  echo "$RESP" | grep -q '"inserted"' && echo "✅ day_close → learning.domain_event" || echo "⚠️ emit: $RESP (non-blocking)"
-fi
+PAYLOAD=$(jq -n --arg date "$DATE" --argjson slots "$EXECUTED_SLOTS" \
+  --argjson rating "$SELF_RATING" --argjson golden "$GOLDEN_HOUR" \
+  '{plan_date: $date, executed_slots_count: $slots, self_rating_outcome: $rating, golden_hour_used: $golden}')
+EVENT_TYPE=day_plan_closed ID_PREFIX="$DATE" PAYLOAD="$PAYLOAD" IWE_EMIT_SYNC=1 \
+  bash "$HOME/IWE/scripts/with-aist-env.sh" bash -c '
+    if [ -z "${DT_USER_ID:-}" ]; then echo "⚠️ DT_USER_ID не задан — ${EVENT_TYPE} не отправлено" >&2; exit 1; fi
+    IWE_OWNER_ORY_UUID="$DT_USER_ID" bash "$HOME/IWE/.claude/lib/iwe_event_emit.sh" "$EVENT_TYPE" "${ID_PREFIX}-${DT_USER_ID:0:8}" "$PAYLOAD"' \
+  || echo "⚠️ day_plan_closed не принят — строка выше называет причину (non-blocking)"
 ```
 
 ### Заметка дня — сырьё дневника созидателя (WP-442 Ф14)

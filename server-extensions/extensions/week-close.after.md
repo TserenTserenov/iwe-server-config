@@ -246,14 +246,11 @@ grep '✅' ~/IWE/DS-my-strategy/docs/WP-REGISTRY.md | \
 > `target_characteristic`: clarity | agency | composure | regularity | production_capacity | productivity | resourcefulness | stress_resilience
 > `actual_idx_delta`: фактический прирост по шкале 0-2 (0=без изменений, 1=+1 пункт, 2=+2 пункта)
 
+> Отправка — общим отправителем (`.claude/lib/iwe_event_emit.sh`): обязательное время события (`occurred_at`) и видимый отказ шлюза. Тело собирается через `jq`, поэтому кавычки в тексте гипотезы не ломают его. Номер аккаунта — через `scripts/with-aist-env.sh`. Повтор безопасен: 200 = уже принято.
+
 ```bash
-ENV_FILE="$HOME/.config/aist/env"
-ACCOUNT_ID=$(grep '^export DT_USER_ID=' "$ENV_FILE" 2>/dev/null | cut -d'=' -f2- | tr -d '"' || echo "")
-EVENT_GW="${EVENT_GATEWAY_URL:-https://event-gateway.aisystant.workers.dev}"
 WEEK_START=$(date -d "last Monday" +%Y-%m-%d 2>/dev/null || date -v-Mon +%Y-%m-%d 2>/dev/null || date +%Y-%m-%d)
 WEEK_ISO=$(date +%V | sed 's/^0//')
-EXT_SET="weekly-hyp-set-W${WEEK_ISO}-${ACCOUNT_ID:0:8}"
-EXT_CLOSED="weekly-hyp-closed-W${WEEK_ISO}-${ACCOUNT_ID:0:8}"
 
 # Заполнить из контекста стратегической сессии / WeekPlan W{N}:
 LEVER=<рычаг_недели: W|M1|M2|M3|M4|resources>
@@ -262,21 +259,25 @@ HYPOTHESIS="<текст гипотезы>"
 EXPECTED_DELTA=<0-2 или null>
 ACTUAL_DELTA=<фактический прирост 0-2>
 
-if [ -z "$ACCOUNT_ID" ]; then
-  echo "⚠️ DT_USER_ID не задан — пропуск emit weekly_hypothesis"
-else
-  # 1. weekly_hypothesis_set (план)
-  RESP=$(curl -sf -X POST "$EVENT_GW/events" \
-    -H "Content-Type: application/json" \
-    -d "{\"source\":\"iwe\",\"event_type\":\"weekly_hypothesis_set\",\"schema_version\":\"v1\",\"external_id\":\"$EXT_SET\",\"account_id\":\"$ACCOUNT_ID\",\"payload\":{\"week_start\":\"$WEEK_START\",\"week_iso\":$WEEK_ISO,\"target_lever\":\"$LEVER\",\"target_characteristic\":\"$CHARACTERISTIC\",\"hypothesis_text\":\"$HYPOTHESIS\",\"expected_idx_delta\":$EXPECTED_DELTA}}" 2>&1)
-  echo "$RESP" | grep -q '"inserted"\|"idempotent"' && echo "✅ weekly_hypothesis_set emitted" || echo "⚠️ set emit: $RESP"
+# Sends one event through the shared emitter; the account id is loaded inside the wrapper.
+emit_week_event() {  # <event_type> <id_prefix> <payload_json>
+  EVENT_TYPE="$1" ID_PREFIX="$2" PAYLOAD="$3" IWE_EMIT_SYNC=1 \
+    bash "$HOME/IWE/scripts/with-aist-env.sh" bash -c '
+      if [ -z "${DT_USER_ID:-}" ]; then echo "⚠️ DT_USER_ID не задан — ${EVENT_TYPE} не отправлено" >&2; exit 1; fi
+      IWE_OWNER_ORY_UUID="$DT_USER_ID" bash "$HOME/IWE/.claude/lib/iwe_event_emit.sh" "$EVENT_TYPE" "${ID_PREFIX}-${DT_USER_ID:0:8}" "$PAYLOAD"' \
+    || echo "⚠️ $1 не принят — строка выше называет причину (non-blocking)"
+}
 
-  # 2. weekly_hypothesis_closed (факт)
-  RESP=$(curl -sf -X POST "$EVENT_GW/events" \
-    -H "Content-Type: application/json" \
-    -d "{\"source\":\"iwe\",\"event_type\":\"weekly_hypothesis_closed\",\"schema_version\":\"v1\",\"external_id\":\"$EXT_CLOSED\",\"account_id\":\"$ACCOUNT_ID\",\"payload\":{\"week_start\":\"$WEEK_START\",\"actual_idx_delta\":$ACTUAL_DELTA}}" 2>&1)
-  echo "$RESP" | grep -q '"inserted"\|"idempotent"' && echo "✅ weekly_hypothesis_closed emitted" || echo "⚠️ closed emit: $RESP"
-fi
+# 1. weekly_hypothesis_set (план)
+emit_week_event weekly_hypothesis_set "W${WEEK_ISO}" "$(jq -n --arg start "$WEEK_START" \
+  --argjson iso "$WEEK_ISO" --arg lever "$LEVER" --arg characteristic "$CHARACTERISTIC" \
+  --arg text "$HYPOTHESIS" --argjson expected "$EXPECTED_DELTA" \
+  '{week_start: $start, week_iso: $iso, target_lever: $lever, target_characteristic: $characteristic,
+    hypothesis_text: $text, expected_idx_delta: $expected}')"
+
+# 2. weekly_hypothesis_closed (факт)
+emit_week_event weekly_hypothesis_closed "W${WEEK_ISO}" "$(jq -n --arg start "$WEEK_START" \
+  --argjson actual "$ACTUAL_DELTA" '{week_start: $start, actual_idx_delta: $actual}')"
 ```
 
 ---

@@ -303,24 +303,20 @@ bash "$HOME/IWE/DS-my-strategy/scripts/day-open-bottleneck-patch.sh" "$DAYPLAN"
 ### 8. Emit day_plan_opened (WP-151 Блок B)
 
 > После commit DayPlan (шаг 7, финал) → отправить событие в event-gateway.
-> Идемпотентно: повторный запуск → 200 `{idempotent: true}`, не дублирует.
+> Создаёт строку плана дня (`learning.daily_plan`); `day_plan_closed` на закрытии дня только обновляет её.
+> Отправка — общим отправителем (`.claude/lib/iwe_event_emit.sh`): обязательное время события (`occurred_at`) и видимый отказ шлюза. Номер аккаунта — через `scripts/with-aist-env.sh`. Повтор безопасен: 200 = уже принято.
 
 ```bash
 DATE=$(date +%Y-%m-%d)
-ENV_FILE="$HOME/.config/aist/env"
-ACCOUNT_ID=$(grep '^export DT_USER_ID=' "$ENV_FILE" 2>/dev/null | cut -d'=' -f2- | tr -d '"' || echo "")
-EVENT_GW="${EVENT_GATEWAY_URL:-https://event-gateway.aisystant.workers.dev}"
 IS_STRATEGY=$([ "$(date +%u)" = "1" ] && echo "true" || echo "false")
-EXT_ID="day-plan-opened-${DATE}-${ACCOUNT_ID:0:8}"
 
-if [ -z "$ACCOUNT_ID" ]; then
-  echo "⚠️ DT_USER_ID не задан в $ENV_FILE — пропуск emit day_plan_opened"
-else
-  RESP=$(curl -sf -X POST "$EVENT_GW/events" \
-    -H "Content-Type: application/json" \
-    -d "{\"source\":\"iwe\",\"event_type\":\"day_plan_opened\",\"schema_version\":\"v1\",\"external_id\":\"$EXT_ID\",\"account_id\":\"$ACCOUNT_ID\",\"payload\":{\"plan_date\":\"$DATE\",\"is_strategy_day\":$IS_STRATEGY}}" 2>&1)
-  echo "$RESP" | grep -q '"inserted"' && echo "✅ day_plan_opened → learning.domain_event" || echo "⚠️ emit: $RESP (non-blocking)"
-fi
+PAYLOAD=$(jq -n --arg date "$DATE" --argjson strategy "$IS_STRATEGY" \
+  '{plan_date: $date, is_strategy_day: $strategy}')
+EVENT_TYPE=day_plan_opened ID_PREFIX="$DATE" PAYLOAD="$PAYLOAD" IWE_EMIT_SYNC=1 \
+  bash "$HOME/IWE/scripts/with-aist-env.sh" bash -c '
+    if [ -z "${DT_USER_ID:-}" ]; then echo "⚠️ DT_USER_ID не задан — ${EVENT_TYPE} не отправлено" >&2; exit 1; fi
+    IWE_OWNER_ORY_UUID="$DT_USER_ID" bash "$HOME/IWE/.claude/lib/iwe_event_emit.sh" "$EVENT_TYPE" "${ID_PREFIX}-${DT_USER_ID:0:8}" "$PAYLOAD"' \
+  || echo "⚠️ day_plan_opened не принят — строка выше называет причину (non-blocking)"
 ```
 
 ### 9. Контент — тема дня (WP-442 Ф9, L3 авторское)
