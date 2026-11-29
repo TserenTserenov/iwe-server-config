@@ -551,7 +551,6 @@ let
     set -euo pipefail
     unit="$1"
     host="tsekh-1"
-    ts=$(${pkgs.coreutils}/bin/date -Iseconds)
     # Человекочитаемое имя (WP-545, 26.08, находка из РП538 сессии 12): голое
     # имя юнита ("iwe-day-close-pipeline-watchdog.service") нечитаемо без
     # агента. Лёгкий фикс (решение пилота: не заводить базу описаний на 34
@@ -568,9 +567,6 @@ let
     # разговорный стиль (DP.SC.050). Агент ищет деталь через
     # `journalctl -u iwe-failure-alert@<unit>.service`.
     echo "unit=$unit journal_hint=journalctl -u $unit --since -1h"
-    msg=$(${pkgs.coreutils}/bin/printf \
-      "🚨 Не выполнилась запланированная задача IWE: %s\nСервер: %s\nВремя: %s" \
-      "$human_name" "$host" "$ts")
     send_tg() {
       ${pkgs.curl}/bin/curl -s --max-time 10 -X POST \
         "https://api.telegram.org/bot''${TELEGRAM_BOT_TOKEN}/sendMessage" \
@@ -578,20 +574,10 @@ let
         --data-urlencode "text=$2" \
         > /dev/null
     }
-    # Прямая отправка: личный чат и, если задан, командный канал.
-    send_direct() {
-      send_tg "''${TELEGRAM_CHAT_ID}" "$1"
-      if [ -n "''${TELEGRAM_TEAM_CHAT_ID:-}" ]; then
-        send_tg "''${TELEGRAM_TEAM_CHAT_ID}" "$1"
-      fi
-    }
-    # Платёжный реестр: сразу и прямо, но один инцидент на простой (WP-568, 02.11).
+    # Payment alerts use the same personal delivery path and own their retry state.
     case "$unit" in
       payment-registry-sync-*)
-        if ! ${paymentRegistryAlert} failure "$unit"; then
-          send_direct "$msg"
-        fi
-        exit 0
+        exec ${paymentRegistryAlert} failure "$unit"
         ;;
     esac
     # Остальные сбои (WP-568, пир-сессия 2026-10-30-02): один сбой - строка в
@@ -633,25 +619,24 @@ let
     if [ "$count" -ge 3 ] && [ $((now - first)) -ge 900 ] && [ $((now - last_urgent)) -ge 21600 ]; then
       urgent=1
     fi
-    tg="${iweTgShim}/bin/iwe-tg"
-    # Шлюз вернул 0, но не доставил и не записал (запись в сводку не удалась,
-    # тестовый режим): такой ответ считается отказом, сообщение уходит напрямую.
+    # One attempt through iwe-notify. Its outcome is authoritative, including a
+    # durable digest acceptance; a failed/ambiguous attempt never triggers raw curl.
     gate_ok() {
       local out rc=0
-      out=$("$tg" --source iwe-failure-alert "$@" 2>&1) || rc=$?
+      out=$(${serverNotify} iwe-failure-alert "$1") || rc=$?
       echo "$out"
       [ "$rc" = 0 ] || return 1
       case "$out" in
-        *"запись в утреннюю сводку не удалась"*|*"реальная отправка заблокирована"*) return 1 ;;
+        "iwe-notify: outcome=sent"|"iwe-notify: outcome=direct-sent"|"iwe-notify: outcome=deferred") return 0 ;;
       esac
-      return 0
+      return 1
     }
     if [ "$urgent" = 1 ]; then
       minutes=$(( (now - first) / 60 ))
       umsg=$(${pkgs.coreutils}/bin/printf \
         "🚨 Задача IWE не выполняется уже %s мин (сбоев подряд: %s): %s\nСервер: %s" \
         "$minutes" "$count" "$human_name" "$host")
-      action="Что делать: открыть новую беседу с Claude и сказать «разбери сбой задачи $human_name на $host»; журнал и причину он найдёт сам."
+      action="Что делать: открыть новую беседу с Claude и сказать «разбери сбой задачи $human_name на ''${host}»; журнал и причину он найдёт сам."
       if TELEGRAM_NEEDS_DECISION=1 TELEGRAM_ACTION="$action" gate_ok "$umsg"; then
         echo "$now" > "$state_dir/$unit.urgent" || true
         if [ -n "''${TELEGRAM_TEAM_CHAT_ID:-}" ]; then send_tg "''${TELEGRAM_TEAM_CHAT_ID}" "$umsg"; fi
@@ -666,13 +651,12 @@ let
       dmsg=$(${pkgs.coreutils}/bin/printf \
         "⚠️ Не выполнилась запланированная задача IWE: %s (сбоев подряд: %s, сервер %s). %s" \
         "$human_name" "$count" "$host" "$tail_note")
-      if gate_ok "$dmsg"; then
+      if TELEGRAM_NEEDS_DECISION=0 TELEGRAM_ACTION="пока ничего" gate_ok "$dmsg"; then
         exit 0
       fi
     fi
-    # Шлюз не принял (нет строки реестра, карантин, нет доставки): сообщение не
-    # теряем, уходит прямой отправкой как раньше.
-    send_direct "$msg"
+    echo "personal alert was not accepted; no second send, retry on the next failure" >&2
+    exit 1
   '';
 
   # Contract-sync wrapper: запускает sync-contracts.sh, затем (только при success)
@@ -1829,7 +1813,7 @@ in
         StandardOutput  = "journal";
         StandardError   = "journal";
       };
-      path = [ pkgs.curl pkgs.coreutils pkgs.util-linux ];
+      path = commonPath;
     };
 
     # =========================================================
