@@ -128,6 +128,105 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         (self.gov / "foreign").write_text("foreign edit\n")
         self.assertEqual(self.verify()["result"], "ok")
 
+    def site_remote(self, label: str = "site") -> Path:
+        remote = self.base / f"{label}.git"
+        if not remote.exists():
+            subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(remote)],
+                           check=True, capture_output=True)
+        return remote
+
+    def site_clone(self, path: Path, remote: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", str(remote), str(path)], check=True, capture_output=True)
+        git(path, "config", "user.name", "Test")
+        git(path, "config", "user.email", "test@example.invalid")
+        return path
+
+    def claimed_site_clone(self, parent: Path, *, push: bool = True,
+                           claim_repo: str = "") -> Path:
+        """A claimed clone named `site`, as a scratch clone outside the workspace."""
+        site = self.site_clone(parent / "site", self.site_remote())
+        content = f"export default {{}}  // {parent}\n"
+        if push:
+            sha = self.publish(site, "config.mts", content)
+        else:
+            (site / "config.mts").write_text(content)
+            git(site, "add", "--", "config.mts")
+            git(site, "commit", "-m", "config.mts")
+            sha = git(site, "rev-parse", "HEAD")
+        repo = claim_repo or str(site / ".git")
+        claim = json.dumps({"path": "config.mts", "repo": repo})
+        self.sem.write_text(self.sem.read_text() + f"file: config.mts\nfile_v2: {claim}\n"
+                            + f"commit: site {sha}\n")
+        return site
+
+    def workspace_site(self, remote_label: str = "site") -> Path:
+        """The unclaimed same-name workspace clone that session-guard.sh resolves to."""
+        return self.site_clone(self.root / "site", self.site_remote(remote_label))
+
+    def test_published_clone_outside_workspace_passes(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.base / "scratch")
+        result = self.verify()
+        self.assertEqual(result["result"], "ok")
+        self.assertEqual(result["files_checked"], 3)
+        self.assertEqual(result["commits_checked"], 3)
+
+    def test_sibling_prefix_directory_counts_as_outside(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.base / (self.root.name + "2"))
+        self.assertEqual(self.verify()["commits_checked"], 3)
+
+    def test_outside_clone_without_workspace_clone_blocks(self) -> None:
+        self.claimed_site_clone(self.base / "scratch")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_outside_clone_with_another_origin_blocks(self) -> None:
+        self.workspace_site(remote_label="fork")
+        self.claimed_site_clone(self.base / "scratch")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_unpublished_edit_in_clone_outside_workspace_blocks(self) -> None:
+        self.workspace_site()
+        site = self.claimed_site_clone(self.base / "scratch")
+        (site / "config.mts").write_text("export default { edited: true }\n")
+        with self.assertRaisesRegex(proof.ProofError, "uncommitted owned path: config.mts"):
+            self.verify()
+
+    def test_unpushed_commit_in_clone_outside_workspace_blocks(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.base / "scratch", push=False)
+        with self.assertRaises(proof.ProofError):
+            self.verify()
+
+    def test_two_claimed_clones_with_one_name_block(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.base / "scratch")
+        self.claimed_site_clone(self.base / "other")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_claimed_product_and_outside_clones_with_one_name_block(self) -> None:
+        self.claimed_site_clone(self.root / "DS-MCP")
+        self.claimed_site_clone(self.base / "scratch")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_clone_in_unlisted_workspace_directory_still_blocks(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.root / "scratch")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_differently_cased_workspace_path_is_not_outside(self) -> None:
+        self.workspace_site()
+        cased = self.base / self.root.name.upper() / "scratch" / "site" / ".git"
+        self.claimed_site_clone(self.root / "scratch", claim_repo=str(cased))
+        # Git reports the true-case common dir, which then mismatches the claim.
+        self.refused()
+
     def test_dirty_owned_file_blocks(self) -> None:
         (self.gov / "inbox/WP-484.md").write_text("Unpublished\n")
         self.refused()

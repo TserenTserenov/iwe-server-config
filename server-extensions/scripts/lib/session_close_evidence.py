@@ -37,6 +37,17 @@ def common_dir(repo: Path) -> Path:
     return proof.repository_identity(repo)[0]
 
 
+def anchored_outside_clone(workspace: Path, parents: set[Path], clone: Path) -> bool:
+    """A clone outside the workspace counts only when a same-name workspace clone
+    shares its origin: session-guard.sh resolves the commit claim to that clone."""
+    if clone.is_relative_to(workspace):
+        return False
+    origin = proof.repository_identity(clone)[1]
+    return any((parent / clone.name / ".git").exists()
+               and proof.repository_identity(parent / clone.name)[1] == origin
+               for parent in parents)
+
+
 def session_repo(workspace: Path, name: str, files: dict[Path, set[str]]) -> Path:
     if name == "iwe-root":
         return workspace
@@ -45,7 +56,9 @@ def session_repo(workspace: Path, name: str, files: dict[Path, set[str]]) -> Pat
     parents = {workspace, workspace / "DS-MCP", workspace / "DS-IT-systems"}
     candidates = [
         common.parent for common in files
-        if common.parent.name == name and common.parent.parent in parents
+        if common.parent.name == name
+        and (common.parent.parent in parents
+             or anchored_outside_clone(workspace, parents, common.parent))
     ]
     top_level = workspace / name
     common_dirs = {common_dir(candidate): candidate for candidate in candidates}
