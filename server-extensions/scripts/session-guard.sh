@@ -3544,7 +3544,9 @@ _pilot_release_issue_code() {  # <agent> <session id>; prints the new code
   local file code tmp
   file=$(_pilot_release_challenge_file "$1" "$2")
   mkdir -p "$(dirname "$file")" || return 1
-  code=$(LC_ALL=C tr -dc '0-9' < /dev/urandom 2>/dev/null | head -c 6) || true
+  # Bounded read: an endless `tr < /dev/urandom | head` never ends when SIGPIPE is
+  # ignored (GitHub Actions macOS runner, 30.11: six-hour hang). 4096 bytes give ~160 digits.
+  code=$(head -c 4096 /dev/urandom 2>/dev/null | LC_ALL=C tr -dc '0-9' | head -c 6) || true
   [[ "$code" =~ ^[0-9]{6}$ ]] || return 1
   tmp=$(mktemp "$file.tmp.XXXXXX") || return 1
   printf '{"code": "%s", "issued_at": %s}\n' "$code" "$(date +%s)" > "$tmp" \
