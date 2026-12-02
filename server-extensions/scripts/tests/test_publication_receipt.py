@@ -198,6 +198,55 @@ class PublicationReceiptTest(unittest.TestCase):
         self.published(anchor)
         return (first, second, tip), anchor
 
+    def replay_onto_main(self, source, index):
+        """Deliver one commit the way the publisher does: on top of foreign work."""
+        self.git("checkout", "-q", "main")
+        self.commit("foreign-%d.txt" % index, "foreign\n")
+        self.git("cherry-pick", source)
+        anchor = self.git("rev-parse", "HEAD")
+        self.published(anchor)
+        return anchor
+
+    def side_branch_series(self, count):
+        self.git("checkout", "-qb", "session")
+        return [self.commit("note-%d.txt" % index, "note\n") for index in range(count)]
+
+    def saved_receipts(self):
+        return [json.loads(line[len(receipt.PREFIX):]) for line in self.sem.read_text().splitlines()
+                if line.startswith(receipt.PREFIX)]
+
+    def test_one_by_one_publication_keeps_one_replay_receipt_per_source(self):
+        sources = self.side_branch_series(6)
+        for index, source in enumerate(sources):
+            anchor = self.replay_onto_main(source, index)
+            self.claim(source)
+            self.assertEqual(self.record(anchor), 1)
+            self.assertEqual(len(self.saved_receipts()), index + 1)
+        self.assertEqual({item["proof"] for item in self.saved_receipts()}, {"exact-replay"})
+        self.assertTrue(all(self.verify(source, anchor) for source in sources))
+        self.assertEqual(self.record(anchor), 0)
+
+    def test_squash_of_two_changes_keeps_series_proof_for_both(self):
+        first, second = self.side_branch_series(2)
+        self.claim(first)
+        self.claim(second)
+        self.git("checkout", "-q", "main")
+        self.git("merge", "--squash", second)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "squash")
+        anchor = self.git("rev-parse", "HEAD")
+        self.published(anchor)
+        self.assertEqual(self.record(anchor), 2)
+        self.assertEqual({item["proof"] for item in self.saved_receipts()}, {"exact-squash-series"})
+
+    def test_publishing_only_the_first_change_does_not_prove_the_second(self):
+        first, second = self.side_branch_series(2)
+        self.claim(first)
+        self.claim(second)
+        anchor = self.replay_onto_main(first, 0)
+        self.assertEqual(self.record(anchor), 1)
+        self.assertTrue(self.verify(first, anchor))
+        self.assertFalse(self.verify(second, anchor))
+
     def test_squash_proves_final_owned_series_including_review_corrections(self):
         sources, anchor = self.squash_series()
         before = self.sem.read_bytes()

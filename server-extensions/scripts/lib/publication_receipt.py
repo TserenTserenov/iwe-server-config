@@ -699,6 +699,10 @@ def find_receipt(repo: Path, raw: bytes, name: str, source: str, published: str,
     if ((name, source, target_ref) == (BOT_REPO, BOT_SOURCE, BOT_REF)
             and ancestor(repo, BOT_ANCHOR, published)):
         return bot_line_superset_receipt(repo, raw, name, source, BOT_ANCHOR, target_ref)
+    # A commit delivered on its own keeps this proof for good; the series proof
+    # below stops verifying once the claimed series grows (WP-484 F345).
+    if replay_matches(repo, source, published):
+        return receipt(repo, raw, name, source, published, target_ref)
     try:
         aggregate = squash_receipt(repo, raw, name, source, published, target_ref)
     except ProofError:
