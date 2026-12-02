@@ -9,9 +9,29 @@ set -uo pipefail
 
 SCRIPTS_DIR="$(cd "$(dirname "$0")/.." && pwd)" || { echo "FAIL: cannot resolve scripts dir from $0"; exit 1; }
 CREATE_WP="${CREATE_WP_UNDER_TEST:-$SCRIPTS_DIR/create-wp.sh}"
-WP_LINKS="${WP_LINKS_UNDER_TEST:-$SCRIPTS_DIR/../DS-my-strategy/scripts/wp-links.py}"
 [ -f "$CREATE_WP" ] || { echo "FAIL: $CREATE_WP not found"; exit 1; }
-[ -f "$WP_LINKS" ] || { echo "FAIL: $WP_LINKS not found (set WP_LINKS_UNDER_TEST)"; exit 1; }
+# wp-links.py lives in the governance repo, not in this one. The extension delivery
+# gate runs this test from a lone snapshot clone with IWE_* stripped, where the
+# governance checkout is not inside the root folder (WP-503 I-22: create-wp.sh held
+# back from the server since 2026-11-30). Look inside this root checkout, then in
+# ~/IWE; nothing found -> 77 "not verified" (WP-484 F274), not a failure.
+# An explicit WP_LINKS_UNDER_TEST that does not exist is the caller's error -> 1.
+GOV_NAME="${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
+if [ -n "${WP_LINKS_UNDER_TEST:-}" ]; then
+  WP_LINKS="$WP_LINKS_UNDER_TEST"
+  [ -f "$WP_LINKS" ] || { echo "FAIL: WP_LINKS_UNDER_TEST=$WP_LINKS not found"; exit 1; }
+else
+  WP_LINKS=""
+  candidates=("$SCRIPTS_DIR/../$GOV_NAME/scripts/wp-links.py")
+  [ -n "${HOME:-}" ] && candidates+=("$HOME/IWE/$GOV_NAME/scripts/wp-links.py")
+  for candidate in "${candidates[@]}"; do
+    [ -f "$candidate" ] && { WP_LINKS="$candidate"; break; }
+  done
+  [ -n "$WP_LINKS" ] || { echo "NOT VERIFIED: wp-links.py not found inside this checkout or in ~/IWE (set WP_LINKS_UNDER_TEST)"; exit 77; }
+fi
+echo "wp-links.py under test: $WP_LINKS"
+# wp-links.py imports yaml; create-wp.sh runs it with the python3 found on PATH.
+python3 -c 'import yaml' 2>/dev/null || { echo "NOT VERIFIED: python3 on PATH has no PyYAML (wp-links.py needs it)"; exit 77; }
 
 FAILURES=0
 TMP=$(mktemp -d)

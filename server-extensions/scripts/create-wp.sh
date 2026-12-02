@@ -467,7 +467,7 @@ if [[ -f "$LINKS_POLICY" ]]; then
     exit 1
   fi
   if ! LINKS_JSON=$(python3 "$STRATEGY/scripts/wp-links.py" validate --repo "$STRATEGY" \
-       --links "$LINKS" --wp new --purpose register); then
+       --links "$LINKS" --wp "$WP_NUM" --purpose register); then
     echo "🚫 Links Gate: связи не прошли проверку (причина выше); РП не создан" >&2
     exit 1
   fi
