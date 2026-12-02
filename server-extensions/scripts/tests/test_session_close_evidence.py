@@ -143,10 +143,10 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         return path
 
     def claimed_site_clone(self, parent: Path, *, push: bool = True,
-                           claim_repo: str = "") -> Path:
-        """A claimed clone named `site`, as a scratch clone outside the workspace."""
-        site = self.site_clone(parent / "site", self.site_remote())
-        content = f"export default {{}}  // {parent}\n"
+                           claim_repo: str = "", folder: str = "site") -> Path:
+        """A claimed clone of `site`, by default a scratch clone outside the workspace."""
+        site = self.site_clone(parent / folder, self.site_remote())
+        content = f"export default {{}}  // {parent / folder}\n"
         if push:
             sha = self.publish(site, "config.mts", content)
         else:
@@ -217,6 +217,42 @@ class SessionCloseEvidenceTest(unittest.TestCase):
     def test_clone_in_unlisted_workspace_directory_still_blocks(self) -> None:
         self.workspace_site()
         self.claimed_site_clone(self.root / "scratch")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def isolated_site_clone(self, folder: str = "wp625-reindex-source") -> Path:
+        """A session clone named after its task under .iwe-runtime/isolated-worktrees."""
+        return self.claimed_site_clone(self.root / ".iwe-runtime/isolated-worktrees",
+                                       folder=folder)
+
+    def test_isolated_session_clone_named_after_task_passes(self) -> None:
+        self.workspace_site()
+        self.isolated_site_clone()
+        result = self.verify()
+        self.assertEqual(result["result"], "ok")
+        self.assertEqual(result["commits_checked"], 3)
+
+    def test_nested_isolated_clone_blocks(self) -> None:
+        self.workspace_site()
+        self.isolated_site_clone(folder="wp625/reindex-source")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_isolated_clone_with_another_origin_blocks(self) -> None:
+        self.workspace_site(remote_label="fork")
+        self.isolated_site_clone()
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_isolated_clone_without_canonical_copy_blocks(self) -> None:
+        self.isolated_site_clone()
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_two_isolated_clones_of_one_repository_block(self) -> None:
+        self.workspace_site()
+        self.isolated_site_clone()
+        self.isolated_site_clone(folder="wp625-second")
         with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
             self.verify()
 
@@ -419,6 +455,97 @@ class SessionCloseEvidenceTest(unittest.TestCase):
                             f"commit: DS-my-strategy {self.gov_sha}", claims))
         proof.record(self.gov, self.sem, "DS-my-strategy", anchor)
         self.assertEqual(self.verify()["result"], "ok")
+
+    def cherry_picked_claim(self) -> str:
+        """An owned commit delivered as a cherry-pick: the claim needs a receipt."""
+        worktree = self.base / "owned-worktree"
+        git(self.gov, "worktree", "add", "-b", "owned", str(worktree))
+        (worktree / "inbox/WP-484.md").write_text("Owned change\n")
+        git(worktree, "add", "inbox/WP-484.md")
+        git(worktree, "commit", "-m", "own change")
+        source = git(worktree, "rev-parse", "HEAD")
+        self.publish(self.gov, "foreign", "parallel remote change\n")
+        git(self.gov, "cherry-pick", source)
+        git(self.gov, "push", "origin", "HEAD:main")
+        self.sem.write_text(self.sem.read_text().replace(f"governance_worktree: {self.gov}",
+                            f"governance_worktree: {worktree}").replace(
+                            f"commit: DS-my-strategy {self.gov_sha}",
+                            f"commit: DS-my-strategy {source} {worktree} owned"))
+        proof.record(self.gov, self.sem, "DS-my-strategy", git(self.gov, "rev-parse", "HEAD"))
+        receipts = [line for line in self.sem.read_text().splitlines()
+                    if line.startswith(proof.PREFIX)]
+        self.assertEqual(len(receipts), 1)
+        return receipts[0]
+
+    def test_stale_duplicate_receipt_does_not_hide_the_holding_one(self) -> None:
+        receipt = json.loads(self.cherry_picked_claim()[len(proof.PREFIX):])
+        stale = dict(receipt, anchor_commit=git(self.gov, "rev-parse", "HEAD~1"))
+        self.sem.write_text(self.sem.read_text() + proof.PREFIX + json.dumps(stale) + "\n")
+        self.assertEqual(self.verify()["result"], "ok")
+
+    def test_two_holding_receipts_for_one_commit_block(self) -> None:
+        line = self.cherry_picked_claim()
+        self.sem.write_text(self.sem.read_text() + line + "\n")
+        with self.assertRaisesRegex(proof.ProofError, "ambiguous publication receipts"):
+            self.verify()
+
+    def test_only_stale_receipts_block(self) -> None:
+        line = self.cherry_picked_claim()
+        receipt = json.loads(line[len(proof.PREFIX):])
+        stale = dict(receipt, anchor_commit=git(self.gov, "rev-parse", "HEAD~1"))
+        self.sem.write_text(self.sem.read_text().replace(line, proof.PREFIX + json.dumps(stale)))
+        with self.assertRaisesRegex(proof.ProofError, "lacks verified publication"):
+            self.verify()
+
+    def test_git_timeout_while_checking_a_receipt_propagates(self) -> None:
+        self.cherry_picked_claim()
+        timeout = subprocess.TimeoutExpired(["git"], 15)
+        with mock.patch.object(proof, "reconstruct_receipt", side_effect=timeout):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.verify()
+
+    def test_report_clone_without_file_v2_is_not_an_isolated_candidate(self) -> None:
+        clone = self.root / ".iwe-runtime/isolated-worktrees/report-task"
+        subprocess.run(["git", "clone", str(self.base / "MC-sessions.git"), str(clone)],
+                       check=True, capture_output=True)
+        git(clone, "config", "user.name", "Test")
+        git(clone, "config", "user.email", "test@example.invalid")
+        sha = self.publish(clone, self.report, self.content + "Из отдельной копии.\n")
+        self.sem.write_text(self.sem.read_text()
+                            .replace(f"orz_sessions_dir: {self.reports}", f"orz_sessions_dir: {clone}")
+                            .replace(self.file_claim(self.reports, self.report), "")
+                            .replace(f"commit: MC-sessions {self.report_sha}", f"commit: MC-sessions {sha}"))
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: MC-sessions"):
+            self.verify()
+
+    def test_empty_merge_commit_claim_blocks(self) -> None:
+        git(self.gov, "checkout", "-q", "-b", "side")
+        git(self.gov, "commit", "--allow-empty", "-m", "empty side commit")
+        git(self.gov, "checkout", "-q", "main")
+        git(self.gov, "merge", "--no-ff", "-m", "empty merge", "side")
+        git(self.gov, "push", "origin", "HEAD:main")
+        sha = git(self.gov, "rev-parse", "HEAD")
+        self.sem.write_text(self.sem.read_text() + f"commit: DS-my-strategy {sha}\n")
+        with self.assertRaisesRegex(proof.ProofError, "empty or excessive source scope"):
+            self.verify()
+
+    def claim_empty_commit(self, *, push: bool) -> None:
+        git(self.gov, "commit", "--allow-empty", "-m", "empty owned commit")
+        if push:
+            git(self.gov, "push", "origin", "HEAD:main")
+        sha = git(self.gov, "rev-parse", "HEAD")
+        self.sem.write_text(self.sem.read_text() + f"commit: DS-my-strategy {sha}\n")
+
+    def test_published_empty_commit_claim_passes(self) -> None:
+        self.claim_empty_commit(push=True)
+        result = self.verify()
+        self.assertEqual(result["result"], "ok")
+        self.assertEqual(result["commits_checked"], 3)
+
+    def test_unpublished_empty_commit_claim_blocks(self) -> None:
+        self.claim_empty_commit(push=False)
+        with self.assertRaisesRegex(proof.ProofError, "empty or excessive source scope"):
+            self.verify()
 
     def trace(self, session_id: str = "owned", manual_marker: bool = False,
               section: str | None = "Quick Close") -> subprocess.CompletedProcess:

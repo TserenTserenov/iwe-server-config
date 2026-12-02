@@ -20,6 +20,7 @@ import session_receipt_scope as scope
 
 require = scope.require
 SAFE_ID = re.compile(r"[A-Za-z0-9_.-]+")
+ISOLATED_CLONES = Path(".iwe-runtime/isolated-worktrees")
 
 
 class MissingPublication(proof.ProofError):
@@ -48,7 +49,20 @@ def anchored_outside_clone(workspace: Path, parents: set[Path], clone: Path) -> 
                for parent in parents)
 
 
-def session_repo(workspace: Path, name: str, files: dict[Path, set[str]]) -> Path:
+def isolated_session_clone(workspace: Path, parents: set[Path], clone: Path, name: str) -> bool:
+    """A separate clone directly under .iwe-runtime/isolated-worktrees/<one name> counts
+    for a claim when its origin equals the canonical copy's. Such clones are named after
+    the task, not the repository (WP-484 F345: the WP-625 reindex clone)."""
+    if clone.parent != workspace / ISOLATED_CLONES:
+        return False
+    origin = proof.repository_identity(clone)[1]
+    return any((parent / name / ".git").exists()
+               and proof.repository_identity(parent / name)[1] == origin
+               for parent in parents)
+
+
+def session_repo(workspace: Path, name: str, files: dict[Path, set[str]],
+                 declared: set[Path]) -> Path:
     if name == "iwe-root":
         return workspace
     # The repository-qualified claims disambiguate a top-level clone from a
@@ -56,9 +70,13 @@ def session_repo(workspace: Path, name: str, files: dict[Path, set[str]]) -> Pat
     parents = {workspace, workspace / "DS-MCP", workspace / "DS-IT-systems"}
     candidates = [
         common.parent for common in files
-        if common.parent.name == name
-        and (common.parent.parent in parents
-             or anchored_outside_clone(workspace, parents, common.parent))
+        if (common.parent.name == name
+            and (common.parent.parent in parents
+                 or anchored_outside_clone(workspace, parents, common.parent)))
+        # Only a repository the semaphore itself names in file_v2: the report's
+        # repository is added to `files` without such a record.
+        or (common in declared
+            and isolated_session_clone(workspace, parents, common.parent, name))
     ]
     top_level = workspace / name
     common_dirs = {common_dir(candidate): candidate for candidate in candidates}
@@ -77,7 +95,9 @@ def canonical_path(value: str) -> Path:
     return path
 
 
-def session_files(raw: bytes, report: str, reports_common: Path) -> dict[Path, set[str]]:
+def session_files(raw: bytes, report: str,
+                  reports_common: Path) -> tuple[dict[Path, set[str]], set[Path]]:
+    """Owned paths per repository, and the repositories named by file_v2 records."""
     groups: dict[Path, set[str]] = defaultdict(set)
     pending = None
     unpaired = []
@@ -99,8 +119,9 @@ def session_files(raw: bytes, report: str, reports_common: Path) -> dict[Path, s
             pending = None
     require(unpaired == [report, "inbox/open-sessions.log"],
             "unqualified files outside the session report and runtime opening log")
+    declared = set(groups)
     groups[reports_common].add(report)
-    return dict(groups)
+    return dict(groups), declared
 
 
 def session_commits(raw: bytes) -> dict[str, list[claim_line.Claim]]:
@@ -142,22 +163,64 @@ def repository_checkouts(repo: Path, claims: list[claim_line.Claim],
     return checkouts
 
 
-def published_entries(repo: Path, semaphore: Path, raw: bytes, name: str,
+def receipt_holds(repo: Path, raw: bytes, name: str, source: str, row: dict,
+                  remote: str, target_ref: str) -> bool:
+    """One receipt row, fully reconstructed. A failure of the row itself means it does
+    not hold; a Git timeout or an OS error propagates and blocks the close instead."""
+    try:
+        anchor = row["anchor_commit"]
+        return (isinstance(anchor, str) and claim_line.is_canonical_sha(anchor)
+                and proof.ancestor(repo, anchor, remote)
+                and row == proof.reconstruct_receipt(repo, raw, name, source, row, target_ref))
+    except (KeyError, TypeError, ValueError, proof.ProofError):
+        return False
+
+
+def verified_receipt(repo: Path, raw: bytes, name: str, source: str, remote: str,
+                     target_ref: str) -> dict:
+    """Exactly one receipt row for (repo, source, target ref) must hold on its own.
+
+    The old library could leave several rows for one commit (WP-484 F345, WP-625:
+    two exact-squash rows, one of them stale); counting rows refused such a close
+    even though one row proves delivery. Two holding rows stay ambiguous."""
+    rows = []
+    for line in raw.decode().splitlines():
+        if line.startswith(proof.PREFIX):
+            value = json.loads(line[len(proof.PREFIX):])
+            if (isinstance(value, dict) and value.get("repo") == name
+                    and value.get("source_commit") == source
+                    and value.get("target_ref") == target_ref):
+                rows.append(value)
+    holding = [row for row in rows if receipt_holds(repo, raw, name, source, row, remote, target_ref)]
+    if not holding:
+        raise MissingPublication(
+            f"owned commit lacks verified publication: {name} {source[:12]} on {target_ref}"
+        )
+    require(len(holding) == 1, f"ambiguous publication receipts: {name} {source[:12]}")
+    return holding[0]
+
+
+def published_empty_commit(repo: Path, sha: str, remote: str) -> bool:
+    """A one-parent commit with its parent's tree, reachable from the checked branch,
+    changes no path; anything else keeps the ordinary source-scope check."""
+    pair = proof.commit_tree_pair(repo, sha)
+    return pair is not None and pair[0] == pair[1] and proof.ancestor(repo, sha, remote)
+
+
+def published_entries(repo: Path, raw: bytes, name: str,
                       claims: list[claim_line.Claim], remote: str,
                       paths: set[str], target_ref: str) -> dict[str, list[tuple[str, dict | None]]]:
     published: dict[str, list[tuple[str, dict | None]]] = defaultdict(list)
     for claim in claims:
+        if published_empty_commit(repo, claim.sha, remote):
+            continue
         changed = set(proof.changed_paths(repo, claim.sha))
         require(changed <= paths, "commit changes an unattributed path")
         if proof.ancestor(repo, claim.sha, remote):
             anchor = claim.sha
             rows = proof.entries(repo, claim.sha, sorted(changed))
         else:
-            if not proof.verify(repo, semaphore, name, claim.sha, remote, target_ref):
-                raise MissingPublication(
-                    f"owned commit lacks verified publication: {name} {claim.sha[:12]} on {target_ref}"
-                )
-            receipt = scope.receipt_for(raw, name, claim.sha, target_ref)
+            receipt = verified_receipt(repo, raw, name, claim.sha, remote, target_ref)
             anchor, rows = receipt["anchor_commit"], receipt["published_paths"]
         for row in rows:
             candidate = (anchor, row["entry"])
@@ -166,13 +229,13 @@ def published_entries(repo: Path, semaphore: Path, raw: bytes, name: str,
     return dict(published)
 
 
-def published_repository(workspace: Path, repo: Path, semaphore: Path, raw: bytes,
+def published_repository(workspace: Path, repo: Path, raw: bytes,
                          name: str, claims: list[claim_line.Claim], paths: set[str]
                          ) -> tuple[str, str, dict[str, list[tuple[str, dict | None]]]]:
     main = proof.fetch_target(repo, proof.MAIN_REF)
     try:
         return (proof.MAIN_REF, main,
-                published_entries(repo, semaphore, raw, name, claims, main, paths, proof.MAIN_REF))
+                published_entries(repo, raw, name, claims, main, paths, proof.MAIN_REF))
     except MissingPublication as main_error:
         _, origin = proof.repository_identity(repo)
         allowed = proof.registered_product_refs(origin)
@@ -195,7 +258,7 @@ def published_repository(workspace: Path, repo: Path, semaphore: Path, raw: byte
             proof.product_target(repo, raw, name, workspace, target)
             remote = proof.fetch_target(repo, target)
             try:
-                entries = published_entries(repo, semaphore, raw, name, claims, remote, paths, target)
+                entries = published_entries(repo, raw, name, claims, remote, paths, target)
             except MissingPublication:
                 continue
             verified.append((target, remote, entries))
@@ -385,19 +448,19 @@ def verify_session(workspace: Path, agent: str, session_id: str, harness: str,
     reports = canonical_path(proof.field(raw, "orz_sessions_dir"))
     report = proof.field(raw, "orz_file")
     require(scope.exact_path(report), "invalid recorded report address")
-    files = session_files(raw, report, common_dir(reports))
+    files, declared = session_files(raw, report, common_dir(reports))
     commits = session_commits(raw)
     checked_common = set()
     all_snapshots = []
     tips = []
     for name, claims in commits.items():
-        repo = session_repo(workspace, name, files)
+        repo = session_repo(workspace, name, files, declared)
         common = common_dir(repo)
         require(common in files and common not in checked_common, "ambiguous repository attribution")
         checked_common.add(common)
         checkouts = repository_checkouts(repo, claims, governance, reports)
         target_ref, remote, published = published_repository(
-            workspace, repo, semaphore, raw, name, claims, files[common]
+            workspace, repo, raw, name, claims, files[common]
         )
         tips.append((repo, target_ref, remote))
         snapshots = verify_paths(repo, checkouts, files[common], remote, published, target_ref)
