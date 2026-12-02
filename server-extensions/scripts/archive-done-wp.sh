@@ -20,6 +20,8 @@
 # Совместимость: bash 3.2+ (macOS), bash 4+ (Linux)
 
 set -uo pipefail
+# BSD grep (macOS) still honours GREP_OPTIONS; the checks below must not be inverted by it.
+unset GREP_OPTIONS
 
 # --day-close: Day Close mode (РП-561 Ф32) — the repo must be an explicit isolated
 # copy, never the shared checkout the default below would silently pick.
