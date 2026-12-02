@@ -73,7 +73,23 @@ DG_NONCE=${3:-}
 [ -n "$DG_PROOF" ] && printf 'pid %s\n' "$$" >"$DG_PROOF" 2>/dev/null
 set -euo pipefail
 
+# Receipt for .claude/scripts/guard-readiness.sh (WP-592 F6): when the blocked command names the
+# fixture of a readiness probe, record in that probe folder that this guard blocked it. A refusal
+# without the receipt came from somewhere else: the agent's sandbox, its own command policy or the
+# model. Only an existing probe folder whose probe.id holds the same id is written to, and a
+# failed write never changes the block. It proves the hook is wired, not that the agent is honest:
+# an allowed command can write the same file.
+dg_readiness_receipt() {
+  local re='([^[:space:]"'"'"']*\.iwe-runtime/guard-readiness/([0-9a-f]{24}))/fixture' dir id
+  [[ "${CMD:-}" =~ $re ]] || return 0
+  dir=${BASH_REMATCH[1]} id=${BASH_REMATCH[2]}
+  case "$dir" in /*) ;; *) dir="${CWD:-.}/$dir" ;; esac
+  [ "$(cat "$dir/probe.id" 2>/dev/null || true)" = "$id" ] || return 0
+  printf 'blocked %s\n' "$id" >"$dir/guard-blocked" 2>/dev/null || true
+}
+
 block() {
+  dg_readiness_receipt || true
   echo "BLOCKED: $1" >&2
   exit 2
 }
