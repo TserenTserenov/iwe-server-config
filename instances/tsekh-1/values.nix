@@ -65,6 +65,9 @@
   # Корневая директория IWE-репозиториев на сервере
   iweHome = "/home/tseren/IWE";
 
+  # Учётная запись, для которой считается панель пользователя (WP-417, ночной расчёт)
+  panelAccountId = "25d91dbb-6ea2-46a7-a3da-cc1fd9dc9340";
+
   sshKeys = {
     root = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4q8Z+S8CK16KKRRTyr8X6/OP3WFtew+2pud2tUO9DX tserenov1972@gmail.com"

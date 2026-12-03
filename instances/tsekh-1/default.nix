@@ -151,8 +151,9 @@ in
   };
 
   tsekh.timers = {
-    enable  = true;
-    iweHome = values.iweHome;
+    enable         = true;
+    iweHome        = values.iweHome;
+    panelAccountId = values.panelAccountId;
   };
 
   # Health endpoint: GET http://95.216.75.148:8080/health → JSON статус таймеров

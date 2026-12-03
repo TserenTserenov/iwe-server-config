@@ -774,6 +774,12 @@ in
       default     = "/home/tseren/IWE";
       description = "Корневая директория IWE-репозиториев на сервере";
     };
+
+    panelAccountId = lib.mkOption {
+      type        = lib.types.str;
+      default     = "local";
+      description = "Идентификатор учётной записи, для которой считается панель пользователя (WP-417); задаётся в instances/";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -1750,6 +1756,55 @@ in
       description = "IWE Ночная запись табло — ежедн 02:30 Europe/Nicosia";
       timerConfig = {
         OnCalendar = "*-*-* 02:30:00 Europe/Nicosia";
+        Persistent = true;
+      };
+    };
+
+    # WP-417 Ф3, РП-417 03.12.2026 — ночной расчёт панели пользователя (строки
+    # user_panel_daily за сутки). До 03.12 жил только как служба пользователя на
+    # tsekh-1 (~/.config/systemd/user), вне репозитория, с СВОЕЙ копией ключа
+    # WakaTime в ~/.iwe/panel.env: после замены ключа 19.11 копия устарела, и с 02.11
+    # расчёт каждую ночь получал 403 (сторож называл это «упал»). Теперь ключ берётся
+    # только из общего файла секретов (scripts/with-aist-env.sh, в список имён входит
+    # один WAKATIME_API_KEY); из ~/.iwe/panel.env остаётся доступ к базе панели.
+    # Окружение уже, чем у соседей: /etc/iwe/env сюда не подключается (раньше расчёт
+    # его не получал). Перед включением снять службу пользователя:
+    #   systemctl --user disable --now iwe-wp417-panel-worker.timer
+    # иначе расчётов станет два (замок репозитория защищает данные, но журнал и
+    # сторож получат лишние записи).
+    # Проверено 03.12 (имена, без значений): в общем файле секретов нет ни одной из
+    # переменных, которые читает расчёт (PANEL_*, PYTHONPATH, AGENT_ACTIVITY_HOST и др.);
+    # обёртка со списком имён снимает любые одноимённые — при появлении таких имён
+    # в общем файле расчёт их потеряет. Отказ самой обёртки (нет файла — код 66, нет
+    # ключа — код 67) валит службу и поднимает OnFailure-оповещение (commonUnitConfig).
+    # Известный пробел данных: итоги 2026-11-01..2026-11-25 не записаны (отказ 403 с 02.11,
+    # догонка по умолчанию — 7 суток, PANEL_BACKFILL_DAYS); решение о ручном досчёте — за пилотом.
+    systemd.services."iwe-wp417-panel-worker" = {
+      description = "IWE — ночной расчёт панели пользователя (WP-417)";
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        ExecStart  = "${pkgs.bash}/bin/bash ${iwe}/scripts/with-aist-env.sh ${pkgs.bash}/bin/bash ${iwe}/DS-my-strategy/scripts/wp417-panel-worker.sh";
+        # Догонка пропущенных суток 03.12 заняла около шести минут.
+        TimeoutSec      = 1800;
+        EnvironmentFile = "-/home/tseren/.iwe/panel.env";
+        StandardOutput  = "append:${iwe}/DS-my-strategy/logs/wp417-panel-worker.log";
+        StandardError   = "append:${iwe}/DS-my-strategy/logs/wp417-panel-worker.err.log";
+      };
+      path = commonPath;
+      environment = commonEnv // {
+        AIST_ENV_ALLOW      = "WAKATIME_API_KEY";
+        PANEL_ACCOUNT_ID    = cfg.panelAccountId;
+        PANEL_DATABASE_URL  = "/home/tseren/.iwe/panel.db";
+        PANEL_REPO_ROOT     = "${iwe}/DS-my-strategy";
+        AGENT_ACTIVITY_HOST = "tsekh-1";
+      };
+    };
+
+    systemd.timers."iwe-wp417-panel-worker" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE Ночной расчёт панели (WP-417) — ежедн 04:00 Europe/Nicosia";
+      timerConfig = {
+        OnCalendar = "*-*-* 04:00:00 Europe/Nicosia";
         Persistent = true;
       };
     };
