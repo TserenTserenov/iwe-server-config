@@ -325,3 +325,12 @@ repos:
     executor: "Цех — scripts/reader-copies-sync.py каждые 5 мин (служба iwe-reader-copies-sync); Мак — нет (рабочая копия, в неё коммитит sync-extensions-auto)"
     mutation_mechanism: "Мак: автор и sync-extensions-auto коммитят, push запускает пересборку Цеха (Action «Deploy to tsekh-1»). Цех: копией никто не пользуется — система собирается из GitHub; ff-only чистой копии, перемотка ничего не перезапускает"
     note: "14.11 Цех отставал на 280 коммитов при работающей системе с ревизии того же дня: устаревшая копия только путала агентов, читающих её как текущую настройку"
+  - repo_id: neon-migrations
+    class: reader
+    checkouts:
+      - {host: tsekh-1, path: DS-IT-systems/neon-migrations, shared_lock: ds-commit}
+    expected_branch: main
+    upstream: origin/main
+    decision_owner: {ref: "поручение пилота 03.12.2026 (РП-539 Ф21, пир-сессия 2026-12-03-09-wp539-f21) включить автообновление neon-migrations на Цехе", scope: checkout}
+    executor: "Цех — служба читательских копий iwe-reader-copies-sync каждые 5 мин по ссылке брокера"
+    mutation_mechanism: "Чистая main продвигается до origin/main только быстрой перемоткой под общим замком. Локальные изменения и разошедшаяся история останавливают проход."

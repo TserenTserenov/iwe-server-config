@@ -82,3 +82,7 @@ repos:
   - path: iwe-server-config
     remote: origin
     refspec: "+refs/heads/main:refs/remotes/origin/main"
+  # РП-539 Ф21, поручение пилота 03.12.2026 об автообновлении общей копии на Цехе.
+  - path: DS-IT-systems/neon-migrations
+    remote: origin
+    refspec: "+refs/heads/main:refs/remotes/origin/main"

@@ -709,6 +709,25 @@
       "note": "14.11 Цех отставал на 280 коммитов при работающей системе с ревизии того же дня: устаревшая копия только путала агентов, читающих её как текущую настройку",
       "repo_id": "iwe-server-config",
       "upstream": "origin/main"
+    },
+    {
+      "checkouts": [
+        {
+          "host": "tsekh-1",
+          "path": "DS-IT-systems/neon-migrations",
+          "shared_lock": "ds-commit"
+        }
+      ],
+      "class": "reader",
+      "decision_owner": {
+        "ref": "поручение пилота 03.12.2026 (РП-539 Ф21, пир-сессия 2026-12-03-09-wp539-f21) включить автообновление neon-migrations на Цехе",
+        "scope": "checkout"
+      },
+      "executor": "Цех — служба читательских копий iwe-reader-copies-sync каждые 5 мин по ссылке брокера",
+      "expected_branch": "main",
+      "mutation_mechanism": "Чистая main продвигается до origin/main только быстрой перемоткой под общим замком. Локальные изменения и разошедшаяся история останавливают проход.",
+      "repo_id": "neon-migrations",
+      "upstream": "origin/main"
     }
   ],
   "version": 1
