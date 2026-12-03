@@ -23,9 +23,10 @@ rule = importlib.util.module_from_spec(_spec)
 _loader.exec_module(rule)
 
 BUDGET = (
-    "calm\t0\tx\tпилот 26.11.2026: допущен\t-\n"
+    "calm\t1\tx\tпилот 26.11.2026: допущен\t-\n"
     "loud\t0\tx\tпилот 26.11.2026: допущен\tсрочное: пилот 26.11.2026: сервер упал\n"
     "remind\tplanned\tx\tпилот 26.11.2026: допущен\n"
+    "hush\t0\tx\tbaseline-25.11\n"
 )
 
 
@@ -44,6 +45,8 @@ class RuleTest(unittest.TestCase):
             "IWE_CHAT_RULE_SHARES": str(self.dir / "shares.conf"),
             "IWE_CHAT_RULE_HOST": "tsekh-1",
             "NOTIFY_DIGEST_TZ": "Asia/Nicosia",
+            # Subprocess cases run at the wall clock; the night is tested separately with a fixed time.
+            "IWE_CHAT_RULE_QUIET_HOURS": "off",
         }
         self.env.pop("IWE_CHAT_RULE_ENFORCE", None)
 
@@ -285,6 +288,56 @@ class RuleTest(unittest.TestCase):
             self.assertEqual(day, "2026-11-26")
             with rule.Counter(day) as counter:
                 self.assertEqual(counter.used(), 0)
+
+    def test_declared_zero_goes_to_the_digest_unless_urgent(self):
+        # pilot 03.12.2026: "0" unplanned a day means digest only, it is not an admission to the chat
+        result = self.decide("hush")
+        self.assertEqual(
+            (result["verdict"], result["reason"]), ("digest", "declared-zero")
+        )
+        self.assertEqual(
+            self.decide("calm")["verdict"], "send"
+        )  # the zero sender left the share intact
+        urgent = self.decide("loud")
+        self.assertEqual(urgent["verdict"], "send")
+
+    def decide_at(self, moment, source, quiet=None):
+        env = dict(self.env)
+        env.pop("IWE_CHAT_RULE_QUIET_HOURS")
+        if quiet is not None:
+            env["IWE_CHAT_RULE_QUIET_HOURS"] = quiet
+        env["IWE_CHAT_RULE_ENFORCE"] = "1"
+        args = rule.argparse.Namespace(
+            source=source, channel="live", kind="", action="present"
+        )
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(rule, "now_utc", return_value=moment),
+        ):
+            return rule.decide(args)
+
+    def test_quiet_hours_hold_the_unplanned_at_night_in_cyprus_but_not_the_urgent(self):
+        # Cyprus is UTC+2 in December: 21:30 UTC = 23:30, 04:59 UTC = 06:59, 05:00 UTC = 07:00.
+        night = dt.datetime(2026, 12, 1, 21, 30, tzinfo=dt.timezone.utc)
+        dawn = dt.datetime(2026, 12, 2, 4, 59, tzinfo=dt.timezone.utc)
+        morning = dt.datetime(2026, 12, 2, 5, 0, tzinfo=dt.timezone.utc)
+        evening = dt.datetime(2026, 12, 1, 20, 59, tzinfo=dt.timezone.utc)
+        # 22:59 is still open: checked first, while the share of 01.12 is free
+        self.assertEqual(self.decide_at(evening, "calm")["verdict"], "send")
+        for moment in (night, dawn):
+            self.assertEqual(
+                self.decide_at(moment, "calm")["reason"], "quiet-hours", moment
+            )
+            self.assertEqual(self.decide_at(moment, "loud")["verdict"], "send", moment)
+        # 07:00 is open again; the share of 02.12 is already used by the urgent one at 06:59
+        self.assertEqual(self.decide_at(morning, "calm")["reason"], "over-share(1/1)")
+
+    def test_quiet_hours_switch_off_and_a_typo_keeps_the_night(self):
+        night = dt.datetime(2026, 12, 1, 22, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(self.decide_at(night, "calm", quiet="off")["verdict"], "send")
+        self.assertEqual(
+            self.decide_at(night, "calm", quiet="23to7")["reason"], "quiet-hours"
+        )
 
     def test_a_broken_rule_is_fail_open_and_logged(self):
         (self.dir / "budget.conf").unlink()

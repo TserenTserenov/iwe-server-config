@@ -20,6 +20,8 @@ The action state comes from the gateway (telegram_action_text), not recomputed h
   present  a real action line         missing  no action marker at all         empty  an explicit "nothing to do"
 Rules, in order: planned sender or kind -> send, not counted; explicit empty action -> digest, even urgent;
 missing action -> urgent sender: send with the gateway's standard line (defect row), others: digest;
+a sender declared with "0" unplanned a day -> digest unless urgent (pilot 03.12.2026: "0" means digest only);
+quiet hours 23:00-07:00 Cyprus -> digest unless urgent (pilot 03.12.2026; IWE_CHAT_RULE_QUIET_HOURS="23-7"|"off");
 then the daily share of the host: over the share and not urgent -> digest; urgent always passes and is counted.
 """
 
@@ -48,6 +50,8 @@ RULE_DEADLINE_SECONDS = (
     5  # the whole call is killed after this long (fail-open for the caller)
 )
 PLANNED = "planned"
+ZERO_PER_DAY = "0"
+DEFAULT_QUIET_HOURS = "23-7"  # pilot 03.12.2026: night in Cyprus, start hour inclusive, end hour exclusive
 NOT_URGENT = "-"
 URGENT_PREFIX = "срочное:"
 PLANNED_KINDS = (
@@ -302,6 +306,37 @@ def classify(args, budget):
     return "unplanned", urgent.startswith(URGENT_PREFIX)
 
 
+def quiet_hours():
+    """(start, end) hours of the night in the rule's zone, or None when switched off.
+
+    A malformed value falls back to the default instead of switching the night off: a typo must not
+    reopen the chat at night.
+    """
+    raw = os.environ.get("IWE_CHAT_RULE_QUIET_HOURS", DEFAULT_QUIET_HOURS).strip()
+    if raw == "off":
+        return None
+    try:
+        start, end = (int(part) for part in raw.split("-"))
+        if not (0 <= start < 24 and 0 <= end < 24 and start != end):
+            raise ValueError(raw)
+    except ValueError:
+        print(
+            f"iwe-chat-rule: bad IWE_CHAT_RULE_QUIET_HOURS={raw!r}, using {DEFAULT_QUIET_HOURS}",
+            file=sys.stderr,
+        )
+        start, end = (int(part) for part in DEFAULT_QUIET_HOURS.split("-"))
+    return start, end
+
+
+def in_quiet_hours(moment):
+    hours = quiet_hours()
+    if hours is None:
+        return False
+    start, end = hours
+    hour = moment.astimezone(zone()).hour
+    return start <= hour < end if start < end else hour >= start or hour < end
+
+
 def decide(args):
     budget = read_budget(budget_path())
     kind_of_send, urgent = classify(args, budget)
@@ -311,6 +346,10 @@ def decide(args):
         return {"verdict": "digest", "reason": "action-empty", "token": ""}
     if args.action == "missing" and not urgent:
         return {"verdict": "digest", "reason": "action-missing", "token": ""}
+    if not urgent and budget.get(args.source, ("",))[0] == ZERO_PER_DAY:
+        return {"verdict": "digest", "reason": "declared-zero", "token": ""}
+    if not urgent and in_quiet_hours(now_utc()):
+        return {"verdict": "digest", "reason": "quiet-hours", "token": ""}
     day = now_utc().astimezone(zone()).date().isoformat()
     share = read_shares(shares_path()).get(host_name(), DEFAULT_SHARE)
     with Counter(day) as counter:
