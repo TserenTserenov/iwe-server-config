@@ -103,32 +103,86 @@ else
   echo "PASS: foreign owner_session_id card does not satisfy close gate"
 fi
 
-# --- Scenario B: matching owner_session_id DOES satisfy the gate -----------
+# --- Scenario B: a published retry closes the exact mark after a failed run ---
 CLAUDE_CODE_SESSION_ID="session-B" bash "$GUARD" open --wp WP-484 --task fixture --slug owner-smoke-b --agent fixture >/dev/null
 SEM_B=$(grep -l '^slug: owner-smoke-b$' "$TEST_ROOT"/.iwe-runtime/sessions/fixture-*.open)
 ORZ_BASENAME_B=$(grep '^orz_file: ' "$SEM_B" | cut -d' ' -f2-)
+OPENED_AT_B=$(sed -n 's/^opened_at: //p' "$SEM_B")
 write_orz "$REPO/sessions/$ORZ_BASENAME_B"
 git -C "$REPO" add "sessions/$ORZ_BASENAME_B"
 git -C "$REPO" commit -qm "orz B"
 git -C "$REPO" push -q origin HEAD:main
 
-cat > "$REPO/inbox/agent/tasks/RUN-quick-close-owner-smoke-b.md" <<'EOF'
+FAILED_CARD="$REPO/inbox/agent/tasks/RUN-quick-close-owner-smoke-b-failed.md"
+cat > "$FAILED_CARD" <<EOF
+---
+process_id: quick-close
+run_id: quick-close-owner-smoke-b-failed
+requested_slug: owner-smoke-b
+status: failed
+current_step: verify-r23
+owner_session_id: session-B
+created_at: '$OPENED_AT_B'
+completed_at: '$OPENED_AT_B'
+results:
+  gather-session-facts:
+    wp: WP-484
+  commit-push:
+    all_pushed: true
+  verify-r23:
+    verdict: fail
+    scope: semantic
+---
+EOF
+FAILED_SHA=$(git -C "$REPO" hash-object "$FAILED_CARD")
+if B_OUT=$(CLAUDE_CODE_SESSION_ID="session-B" bash "$GUARD" close --wp WP-484 --slug owner-smoke-b --agent fixture 2>&1); then
+  echo "FAIL: a failed run was accepted as a successful close" >&2
+  exit 1
+fi
+grep -qF 'попытка quick-close-owner-smoke-b-failed завершилась на шаге verify-r23: семантическая проверка не пройдена' <<<"$B_OUT" \
+  || { echo "FAIL: refusal did not name the failed attempt and reason ($B_OUT)" >&2; exit 1; }
+[ -f "$SEM_B" ] && [ ! -e "$SEM_B.closed" ] \
+  || { echo "FAIL: failed close changed the session mark" >&2; exit 1; }
+
+RETRY_CARD="$REPO/inbox/agent/tasks/RUN-quick-close-owner-smoke-b.md"
+# Start the retry in the same recorded second, before it has a stage timestamp.
+cat > "$RETRY_CARD" <<EOF
 ---
 process_id: quick-close
 run_id: quick-close-owner-smoke-b
 requested_slug: owner-smoke-b
-status: completed
-current_step: done
+status: waiting
+current_step: verify-r23
 owner_session_id: session-B
+created_at: '$OPENED_AT_B'
 results:
   gather-session-facts:
     wp: WP-484
+  commit-push:
+    all_pushed: true
 ---
 EOF
+if B_OUT=$(CLAUDE_CODE_SESSION_ID="session-B" bash "$GUARD" close --wp WP-484 --slug owner-smoke-b --agent fixture 2>&1); then
+  echo "FAIL: a waiting retry was accepted as a successful close" >&2
+  exit 1
+fi
+if grep -qF 'попытка quick-close-owner-smoke-b-failed завершилась' <<<"$B_OUT"; then
+  echo "FAIL: refusal named a stale failure while the retry was waiting ($B_OUT)" >&2
+  exit 1
+fi
+sed -e 's/^status: waiting$/status: completed/' -e 's/^current_step: verify-r23$/current_step: done/' \
+  "$RETRY_CARD" > "$RETRY_CARD.next"
+mv "$RETRY_CARD.next" "$RETRY_CARD"
 echo "file: inbox/agent/tasks/RUN-quick-close-owner-smoke-b.md" >> "$SEM_B"
 
 if CLAUDE_CODE_SESSION_ID="session-B" bash "$GUARD" close --wp WP-484 --slug owner-smoke-b --agent fixture; then
-  echo "PASS: matching owner_session_id card satisfies close gate"
+  [ ! -e "$SEM_B" ] && [ -f "$SEM_B.closed" ] \
+    || { echo "FAIL: successful retry did not close the exact session mark" >&2; exit 1; }
+  [ "$(git -C "$REPO" hash-object "$FAILED_CARD")" = "$FAILED_SHA" ] \
+    || { echo "FAIL: successful retry removed or changed the failed attempt" >&2; exit 1; }
+  git --git-dir="$ORIGIN" cat-file -e "main:sessions/$ORZ_BASENAME_B" \
+    || { echo "FAIL: the closed session's ORZ was not published" >&2; exit 1; }
+  echo "PASS: successful published retry closed the same session and preserved its failed attempt"
 else
   echo "FAIL: close rejected a card owned by this same session (session-B)" >&2
   exit 1
