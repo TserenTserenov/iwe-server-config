@@ -30,6 +30,7 @@ in
     ../../modules/iwe-calendar-secrets.nix  # DOC3 — Google Calendar read-only creds
     ../../modules/claude-subscription-secret.nix  # WP-7 21.07 — OAuth-токен подписки для iwe-scheduler
     ../../modules/bitcoind-ots-verify.nix  # WP-455 Ф11 hardening 27.07 — независимая верификация OTS-якорей
+    ../../modules/personal-guide.nix
     ../../modules/plan-bridge.nix  # WP-561 Ф55 — приёмник запросов плана (включён в блоке tsekh.planBridge)
     ./hardware-configuration.nix # генерируется при первой установке
   ];
@@ -148,6 +149,26 @@ in
 
   tsekh.monitoring = {
     enable = true;
+  };
+
+  tsekh.personalGuide = {
+    enable = true;
+    code = pkgs.fetchFromGitHub {
+      owner = "iwesys";
+      repo = "guide-kit";
+      rev = "a6c837a47957d4baa163c08086c7d078c3114df1";
+      hash = "sha256-PY8iNUxk7CymjSi77u7j4A7qEycqbKMCUAmoh9VXVHA=";
+    };
+    port = 18851;
+    ownerAccount = values.panelAccountId;
+    registryPerson = "pilot-1";
+    scopeConfig = "${values.iweHome}/DS-autonomous-agents/config/pilot-guides.yaml";
+    trialJournal = "${values.iweHome}/DS-my-strategy/journal/visionary-trials.jsonl";
+    registryDir = "/home/tseren/.local/share/iwe/recommendation-registry";
+    cacheUser = "tseren";
+    jwksUrl = "https://mcp.aisystant.com/gateway/.well-known/jwks.json";
+    tunnelId = "e6170715-a2e1-4d90-92ae-244384fd7f02";
+    encryptedConfig = ../../secrets/guide-tunnel.yaml;
   };
 
   tsekh.timers = {
