@@ -43,8 +43,11 @@ fi
 mkdir -p "$DRAFT_DIR"
 
 # Вычисляем даты Пн-Вс текущей ISO-недели
-MON_DATE=$(date -v-$(($(date +%u)-1))d +%Y-%m-%d 2>/dev/null || date -d "monday this week" +%Y-%m-%d)
-SUN_DATE=$(date -v+$((7-$(date +%u)))d +%Y-%m-%d 2>/dev/null || date -d "sunday this week" +%Y-%m-%d)
+# GNU fallback uses explicit day offsets: GNU "monday this week" resolves to the
+# NEXT Monday on Tue-Sun, which shifted the whole draft one week ahead on Linux.
+DOW_NUM=$(date +%u)
+MON_DATE=$(date -v-$((DOW_NUM-1))d +%Y-%m-%d 2>/dev/null || date -d "-$((DOW_NUM-1)) days" +%Y-%m-%d)
+SUN_DATE=$(date -v+$((7-DOW_NUM))d +%Y-%m-%d 2>/dev/null || date -d "+$((7-DOW_NUM)) days" +%Y-%m-%d)
 
 # issue #155: || fallback на GNU date (Linux) — иначе date -j падает, 2>/dev/null глушит, день пустой
 MON_DAY=$(date -j -f %Y-%m-%d "$MON_DATE" +%d 2>/dev/null || date -d "$MON_DATE" +%d 2>/dev/null); MON_DAY=${MON_DAY#0}

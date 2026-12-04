@@ -4,7 +4,7 @@
 # week-draft-append.sh — обновить метрики текущего дня в черновике недельного поста.
 #
 # Собирает: WakaTime (--today), коммиты (all repos, since today 00:00), закрытые РП
-# (из MEMORY.md текущей недели — помеченные ✅ сегодня), прогресс месяца (R done / R total).
+# (карточки, перенесённые сегодня в archive/wp-contexts/ на origin/main), прогресс месяца.
 #
 # Использование:
 #   week-draft-append.sh              # текущий день, текущая неделя
@@ -70,6 +70,37 @@ if [[ -x "$WAKATIME_CLI" ]]; then
   }')
   [[ -z "$WAKA" ]] && WAKA="—"
 fi
+# Servers have no WakaTime CLI: fall back to the same HTTP endpoint the day-close
+# digest uses (status_bar/today, the one endpoint a plugin key may read).
+if [[ "$WAKA" == "—" ]]; then
+  WAKA=$(python3 - "${WAKATIME_ENV_FILE:-$HOME/.config/aist/env}" <<'PYEOF' || echo "—"
+import base64, json, subprocess, sys, urllib.request
+from pathlib import Path
+
+env_file = sys.argv[1]
+if not Path(env_file).is_file():
+    print("—"); sys.exit(0)
+key = subprocess.run(
+    ["bash", "-c", 'set -a; source "$1" >/dev/null 2>&1; set +a; printf %s "${WAKATIME_API_KEY:-}"', "_", env_file],
+    capture_output=True, text=True, timeout=10,
+).stdout.strip()
+if not key:
+    print("—"); sys.exit(0)
+req = urllib.request.Request(
+    "https://wakatime.com/api/v1/users/current/status_bar/today",
+    headers={"Authorization": "Basic " + base64.b64encode(key.encode()).decode()},
+)
+try:
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        seconds = json.load(resp)["data"]["grand_total"]["total_seconds"]
+except Exception as exc:  # network/auth/shape errors leave the cell empty, never a guess
+    print(f"week-draft-append: WakaTime API unavailable: {type(exc).__name__}", file=sys.stderr)
+    print("—"); sys.exit(0)
+minutes = int(seconds // 60)
+print(f"{minutes // 60}h {minutes % 60:02d}min" if minutes >= 60 else f"{minutes}min")
+PYEOF
+)
+fi
 
 # iwe_repo_dirs — печатает поддиректории с .git, дедуплицированные по реальному
 # физическому пути (repo-symlink алиас иначе считается отдельным репозиторием
@@ -94,12 +125,18 @@ while IFS= read -r repo; do
   COMMITS=$((COMMITS + count))
 done < <(iwe_repo_dirs "$IWE"/*/)
 
-# 3. Closed WPs today (best effort — из MEMORY.md ищем done за сегодня тяжело; считаем через коммиты "close WP-" / "done WP-")
-WPS_CLOSED=0
-while IFS= read -r repo; do
-  count=$(git -C "$repo" log --since="today 00:00" --pretty=%s 2>/dev/null | grep -ciE "(close|done|complete).*(wp-|WP-)[0-9]+" || true)
-  WPS_CLOSED=$((WPS_CLOSED + count))
-done < <(iwe_repo_dirs "$IWE"/*/)
+# 3. Closed WPs today: distinct WP cards moved into archive/wp-contexts/ today on
+# origin/main (archive-done-wp.sh is the only way a card gets there). Commit
+# subjects are not a signal: "закрытие сессии", "№203 закрыт" overcounted.
+GOV="${IWE}/${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
+WPS_CLOSED="—"
+if git -C "$GOV" rev-parse --verify -q origin/main >/dev/null 2>&1; then
+  git -C "$GOV" fetch -q origin main 2>/dev/null || echo "week-draft-append: fetch failed, counting on local origin/main" >&2
+  WPS_CLOSED=$(git -C "$GOV" log origin/main --since="today 00:00" --diff-filter=A --name-only --pretty=format: -- archive/wp-contexts \
+    | { grep -oE '^archive/wp-contexts/WP-[0-9]+' || true; } | sort -u | wc -l | tr -d ' ')
+else
+  echo "week-draft-append: governance repo $GOV not found, closed WP left empty" >&2
+fi
 
 # 4. Progress month — parse from draft itself (user maintains R done count manually)
 # Читаем строку «Закрыто на конец W» и используем если заполнена, иначе «—»
