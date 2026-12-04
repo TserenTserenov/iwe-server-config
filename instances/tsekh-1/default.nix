@@ -156,8 +156,8 @@ in
     code = pkgs.fetchFromGitHub {
       owner = "iwesys";
       repo = "guide-kit";
-      rev = "a6c837a47957d4baa163c08086c7d078c3114df1";
-      hash = "sha256-PY8iNUxk7CymjSi77u7j4A7qEycqbKMCUAmoh9VXVHA=";
+      rev = "9cef71e1ed1ba79102873e1456658583be250a93";
+      hash = "sha256-qCNuCUjo/3iWSyA+TOcegA0bYUBy0UV/xRP8Lz+XTOo=";
     };
     port = 18851;
     ownerAccount = values.panelAccountId;
