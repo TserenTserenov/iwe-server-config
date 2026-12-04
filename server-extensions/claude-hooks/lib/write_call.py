@@ -12,7 +12,12 @@ classify() returns one of:
   bookkeeping -- the opening steps themselves, run from the standard scripts
                  folder (session mark, intent record, inbox triage, sync bundle,
                  reopen licence) and edits of the named WP's card/INBOX.md:
-                 the order puts them before the Ritual;
+                 the order puts them before the Ritual; and the conversation
+                 journal -- edits of journal files (same allowlist as
+                 scripts/journal-publish.sh: a text file under a dated
+                 YYYY-MM/ folder of the sessions repository, no dot
+                 components) and that script at its standard path (pilot
+                 decision 04.12: publishing the journal needs no close);
   write       -- everything else. A command this module does not recognise as
                  a reader is a write (allowlist, not denylist): unknown
                  programs, shell keywords, wrappers (sudo, eval, xargs ...),
@@ -58,6 +63,7 @@ BOOKKEEPING_SCRIPTS = {
     "wp-inbox.sh": frozenset(("list", "count", "digest", "mark")),
     "wp-sync-bundle.sh": None,
     "wp-reopen-gate.sh": None,
+    "journal-publish.sh": None,
 }
 SESSION_GUARD_READS = frozenset(("owner-status", "markers"))
 # Scripts that commit, publish, archive, sync or run agents.
@@ -126,7 +132,8 @@ CURL_VALUE_OPTIONS = frozenset(
 # Variables that change which program runs or what it loads.
 RISKY_ENV_RE = re.compile(
     r"^(?:PATH|HOME|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|LD_\w*|DYLD_\w*|PYTHON\w*|GIT_\w*|PERL5\w*|NODE_OPTIONS"
-    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC)="
+    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC"
+    r"|IWE_(?:ROOT|WORKSPACE|SCRIPTS|SESSIONS_ROOT|GOVERNANCE_REPO|DS_PUBLISH))="
 )
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # One sed command that only prints, deletes or substitutes: [address[,address]][!] then
@@ -470,14 +477,34 @@ def classify_bash(command, cwd=""):
     return kind, ""
 
 
+JOURNAL_FILE_RE = re.compile(r"^\d{4}-\d{2}/(?:[^/.][^/]*/)*[^/.][^/]*\.(?:md|txt|json|jsonl|yaml|yml)$")
+
+
+def journal_path(path, cwd=""):
+    """A journal file: same allowlist as scripts/journal-publish.sh."""
+    if not path:
+        return False
+    iwe_root = os.environ.get("IWE_ROOT") or os.path.join(os.path.expanduser("~"), "IWE")
+    root = os.path.realpath(os.environ.get("IWE_SESSIONS_ROOT") or os.path.join(iwe_root, "MC-sessions"))
+    full = os.path.join(cwd or "/", os.path.expanduser(path))
+    if os.path.islink(full) or any(part in (".", "..") for part in path.split("/")):
+        return False
+    real = os.path.realpath(full)
+    if not _inside(real, root) or real == root:
+        return False
+    return bool(JOURNAL_FILE_RE.match(os.path.relpath(real, root)))
+
+
 def classify(tool_name, tool_input, cwd="", named_wp=""):
     """named_wp ("WP-N"): edits of that WP's card and INBOX.md are inbox triage."""
     tool_input = tool_input or {}
     if tool_name in READ_TOOLS:
         return READ, ""
     if tool_name in EDIT_TOOLS:
-        path = tool_input.get("file_path") or ""
+        path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
         if named_wp and card_target_wp(path, cwd) == named_wp:
+            return BOOKKEEPING, ""
+        if journal_path(path, cwd):
             return BOOKKEEPING, ""
         return WRITE, tool_name
     if tool_name == "Bash":

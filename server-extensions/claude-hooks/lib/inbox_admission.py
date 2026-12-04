@@ -547,6 +547,12 @@ def _short(text, limit=160):
 
 
 def cmd_prepare(opts):
+    # Imported here, not at module level: write_call imports this module. An import
+    # or classifier failure falls into this gate's own policy (internal error ->
+    # allow, logged), unlike ritual-hard-gate.sh, which denies on a failed
+    # classification.
+    from write_call import WRITE, classify_bash, journal_path
+
     data = json.load(sys.stdin)
     tool = data.get("tool_name") or ""
     tool_input = data.get("tool_input")
@@ -562,11 +568,6 @@ def cmd_prepare(opts):
             return {"action": "allow"}
         # WP-561 F92 (pilot decision 04.12.2026): a conversation that changes
         # nothing needs no triage; admission is checked from the first write.
-        # Imported here: write_call imports this module. An import or classifier
-        # failure falls into this gate's own policy (internal error -> allow,
-        # logged), unlike ritual-hard-gate.sh, which denies on a failed classification.
-        from write_call import WRITE, classify_bash
-
         kind, write_why = classify_bash(command, data.get("cwd") or os.getcwd())
         if kind != WRITE:
             return {"action": "allow"}
@@ -574,6 +575,8 @@ def cmd_prepare(opts):
         blocked = "Bash `" + _short(command) + "` (вне списка: " + why + ")"
     elif tool in ("Edit", "Write", "MultiEdit"):
         path = tool_input.get("file_path") or ""
+        if journal_path(path, data.get("cwd") or ""):
+            return {"action": "allow"}  # the conversation journal (WP-561 F92)
         target_wp = card_target_wp(path, data.get("cwd") or "")
         blocked = tool + " " + (path or "(путь не указан)")
     else:

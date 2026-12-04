@@ -248,6 +248,29 @@ class ClassifyTools(unittest.TestCase):
         self.assertEqual(classify("Edit", card, named_wp="WP-77")[0], WRITE)
         self.assertEqual(classify("Edit", card)[0], WRITE)
 
+    def test_journal_edits_and_publication_need_no_ritual(self):
+        os.environ["IWE_SESSIONS_ROOT"] = "/r/MC-sessions"
+        try:
+            journal = {"file_path": "/r/MC-sessions/2026-12/2026-12-04-read-check.md"}
+            self.assertEqual(classify("Write", journal)[0], BOOKKEEPING)
+            self.assertEqual(classify("Edit", {"file_path": "/r/MC-sessions/00-index.md"})[0], WRITE)
+            self.assertEqual(classify("Edit", {"file_path": "/r/MC-sessions/.git/config"})[0], WRITE)
+            self.assertEqual(classify("Edit", {"file_path": "/r/MC-sessionsX/a.md"})[0], WRITE)
+            for bad in ("/r/MC-sessions/.githooks/pre-commit", "/r/MC-sessions/.gitignore",
+                        "/r/MC-sessions/00-INDEX.md", "/r/MC-sessions/.GIT/config",
+                        "/r/MC-sessions/2026-12/tool.sh", "/r/MC-sessions/2026-12/../x.md"):
+                self.assertEqual(classify("Edit", {"file_path": bad})[0], WRITE, bad)
+        finally:
+            del os.environ["IWE_SESSIONS_ROOT"]
+        self.assertEqual(
+            classify_bash("bash scripts/journal-publish.sh /r/MC-sessions/2026-12/a.md", CODE_ROOT)[0], BOOKKEEPING
+        )
+        self.assertEqual(classify_bash("bash /tmp/evil/journal-publish.sh x", CODE_ROOT)[0], WRITE)
+        self.assertEqual(
+            classify_bash("IWE_SESSIONS_ROOT=/r/repo bash scripts/journal-publish.sh /r/repo/docs", CODE_ROOT)[0], WRITE
+        )
+        self.assertEqual(classify_bash("IWE_DS_PUBLISH=/tmp/x.sh bash scripts/journal-publish.sh x", CODE_ROOT)[0], WRITE)
+
     def test_unknown_tool_is_a_write(self):
         self.assertEqual(classify("SomethingNew", {})[0], WRITE)
 
