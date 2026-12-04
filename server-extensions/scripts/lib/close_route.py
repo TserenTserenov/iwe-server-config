@@ -8,7 +8,8 @@ facts; the declaration is only compared with the choice. Stage 1 only reports:
 ``session-guard.sh close --explain`` prints the outcome, and a real ``close``
 records it next to the declared path without changing behaviour.
 
-The pilot's scheme (WP-484 F304) asks, in order; the first match decides:
+The pilot's scheme (12.11; text in DS-my-strategy WP-561 F92 since 04.12, moved
+from WP-484 F304) asks, in order; the first match decides:
   1. an unfinished close of this session exists  -> ``resume`` (same run; a
      machine run is resumed by its own command);
   2. a service protocol or a machine run         -> refuse ``out-of-scope``;

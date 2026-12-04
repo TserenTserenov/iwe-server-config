@@ -103,6 +103,19 @@ fi
 # (cold-review 13.10.2026 Critical #2).
 [ "$ALREADY_SHOWN" = "no" ] || exit 0
 
+# WP-561 F92 (pilot decision 04.12.2026; order in DS-my-strategy WP-561 F92):
+# a conversation that changes nothing needs no Ritual. Reads and the opening
+# bookkeeping (session mark, intent record, inbox triage incl. the named WP's
+# card and INBOX.md) pass; the first write still needs the Ritual. A failed
+# classification leaves KIND empty and falls through to the deny below.
+NAMED_WP=${NAMED_WP:-$(ritual_prompt_wp_number "$TRANSCRIPT_PATH")}
+KIND=$(printf '%s' "$INPUT" \
+  | python3 "$(dirname "${BASH_SOURCE[0]}")/lib/write_call.py" classify ${NAMED_WP:+--wp "$NAMED_WP"} 2>/dev/null \
+  | jq -r '.kind // empty' 2>/dev/null)
+case "$KIND" in
+  read | bookkeeping) exit 0 ;;
+esac
+
 cat <<EOF
 {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "WP Gate: ты назвал номер РП в этой сессии, но Ритуал согласования (роль/РП/класс/ставка — memory/protocol-open.md §Сессия) ещё не объявлен. Покажи Ритуал СЕЙЧАС, текстом (строки «> **Роль Claude:**», «> **РП:**», «> **Целевой переход состояния:**» подряд), до вызова инструмента $TOOL_NAME, затем дождись согласования пилота. Когда пилот согласует Ритуал, следующей командой запиши согласование: scripts/declare-intent.sh <WP-N> --ritual \"<что согласовано>\" — запись переживёт сжатие беседы (действует 72 часа)."}}
 EOF

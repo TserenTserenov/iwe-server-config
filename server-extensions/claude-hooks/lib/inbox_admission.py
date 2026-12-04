@@ -560,6 +560,17 @@ def cmd_prepare(opts):
         allowed, why = bash_allowed(command, data.get("cwd") or os.getcwd())
         if allowed:
             return {"action": "allow"}
+        # WP-561 F92 (pilot decision 04.12.2026): a conversation that changes
+        # nothing needs no triage; admission is checked from the first write.
+        # Imported here: write_call imports this module. An import or classifier
+        # failure falls into this gate's own policy (internal error -> allow,
+        # logged), unlike ritual-hard-gate.sh, which denies on a failed classification.
+        from write_call import WRITE, classify_bash
+
+        kind, write_why = classify_bash(command, data.get("cwd") or os.getcwd())
+        if kind != WRITE:
+            return {"action": "allow"}
+        why = write_why or why
         blocked = "Bash `" + _short(command) + "` (вне списка: " + why + ")"
     elif tool in ("Edit", "Write", "MultiEdit"):
         path = tool_input.get("file_path") or ""

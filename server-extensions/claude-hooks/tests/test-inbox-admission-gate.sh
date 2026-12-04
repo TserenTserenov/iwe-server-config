@@ -205,15 +205,7 @@ for cmd in \
   "git cat-file --filters HEAD:notes.txt" \
   "git cat-file --filt HEAD:notes.txt" \
   "git log --show-signature" \
-  "git diff" \
-  "git --no-pager diff -- --no-ext-diff --no-textconv" \
-  "git --no-pager diff --src-prefix --no-ext-diff --dst-prefix --no-textconv" \
   "git --no-pager diff --no-ext-diff --no-textconv --no-no-textconv" \
-  "git -C --no-pager log --no-ext-diff --no-textconv --no-show-signature" \
-  "git show HEAD" \
-  "git log" \
-  "bash $TMP_DIR/declare-intent.sh" \
-  "$TMP_DIR/session-guard.sh open --wp WP-77" \
   "git -c core.pager=sh log" \
   "git fetch --upload-pack=/tmp/x origin" \
   "sed -i '' 's/a/b/' $GOV/inbox/WP-77/WP-77.md" \
@@ -227,17 +219,41 @@ for cmd in \
   "bash -c 'touch /tmp/x'" \
   "X=--output=/tmp/x; git log \$X" \
   "PATH=/tmp/evil bash scripts/declare-intent.sh WP-77" \
-  "./cat /etc/hosts" \
   "git log
 touch /tmp/x" \
   "git log # comment
 touch /tmp/x" \
-  "(cd /tmp && ls)" \
+  "(cd /tmp && rm x)" \
   "cat <<EOF
 x
 EOF" \
+  "bash $TMP_DIR/declare-intent.sh" \
+  "$TMP_DIR/session-guard.sh open --wp WP-77" \
+  "bash -lc 'touch /tmp/x'" \
+  "python3 -Bc 'import os'" \
+  "sed -Ei s/a/b/ $GOV/inbox/WP-77/WP-77.md" \
+  "X=rm; \$X f" \
+  "sudo rm /tmp/x" \
+  "git branch -D foo -v" \
+  "ls | xargs -I {} touch {}" \
+  "./cat /etc/hosts" \
   "python3 -c 'print(1)'"; do
   check "отклонено до допуска: $cmd" deny "$(decision_of "$(hook "$T_NAMED" Bash "$(bash_input "$cmd")")")"
+done
+# WP-561 F92 (pilot decision 04.12.2026): a conversation that changes nothing
+# needs no triage. Reads outside the allowlist, check scripts and the opening
+# bookkeeping pass; the write forms in the loop above are still refused.
+for cmd in \
+  "git diff" \
+  "git --no-pager diff -- --no-ext-diff --no-textconv" \
+  "git --no-pager diff --src-prefix --no-ext-diff --dst-prefix --no-textconv" \
+  "git -C --no-pager log --no-ext-diff --no-textconv --no-show-signature" \
+  "git show HEAD" \
+  "git log" \
+  "git fetch -q origin; git log origin/main -3 | cut -c1-80" \
+  "python3 inbox/WP-77/measure.py --from 2026-11-28" \
+  "(cd /tmp && ls)"; do
+  check "беседа без записи, разрешено до допуска: $cmd" allow "$(decision_of "$(hook "$T_NAMED" Bash "$(bash_input "$cmd")")")"
 done
 COMMENT_COMMAND=$(python3 -c 'print("cat /dev/null # comment " + chr(92) + chr(10) + "touch /tmp/fixture-only")')
 check "комментарий с переносом строки не считается разрешённым чтением" deny \

@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Is a tool call a write? Shared by ritual-hard-gate.sh and inbox-admission-gate.sh.
+
+WP-561 F92, pilot decision 04.12.2026: a conversation that changes nothing
+(research, a question, a check, showing the inbox) needs no Ritual, no session
+mark and no inbox triage; the opening order starts at the first write. The
+order lives in DS-my-strategy inbox/WP-561/WP-561.md, F92 ("Порядок открытия
+и закрытия разговора", the 12.11 scheme moved there from WP-484 F304).
+
+classify() returns one of:
+  read        -- a known reader with arguments that only read;
+  bookkeeping -- the opening steps themselves, run from the standard scripts
+                 folder (session mark, intent record, inbox triage, sync bundle,
+                 reopen licence) and edits of the named WP's card/INBOX.md:
+                 the order puts them before the Ritual;
+  write       -- everything else. A command this module does not recognise as
+                 a reader is a write (allowlist, not denylist): unknown
+                 programs, shell keywords, wrappers (sudo, eval, xargs ...),
+                 a command name with $, and anything the shell parser of
+                 inbox_admission.py refuses (substitution, subshell, heredoc,
+                 redirection to a file).
+
+Residual risk, by design: a check script -- a .py or .sh file inside the IWE
+workspace or the current folder, run by path or as `python3 path.py` /
+`bash path.sh` without inline code -- is read unless its name is a known
+writer. Such a script can still write files (the commit gate,
+session-open-gate.sh, stops the commit) or publish on its own (gh, curl, a
+database client inside it); nothing here sees that. A plain GET to an address
+that acts (a bot's sendMessage URL) is read as well.
+
+CLI: `write_call.py classify [--wp WP-N]` reads the PreToolUse hook JSON on
+stdin and prints {"kind": ..., "reason": ...}.
+"""
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from inbox_admission import (  # noqa: E402  (shared shell parser and card matcher)
+    NotAllowed,
+    SYSTEM_BIN_DIRS,
+    _abbrev_of,
+    _trusted_script,
+    card_target_wp,
+    split_simple_commands,
+)
+
+READ, BOOKKEEPING, WRITE = "read", "bookkeeping", "write"
+
+EDIT_TOOLS = frozenset(("Write", "Edit", "MultiEdit", "NotebookEdit"))
+READ_TOOLS = frozenset(("Read", "Grep", "Glob"))
+
+# Opening steps named in protocol-open.md before the Ritual; None = any subcommand.
+BOOKKEEPING_SCRIPTS = {
+    "session-guard.sh": frozenset(("open", "note-file")),
+    "declare-intent.sh": None,
+    "wp-inbox.sh": frozenset(("list", "count", "digest", "mark")),
+    "wp-sync-bundle.sh": None,
+    "wp-reopen-gate.sh": None,
+}
+SESSION_GUARD_READS = frozenset(("owner-status", "markers"))
+# Scripts that commit, publish, archive, sync or run agents.
+WRITER_SCRIPTS = frozenset(
+    (
+        "commit-push.sh", "ds-publish.sh", "isolate-push.sh", "create-wp.sh",
+        "template-sync.sh", "update.sh", "setup.sh", "process-runner.py",
+        "sync-agent-instructions.sh", "archive-done-wp.sh", "day-close.sh",
+        "memory-canon-sync.py", "sync-strategy-files.sh", "reader-copies-sync.py",
+        "headless-runner.sh", "iwe-notify", "close_obligation.py", "publish_commit.sh",
+    )
+)
+# Programs that only read with any arguments.
+PLAIN_READERS = frozenset(
+    (
+        "cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "ls", "wc", "echo",
+        "printf", "pwd", "true", "false", "cut", "tr", "column", "jq", "diff", "comm",
+        "date", "stat", "file", "du", "df", "which", "basename", "dirname", "realpath",
+        "readlink", "test", "[", "whoami", "hostname", "uname", "nl", "paste", "fold",
+        "rev", "tac", "md5", "shasum", "sha256sum", "cmp", "id", "sleep", "cd", "ps",
+        "pgrep", "tree", "xxd",
+    )
+)
+INTERPRETER_RE = re.compile(r"^(?:bash|sh|zsh|python(?:3(?:\.\d+)?)?)$")
+# Option clusters an interpreter may carry before the script path.
+SHELL_FLAGS = re.compile(r"^-[eux]+$")
+PYTHON_FLAGS = re.compile(r"^-[IBuE]+$")
+SCRIPT_EXTENSIONS = (".py", ".sh")
+# Variables the protocol uses in script paths, with their documented defaults.
+KNOWN_VAR_RE = re.compile(r"\$\{(IWE_SCRIPTS|IWE_WORKSPACE|IWE_GOVERNANCE_REPO)(?::-([^{}]*))?\}|\$\{HOME\}|\$HOME\b")
+SUBSHELL_CD_RE = re.compile(r"^\s*\(\s*cd\s+(\"[^\"]*\"|'[^']*'|[^\s;&|()]+)\s*&&([^()`]*)\)\s*$", re.S)
+GIT_READS = frozenset(
+    (
+        "status", "log", "show", "diff", "rev-parse", "ls-tree", "cat-file", "ls-files",
+        "blame", "describe", "shortlog", "ls-remote", "merge-base", "for-each-ref",
+        "rev-list", "name-rev", "show-ref", "check-ignore", "cherry",
+    )
+)
+RG_EXEC_OPTIONS = ("--pre", "--pre-glob", "--hostname-bin")
+# Programs whose arguments are checked here; a $ in them hides the real argument.
+ARG_CHECKED = frozenset(("git", "gh", "curl", "find", "sort", "rg"))
+# git options that write a file or run a program.
+GIT_EXEC_OPTIONS = (
+    "--output", "--upload-pack", "--exec", "--textconv", "--ext-diff", "--filters",
+    "--show-signature", "--open-files-in-pager",
+)
+GIT_BRANCH_LIST = frozenset(("--show-current", "-a", "-r", "-v", "-vv", "--list", "--all"))
+GIT_BRANCH_VALUE_FLAGS = frozenset(("--contains", "--no-contains", "--merged", "--no-merged", "--points-at"))
+GIT_CONFIG_READS = frozenset(("--get", "--get-all", "--list", "-l", "--get-regexp"))
+GIT_CONFIG_WRITES = frozenset(
+    ("--add", "--unset", "--unset-all", "--edit", "-e", "--replace-all",
+     "--rename-section", "--remove-section")
+)
+GH_READ_ACTIONS = frozenset(("view", "list", "status", "diff", "checks", "watch"))
+GH_API_SAFE_FLAGS = frozenset(("-i", "--include", "--paginate", "--silent", "--verbose", "--slurp"))
+GH_API_VALUE_FLAGS = frozenset(("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache"))
+CURL_SAFE_CLUSTER = re.compile(r"^-[sSfLIivk]+$")
+CURL_SAFE_LONG = frozenset(
+    ("--silent", "--show-error", "--fail", "--location", "--head", "--include",
+     "--verbose", "--compressed", "--insecure")
+)
+CURL_VALUE_OPTIONS = frozenset(
+    ("-H", "--header", "-w", "--write-out", "-m", "--max-time", "--connect-timeout",
+     "--retry", "-A", "--user-agent")
+)
+# Variables that change which program runs or what it loads.
+RISKY_ENV_RE = re.compile(
+    r"^(?:PATH|HOME|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|LD_\w*|DYLD_\w*|PYTHON\w*|GIT_\w*|PERL5\w*|NODE_OPTIONS"
+    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC)="
+)
+ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# One sed command that only prints, deletes or substitutes: [address[,address]][!] then
+# p, q, d, = or s/re/repl/ with flags g, p, I or a number. Anything else (w, W, e, r, R,
+# s///w, s///e, braces, labels) is not recognised and makes the call a write.
+_SED_ADDR = r"(?:\d+(?:~\d+)?|\$|/(?:\\.|[^/\\])*/I?)"
+SED_SAFE_COMMAND_RE = re.compile(
+    r"\s*(?:" + _SED_ADDR + r"(?:\s*,\s*" + _SED_ADDR + r")?)?\s*!?\s*"
+    r"(?:[pqd=]|s(?P<d>[^\s\w\\])(?:\\.|(?!(?P=d)).)*(?P=d)(?:\\.|(?!(?P=d)).)*(?P=d)[gpI0-9]*)"
+    r"\s*(?:;|\n|$)"
+)
+SED_SAFE_FLAGS = frozenset(("-n", "-E", "-r", "-nE", "-En", "-nr", "-rn", "--quiet", "--silent", "--regexp-extended"))
+FIND_WRITE_ACTIONS = frozenset(
+    ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls")
+)
+
+
+def _basename(word):
+    return word.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _git(args):
+    if any("$" in a for a in args):
+        return WRITE, "git с подстановкой в аргументах"
+    for arg in args:
+        name = arg.split("=", 1)[0]
+        if name.startswith("--no-no-"):
+            return WRITE, "git: двойное отрицание параметра"
+        if name.startswith("--") and any(_abbrev_of(name, opt) for opt in GIT_EXEC_OPTIONS):
+            return WRITE, "git " + name + " пишет файл или запускает программу"
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-C":
+            i += 2
+        elif args[i] in ("--no-pager", "-P", "--version") or args[i].startswith(("--git-dir=", "--work-tree=")):
+            i += 1
+        else:
+            return WRITE, "git " + args[i]
+    if i >= len(args) or args[i] == "--version":
+        return READ, ""
+    sub, rest = args[i], args[i + 1 :]
+    if sub in GIT_READS:
+        return READ, ""
+    if sub == "grep":
+        return (WRITE, "git grep -O") if any(a.startswith("-O") for a in rest) else (READ, "")
+    if sub == "fetch":
+        if any(":" in a for a in rest) or any(_abbrev_of(a, "--set-upstream") for a in rest if a.startswith("--")):
+            return WRITE, "git fetch пишет ветку или настройку"
+        return READ, ""
+    if sub == "reflog" and not (rest[:1] and rest[0] in ("expire", "delete")):
+        return READ, ""
+    if sub == "symbolic-ref" and len([a for a in rest if not a.startswith("-")]) == 1 and all(
+        a in ("-q", "--quiet", "--short") or not a.startswith("-") for a in rest
+    ):
+        return READ, ""
+    if sub == "branch" and _branch_lists(rest):
+        return READ, ""
+    if sub == "tag" and all(a in ("-l", "--list") for a in rest):
+        return READ, ""
+    if sub == "remote" and (rest in ([], ["-v"]) or rest[0] in ("show", "get-url")):
+        return READ, ""
+    if sub == "stash" and rest and rest[0] in ("list", "show"):
+        return READ, ""
+    if sub == "worktree" and rest[:1] == ["list"]:
+        return READ, ""
+    if sub == "config" and rest[:1] and rest[0] in GIT_CONFIG_READS and not set(rest) & GIT_CONFIG_WRITES:
+        return READ, ""
+    return WRITE, "git " + sub
+
+
+def _branch_lists(rest):
+    """git branch arguments that only list: list flags, or a commit after a filter flag."""
+    k = 0
+    while k < len(rest):
+        if rest[k] in GIT_BRANCH_LIST:
+            k += 1
+        elif rest[k] in GIT_BRANCH_VALUE_FLAGS:
+            k += 2
+        elif rest[k].split("=", 1)[0] in GIT_BRANCH_VALUE_FLAGS:
+            k += 1
+        else:
+            return False
+    return True
+
+
+def _gh_api(args):
+    k = 0
+    while k < len(args):
+        arg = args[k]
+        name = arg.split("=", 1)[0]
+        if not arg.startswith("-") or arg in GH_API_SAFE_FLAGS:
+            k += 1
+        elif arg in GH_API_VALUE_FLAGS:
+            k += 2
+        elif name in GH_API_VALUE_FLAGS and arg.startswith("--"):
+            k += 1
+        elif arg in ("-X", "--method") and k + 1 < len(args) and args[k + 1].upper() == "GET":
+            k += 2
+        elif arg.upper() in ("-XGET", "--METHOD=GET"):
+            k += 1
+        else:
+            return WRITE, "gh api " + arg
+    return READ, ""
+
+
+def _gh(args):
+    i = 0
+    while i < len(args) and args[i] in ("-R", "--repo"):
+        i += 2
+    args = args[i:]
+    if not args:
+        return READ, ""
+    if args[0] == "api":
+        return _gh_api(args[1:])
+    if args[:2] == ["auth", "status"] or args[0] in ("--version", "search"):
+        return READ, ""
+    if len(args) >= 2 and args[1] in GH_READ_ACTIONS:
+        return READ, ""
+    return WRITE, "gh " + " ".join(args[:2])
+
+
+def _curl(args):
+    k = 0
+    while k < len(args):
+        arg = args[k]
+        if not arg.startswith("-"):
+            k += 1
+        elif CURL_SAFE_CLUSTER.match(arg) or arg in CURL_SAFE_LONG:
+            k += 1
+        elif arg in CURL_VALUE_OPTIONS:
+            k += 2
+        elif arg.split("=", 1)[0] in CURL_VALUE_OPTIONS:
+            k += 1
+        else:
+            return WRITE, "curl " + arg
+    return READ, ""
+
+
+def _sed_script_safe(script):
+    pos = 0
+    while pos < len(script):
+        match = SED_SAFE_COMMAND_RE.match(script, pos)
+        if not match or match.end() == pos:
+            return False
+        pos = match.end()
+    return True
+
+
+def _sed(args):
+    scripts, positional, k = [], [], 0
+    while k < len(args):
+        arg = args[k]
+        if arg in ("-e", "--expression") and k + 1 < len(args):
+            scripts.append(args[k + 1])
+            k += 2
+            continue
+        if arg.startswith("--expression="):
+            scripts.append(arg.split("=", 1)[1])
+        elif arg.startswith("-") and arg != "-":
+            if arg not in SED_SAFE_FLAGS:
+                return WRITE, "sed " + arg
+        else:
+            positional.append(arg)
+        k += 1
+    if not scripts:
+        if not positional:
+            return WRITE, "sed без программы"
+        scripts.append(positional[0])
+    for script in scripts:
+        if not _sed_script_safe(script):
+            return WRITE, "sed: программа не из читающих форм (p, q, d, =, s///)"
+    return READ, ""
+
+
+def _awk(args):
+    for arg in args:
+        if re.match(r"^-[a-zA-Z]*[if]", arg) or arg.startswith(("--include", "--file", "--inplace")):
+            return WRITE, "awk " + arg
+        if not arg.startswith("-") and re.search(
+            r"system\s*\(|\b(?:print|printf)\b[^;}]*[>|]|getline\s*<|\|\s*getline|\|&|close\s*\(", arg
+        ):
+            return WRITE, "awk с записью или запуском"
+    return READ, ""
+
+
+def _expand_known(word):
+    """Expand the protocol's own variables (${IWE_SCRIPTS:-$HOME/IWE/scripts} ...)."""
+    home = os.path.expanduser("~")
+
+    def repl(match):
+        name, default = match.group(1), match.group(2)
+        if name is None:
+            return home
+        value = os.environ.get(name)
+        return value if value else _expand_known(default or "")
+
+    previous = None
+    while previous != word:
+        previous, word = word, KNOWN_VAR_RE.sub(repl, word)
+    return os.path.expanduser(word)
+
+
+def _inside(path, root):
+    root = os.path.realpath(root).rstrip("/")
+    return path == root or path.startswith(root + "/")
+
+
+def _check_script(script, cwd):
+    """A .py/.sh file inside the IWE workspace or the current folder."""
+    if not script.endswith(SCRIPT_EXTENSIONS) or "$" in script:
+        return False
+    real = os.path.realpath(os.path.join(cwd or "/", script))
+    if real.startswith(("/dev/", "/proc/")):
+        return False
+    workspace = os.environ.get("IWE_WORKSPACE") or os.path.join(os.path.expanduser("~"), "IWE")
+    return any(_inside(real, root) for root in (workspace, cwd) if root)
+
+
+def _script(script, args, cwd):
+    """Kind of a script run by path; None when the word is not a path or a known script."""
+    script = _expand_known(script)
+    base = _basename(script)
+    if base in WRITER_SCRIPTS:
+        return WRITE, base
+    if base in BOOKKEEPING_SCRIPTS:
+        if not _trusted_script(script, cwd):
+            return WRITE, "нужен точный путь к штатному скрипту " + base
+        sub = args[0] if args else ""
+        if base == "session-guard.sh" and sub in SESSION_GUARD_READS:
+            return READ, ""
+        allowed = BOOKKEEPING_SCRIPTS[base]
+        if allowed is not None and sub not in allowed:
+            return WRITE, base + " " + (sub or "без команды")
+        return BOOKKEEPING, ""
+    if "/" not in script:
+        return None
+    if _check_script(script, cwd):
+        return READ, ""  # a check script: residual risk, see the module docstring
+    return WRITE, "файл " + base + " — не программа проверки (.py/.sh в рабочей папке)"
+
+
+def _interpreter(base, args, cwd):
+    flags = PYTHON_FLAGS if base.startswith("python") else SHELL_FLAGS
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        if not flags.match(args[k]):
+            return WRITE, base + " " + args[k]
+        k += 1
+    if k >= len(args):
+        return WRITE, base + " без пути к скрипту"
+    script = args[k]
+    return _script(script if "/" in script else "./" + script, args[k + 1 :], cwd)
+
+
+def _simple(words, cwd):
+    k = 0
+    while k < len(words) and ASSIGNMENT_RE.match(words[k]):
+        if RISKY_ENV_RE.match(words[k]):
+            return WRITE, "переменная " + words[k].split("=", 1)[0] + " меняет запускаемую программу"
+        k += 1
+    if k == len(words):
+        return READ, ""
+    command, args = words[k], words[k + 1 :]
+    if "$" in command:
+        return WRITE, "имя команды с подстановкой"
+    if "/" in command:
+        normalized = os.path.normpath(command)
+        if os.path.dirname(normalized) in SYSTEM_BIN_DIRS:
+            command = os.path.basename(normalized)  # /bin/../bin/rm is rm, not a check script
+    base = _basename(command)
+    if INTERPRETER_RE.match(base):
+        return _interpreter(base, args, cwd)
+    if "/" in command or base in BOOKKEEPING_SCRIPTS or base in WRITER_SCRIPTS:
+        found = _script(command, args, cwd)
+        if found:
+            return found
+    if base in ARG_CHECKED and any("$" in a for a in args):
+        return WRITE, base + " с подстановкой в аргументах"
+    if base == "rg" and any(
+        a.startswith("--") and any(_abbrev_of(a.split("=", 1)[0], opt) for opt in RG_EXEC_OPTIONS) for a in args
+    ):
+        return WRITE, "rg запускает программу"
+    if base == "git":
+        return _git(args)
+    if base == "gh":
+        return _gh(args)
+    if base == "curl":
+        return _curl(args)
+    if base == "sed":
+        return _sed(args)
+    if base in ("awk", "gawk"):
+        return _awk(args)
+    if base == "find":
+        return (WRITE, "find с действием") if set(args) & FIND_WRITE_ACTIONS else (READ, "")
+    if base == "sort":
+        writes = any(
+            (a.startswith("--") and _abbrev_of(a.split("=", 1)[0], "--output"))
+            or (a.startswith("-") and not a.startswith("--") and "o" in a[1:])
+            for a in args
+        )
+        return (WRITE, "sort -o") if writes else (READ, "")
+    if base == "uniq":
+        return (WRITE, "uniq в файл") if len(_uniq_files(args)) > 1 else (READ, "")
+    if base in PLAIN_READERS:
+        return READ, ""
+    return WRITE, "команда " + base + " не из списка чтения"
+
+
+def _uniq_files(args):
+    files, k = [], 0
+    while k < len(args):
+        if args[k] in ("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"):
+            k += 2
+            continue
+        if not args[k].startswith("-"):
+            files.append(args[k])
+        k += 1
+    return files
+
+
+def classify_bash(command, cwd=""):
+    if not (command or "").strip():
+        return WRITE, "пустая команда"
+    match = SUBSHELL_CD_RE.match(command)
+    if match:  # the protocol's own form: (cd <repo> && bash <script> ...)
+        folder = _expand_known(match.group(1).strip("'\""))
+        if "$" in folder:
+            return WRITE, "папка с неизвестной подстановкой"
+        return classify_bash(match.group(2), os.path.join(cwd or os.getcwd(), folder))
+    try:
+        commands = split_simple_commands(command)
+    except NotAllowed as why:
+        return WRITE, "команда не разобрана (" + str(why) + "); разделите её"
+    kind = READ
+    for words in commands:
+        part, why = _simple(words, cwd or os.getcwd())
+        if part == WRITE:
+            return WRITE, why
+        if part == BOOKKEEPING:
+            kind = BOOKKEEPING
+    return kind, ""
+
+
+def classify(tool_name, tool_input, cwd="", named_wp=""):
+    """named_wp ("WP-N"): edits of that WP's card and INBOX.md are inbox triage."""
+    tool_input = tool_input or {}
+    if tool_name in READ_TOOLS:
+        return READ, ""
+    if tool_name in EDIT_TOOLS:
+        path = tool_input.get("file_path") or ""
+        if named_wp and card_target_wp(path, cwd) == named_wp:
+            return BOOKKEEPING, ""
+        return WRITE, tool_name
+    if tool_name == "Bash":
+        return classify_bash(tool_input.get("command") or "", cwd)
+    return WRITE, tool_name or "неизвестный инструмент"
+
+
+def main(argv):
+    args = argv[1:]
+    if not args or args[0] != "classify" or len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--wp"):
+        print("usage: write_call.py classify [--wp WP-N] < hook-input.json", file=sys.stderr)
+        return 2
+    named_wp = args[2] if len(args) == 3 else ""
+    data = json.load(sys.stdin)
+    tool_input = data.get("tool_input")
+    kind, reason = classify(
+        data.get("tool_name") or "",
+        tool_input if isinstance(tool_input, dict) else {},
+        data.get("cwd") or "",
+        named_wp,
+    )
+    print(json.dumps({"kind": kind, "reason": reason}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

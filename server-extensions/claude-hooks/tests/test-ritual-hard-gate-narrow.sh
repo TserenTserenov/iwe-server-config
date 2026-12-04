@@ -241,5 +241,52 @@ PY
 check "Skill isMeta injection mentions WP, real pilot message does not: allows" allow \
   "$(decision_of "$(run_hook "$P8" "$P8/t.jsonl" sess-8 Bash)")"
 
+# === WP-561 F92 (pilot 04.12.2026): a conversation without writes needs no
+# Ritual; the first write does. Reads and opening bookkeeping pass. ===
+run_hook_input() {  # run_hook_input <project> <transcript> <session> <tool> <tool_input json>
+  jq -nc --arg s "$3" --arg t "$2" --arg tool "$4" --argjson ti "$5" \
+    '{session_id: $s, transcript_path: $t, tool_name: $tool, tool_input: $ti, cwd: "/r"}' |
+    CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" bash "$HOOK"
+}
+bash_ti() { jq -nc --arg c "$1" '{command: $c}'; }
+path_ti() { jq -nc --arg p "$1" '{file_path: $p, old_string: "a", new_string: "b"}'; }
+SCRIPTS="$(cd "$HOOK_DIR/../.." && pwd)/scripts"
+F="$TMP_DIR/f92"; mkdir -p "$F/.claude/state"
+write_transcript "$F/t.jsonl" "проверь, что сделал кодекс по РП-484"
+check "F92: reading command, no ritual: allows" allow \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti 'git --no-pager log --oneline | head -5')")")"
+check "F92: running a check script, no ritual: allows" allow \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti 'python3 inbox/WP-484/measure.py --from 2026-11-28')")")"
+check "F92: opening a session mark is bookkeeping: allows" allow \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti "bash $SCRIPTS/session-guard.sh open --wp WP-484 --isolate")")")"
+check "F92: inbox deferral record is bookkeeping: allows" allow \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti "bash $SCRIPTS/declare-intent.sh WP-484 --inbox-deferred x")")")"
+check "F92: edit of the named WP card (triage): allows" allow \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Edit "$(path_ti /r/DS-my-strategy/inbox/WP-484/WP-484.md)")")"
+check "F92: commit, no ritual: denies" deny \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti 'git commit -m x')")")"
+check "F92: edit of a script, no ritual: denies" deny \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Edit "$(path_ti /r/scripts/x.sh)")")"
+check "F92: edit of another WP card, no ritual: denies" deny \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Edit "$(path_ti /r/DS-my-strategy/inbox/WP-485/WP-485.md)")")"
+check "F92: untrusted copy of an opening script is a write: denies" deny \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti 'bash /tmp/evil/session-guard.sh open --wp WP-484')")")"
+check "F92: unknown program counts as a write: denies" deny \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti 'sudo rm x')")")"
+check "F92: unparsable command counts as a write: denies" deny \
+  "$(decision_of "$(run_hook_input "$F" "$F/t.jsonl" sess-f Bash "$(bash_ti 'echo $(touch /tmp/x)')")")"
+
+# === WP-561 F92: the WP number is recognised with and without the hyphen ===
+for named in "что по РП561?" "что по Рп561?" "что по РП №561?" "что по wp561?" "что по РП‑561?"; do
+  N="$TMP_DIR/n-$RANDOM"; mkdir -p "$N/.claude/state"
+  write_transcript "$N/t.jsonl" "$named"
+  check "number without hyphen ($named): commit denies" deny \
+    "$(decision_of "$(run_hook_input "$N" "$N/t.jsonl" sess-n Bash "$(bash_ti 'git commit -m x')")")"
+done
+N="$TMP_DIR/n-word"; mkdir -p "$N/.claude/state"
+write_transcript "$N/t.jsonl" "сверка карточкиРП561 и WPA5, в РП 3 фазы, РП 1 и 2"
+check "letters glued before the prefix are not a WP: allows" allow \
+  "$(decision_of "$(run_hook_input "$N" "$N/t.jsonl" sess-w Bash "$(bash_ti 'git commit -m x')")")"
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

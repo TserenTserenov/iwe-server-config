@@ -91,7 +91,7 @@ sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
 import ritual_signature as rs
 
 try:
-    pattern = re.compile(r"\b(?:WP|РП)-\d+\b", re.IGNORECASE)
+    pattern = re.compile(r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-\u2010\u2011\u2013\u2014] ?)?\d+\b", re.IGNORECASE)  # РП-561, РП561, РП №561; not «РП 1» (WP-561 F92, 04.12)
     last_user_text = ""
     for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
         if rs.role_of(r) != "user" or r.get("isMeta") or r.get("isCompactSummary"):
@@ -158,14 +158,14 @@ sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
 import ritual_signature as rs
 
 try:
-    pattern = re.compile(r"\b(?:WP|РП)-(\d+)\b", re.IGNORECASE)
+    pattern = re.compile(r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-\u2010\u2011\u2013\u2014] ?)?(\d+)\b", re.IGNORECASE)  # same forms as above
     last_user_text = ""
     for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
         if rs.role_of(r) != "user" or r.get("isMeta") or r.get("isCompactSummary"):
             continue
         last_user_text = rs.message_text(r)
     m = pattern.search(last_user_text) if last_user_text else None
-    print(f"WP-{m.group(1)}" if m else "")
+    print(f"WP-{int(m.group(1))}" if m else "")  # РП-0561 is WP-561
 except Exception:
     print("")
 PY
