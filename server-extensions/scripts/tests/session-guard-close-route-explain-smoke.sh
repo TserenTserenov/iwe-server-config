@@ -80,6 +80,14 @@ explain() {  # <slug> <out file>
 
 # --- A. clean isolated copy, nothing declared: proven empty, close untouched ----------
 open_session route-a
+# WP-561 F102: open prints the ready Ritual line and writes the session passport.
+SID_A=$(sed -n 's/^session_id: //p' "$SEM")
+grep -qF "Строка Ритуала: > **Сессия:** $SID_A · журнал $ORZ_REL · беседа $CLAUDE_CODE_SESSION_ID" "$TEST_ROOT/open-route-a.out" \
+  || { cat "$TEST_ROOT/open-route-a.out" >&2; fail "open must print the Ritual line with session id, journal and conversation"; }
+OPENED_A=$(grep ' session_opened ' "$LEDGER_LOG" | grep -F "\"session_id\": \"$SID_A\"" | tail -1)
+for want in "\"harness_session_id\": \"$CLAUDE_CODE_SESSION_ID\"" "\"host\": \"$(uname -n)\"" "\"session_file\": \"$ORZ_REL\""; do
+  printf '%s' "$OPENED_A" | grep -qF "$want" || fail "session_opened lacks passport field $want: $OPENED_A"
+done
 SEM_BEFORE=$(shasum "$SEM")
 LEDGER_BEFORE=$(cat "$LEDGER_LOG" 2>/dev/null || true)  # open itself writes session_opened
 explain route-a "$TEST_ROOT/explain-a.out" || { cat "$TEST_ROOT/explain-a.out" >&2; fail "explain must succeed"; }

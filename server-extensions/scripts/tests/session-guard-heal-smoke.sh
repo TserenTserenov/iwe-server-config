@@ -184,7 +184,7 @@ DEAD_PID=99999999
 kill -0 "$DEAD_PID" 2>/dev/null && fail "fixture PID unexpectedly exists: $DEAD_PID"
 
 # 1. Dry run on a dead owner: reports facts and steps, changes nothing at all.
-write_semaphore dead-1 "$DEAD_PID" "$HOST"
+write_semaphore dead-1 "$DEAD_PID" "$HOST" "orz_file: 2026-12/fixture-dead-1.md"
 write_card dead-1 dead-1 dead-1 waiting
 write_card foreign-1 someone-else dead-1 waiting
 write_card dead-1h harness-dead-1 dead-1 waiting   # owned by the harness id, not the guard id
@@ -219,6 +219,11 @@ grep -q 'status: waiting' "$CARDS/RUN-quick-close-foreign-1.md" || fail "foreign
 grep -q '"action":"quarantined"' "$REGISTRY" || fail "quarantine not recorded in the registry"
 grep -q 'session_healed' "$LEDGER_LOG" && grep -q 'fixture: owner died' "$LEDGER_LOG" && grep -q '"actor": "unknown"' "$LEDGER_LOG" \
   || fail "ledger record lacks reason/actor: $(cat "$LEDGER_LOG")"
+# WP-561 F102: the healed event carries the session passport (same keys as open/close).
+HEALED_LINE=$(grep 'session_healed' "$LEDGER_LOG" | grep 'fixture: owner died' | tail -1)
+for want in '"wp": "WP-484"' '"session_id": "dead-1"' '"harness_session_id": "harness-dead-1"' "\"host\": \"$HOST\"" '"session_file": "2026-12/fixture-dead-1.md"'; do
+  printf '%s' "$HEALED_LINE" | grep -qF "$want" || fail "session_healed lacks passport field $want: $HEALED_LINE"
+done
 grep -q 'session-guard-heal:unknown' "$OBLIGATION_LOG" || fail "obligation cancel lacks the heal actor"
 
 # 3. A rerun is idempotent: nothing active, nothing left, success.

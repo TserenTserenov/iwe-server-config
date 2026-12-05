@@ -18,7 +18,9 @@
 set -euo pipefail
 
 IWE_ROOT_REAL="${IWE_ROOT:-$HOME/IWE}"
-GUARD="${IWE_GUARD_SCRIPT:-$IWE_ROOT_REAL/scripts/session-guard.sh}"
+# The guard under test is the one next to this test (like the other session-guard
+# smokes), not the deployed mirror: otherwise a branch is tested against old code.
+GUARD="${IWE_GUARD_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/session-guard.sh}"
 GOV_REPO_REAL="${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
 LEDGER_APPEND="${IWE_LEDGER_SCRIPT:-$IWE_ROOT_REAL/$GOV_REPO_REAL/scripts/ledger-append.sh}"
 LEDGER_LIB_DIR="${IWE_LEDGER_LIB_DIR:-$IWE_ROOT_REAL/$GOV_REPO_REAL/scripts/lib}"
@@ -47,10 +49,14 @@ import sys
 from pathlib import Path
 
 src = Path(sys.argv[1]).read_text(encoding="utf-8").split("\n")
+# Start at ledger_append_traced(): emit_session_closed() writes through it and
+# _ledger_trace_line(), which sit right above it (WP-484 F290); extracting only
+# emit_session_closed() left the test failing with "command not found".
 try:
-    start = next(i for i, line in enumerate(src) if line.startswith("emit_session_closed() {"))
+    start = next(i for i, line in enumerate(src) if line.startswith("ledger_append_traced() {"))
+    next(i for i in range(start, len(src)) if src[i].startswith("emit_session_closed() {"))
 except StopIteration:
-    raise SystemExit("emit_session_closed() не найдена в session-guard.sh")
+    raise SystemExit("ledger_append_traced()/emit_session_closed() не найдены в session-guard.sh")
 # The function body contains bare "}" lines of its own (python dict literals
 # inside heredocs), so the closing brace is the one followed by the next
 # top-level definition rather than simply the first "}" at column zero.
@@ -110,6 +116,7 @@ wp: WP-484
 slug: $3
 opened_at: $2
 session_id: $4
+harness_session_id: harness-$4
 host: test-host
 orz_file: $5
 ---
@@ -126,6 +133,9 @@ emit_session_closed "peer-session" "$SANDBOX/sem1.open" "WP-484" "slug-one" "cla
 check "событие записано" "1" "$(count_events "$TODAY" slug slug-one)"
 check "длительность измерена из семафора" "45" "$(field_of "$TODAY" slug-one duration_min)"
 check "канал закрытия записан" "peer-session" "$(field_of "$TODAY" slug-one close_channel)"
+check "номер беседы в паспорте сессии (РП-561 Ф102)" "harness-1700000001" "$(field_of "$TODAY" slug-one harness_session_id)"
+check "код отметки в паспорте сессии" "1700000001" "$(field_of "$TODAY" slug-one session_id)"
+check "журнал в паспорте сессии" "2026-09/$TODAY-slug-one.md" "$(field_of "$TODAY" slug-one session_file)"
 
 echo "2. повторное закрытие той же сессии не дублирует событие"
 emit_session_closed "peer-session" "$SANDBOX/sem1.open" "WP-484" "slug-one" "claude-code" 2>/dev/null
