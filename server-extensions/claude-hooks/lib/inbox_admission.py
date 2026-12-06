@@ -25,7 +25,13 @@ lock the pilot out because of its own bug).
   admit --wp WP-N ...
       Checks admission for the named WP against the server inbox, the working
       copies of this conversation and its deferral record:
-      {"decision": "allow"|"deny", "basis": "...", "message": "..."}.
+      {"decision": "allow"|"deny", "basis": "...", "message": "...", "notice": "..."}.
+      Inside a session of the WP (pilot decision 06.12, WP-561 F103): an
+      ordinary entry that arrived after the opening waits silently for the
+      next session or the pilot's request; an urgent one («срочно» in its
+      header, set by the sender with `wp-inbox.sh add --critical`) blocks
+      until it is triaged; a server read error does not stop the work, and
+      after an hour without a successful read the agent gets one notice.
 """
 
 import argparse
@@ -40,6 +46,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from datetime import datetime, timezone
 
 LIB_DIR = os.path.dirname(os.path.abspath(__file__))
 CODE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(LIB_DIR)))
@@ -49,6 +56,17 @@ import ritual_signature as rs
 SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 SERVER_HEADER_RE = re.compile(r"^## И-(\d+) · (.*)$")
 SUMMARY_RE = re.compile(r"^Выжимка: (.*)$")
+URGENT_HEADER_SUFFIX = " · срочно · новое"
+ENTRY_ID_RE = re.compile(r"^## И-(\d+) · ", re.MULTILINE)
+# A session opened by a guard that did not record inbox_last_id gets its
+# baseline from the mailbox history. The cutoff is moved LATER than the
+# opening: a later cutoff counts more entries as present at the opening, so a
+# clock skew between hosts errs towards blocking, never towards letting an
+# untriaged entry pass as an arrival.
+HISTORY_MARGIN_SEC = 600
+# A read error inside a session is silent for this long after the last
+# successful read, then reported once (pilot decision 06.12).
+READ_OUTAGE_NOTICE_SEC = 3600
 CARD_PATH_RE = re.compile(r"(?:^|/)inbox/WP-(\d+)/(?:WP-(\d+)\.md|INBOX\.md)$")
 
 
@@ -58,6 +76,12 @@ class NotAllowed(Exception):
 
 class ReadError(Exception):
     """The server inbox could not be read; never treated as "no entries"."""
+
+
+class ServerUnreachable(ReadError):
+    """The server could not be asked or its commit not fetched: a network
+    failure. Inside a session with a clear mailbox it does not stop the work
+    (pilot decision 06.12); content and parse errors stay plain ReadError."""
 
 
 # --------------------------------------------------------------------------
@@ -598,7 +622,7 @@ def cmd_prepare(opts):
 # --------------------------------------------------------------------------
 
 
-def run(argv, timeout):
+def run(argv, timeout, stdin_bytes=None):
     """(exit code, stdout bytes); 124 on timeout, 127 when it cannot start.
 
     stderr is dropped on purpose: git messages may carry the remote URL with a token.
@@ -607,7 +631,7 @@ def run(argv, timeout):
     try:
         proc = subprocess.Popen(
             argv,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin_bytes is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=env,
@@ -616,7 +640,7 @@ def run(argv, timeout):
     except OSError:
         return 127, b""
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        out, _ = proc.communicate(input=stdin_bytes, timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -663,7 +687,7 @@ def server_head(gov):
         ["git", "-C", gov, "ls-remote", "--exit-code", "origin", "refs/heads/main"], 10
     )
     if code != 0:
-        raise ReadError(
+        raise ServerUnreachable(
             f"сервер не ответил на запрос ветки main (git ls-remote, код {code})"
         )
     sha = ""
@@ -678,7 +702,7 @@ def server_head(gov):
         if not commit_present(gov, sha):
             time.sleep(1)  # a parallel fetch may hold the ref lock and bring the commit
             if not commit_present(gov, sha):
-                raise ReadError(f"коммит сервера не загружен (git fetch, код {code})")
+                raise ServerUnreachable(f"коммит сервера не загружен (git fetch, код {code})")
     return sha
 
 
@@ -687,7 +711,13 @@ def parse_entries(text):
     for line in text.splitlines():
         header = SERVER_HEADER_RE.match(line)
         if header:
-            entries.append({"id": header.group(1), "summary": header.group(2)})
+            entries.append(
+                {
+                    "id": header.group(1),
+                    "summary": header.group(2),
+                    "urgent": line.endswith(URGENT_HEADER_SUFFIX),
+                }
+            )
             continue
         summary = SUMMARY_RE.match(line)
         if summary and entries and not entries[-1].get("has_summary"):
@@ -710,7 +740,7 @@ def server_entries(gov, inbox_script, runtime_dir, num, sha):
             kept = json.load(f)
         valid = (
             isinstance(kept, dict)
-            and kept.get("schema") == 2
+            and kept.get("schema") == 3
             and kept.get("sha") == sha
             and isinstance(kept.get("fingerprint"), str)
             and isinstance(kept.get("entries"), list)
@@ -721,6 +751,7 @@ def server_entries(gov, inbox_script, runtime_dir, num, sha):
             and isinstance(entry.get("id"), str)
             and re.fullmatch(r"[0-9]+", entry["id"])
             and isinstance(entry.get("summary"), str)
+            and isinstance(entry.get("urgent"), bool)
             and isinstance(entry.get("hash"), str)
             and re.fullmatch(r"[0-9a-f]{12}", entry["hash"])
             for entry in entries
@@ -770,7 +801,7 @@ def server_entries(gov, inbox_script, runtime_dir, num, sha):
     write_cache(
         cache,
         json.dumps(
-            {"schema": 2, "sha": sha, "fingerprint": fingerprint, "entries": entries},
+            {"schema": 3, "sha": sha, "fingerprint": fingerprint, "entries": entries},
             ensure_ascii=False,
         ),
     )
@@ -793,6 +824,10 @@ def conversation_semaphores(sessions_dir, session):
             with open(path, encoding="utf-8") as f:
                 lines = f.read().splitlines()
         except (OSError, UnicodeError):
+            continue
+        # WP-484 F323 (06.12): a Kimi mark never belongs to a Claude conversation; one
+        # opened by a Kimi launched from Claude used to carry that conversation's id.
+        if _field(lines, "agent").startswith("kimi"):
             continue
         if "harness_session_id: " + session in lines:
             found.append(lines)
@@ -1051,16 +1086,24 @@ def _ways_out(num, root, copies, session):
     return [triage, defect, deferral]
 
 
-def entries_message(opts, num, entries, copies, note):
-    lines = [
-        (
+def entries_message(opts, num, entries, copies, note, urgent):
+    if urgent:
+        lead = (
+            f"Работа по РП-{num} остановлена: во время работы в ящик РП-{num} пришли срочные записи "
+            f"(пометка отправителя «срочно»): {len(urgent)}. По решению пилота от 06.12.2026 (РП-561 Ф103) "
+            "срочное объявляют пилоту сразу и разбирают до продолжения работы; обычные записи ждут "
+            "следующей сессии."
+        )
+    else:
+        lead = (
             f"Допуск к работе по РП-{num} не получен: в ящике входящих РП-{num} на сервере записей "
             f"«новое»: {len(entries)}. По решению пилота от 28.11.2026 (РП-561 Ф94) их разбирают до работы "
             "(шаг 3 протокола открытия сессии)."
         )
-    ]
+    lines = [lead]
     for entry in entries:
-        lines.append("  И-{}: {}".format(entry["id"], _short(entry["summary"], 140)))
+        mark = " [срочно]" if entry["urgent"] else ""
+        lines.append("  И-{}{}: {}".format(entry["id"], mark, _short(entry["summary"], 140)))
     lines.append(f"Не выполнено: {opts.blocked}.")
     lines.append(
         f"До допуска разрешены только чтение и сам разбор: {ALLOWLIST_TEXT}; Edit и Write только "
@@ -1090,31 +1133,120 @@ def read_error_message(opts, num, reason, copies):
     )
 
 
-def session_inbox_baseline(sessions_dir, session, wp):
-    """Highest mailbox entry number when this conversation last opened a session
-    for wp (semaphore field inbox_last_id), or None without such a session."""
+def session_semaphore(sessions_dir, session, wp):
+    """Lines of this conversation's newest session semaphore for wp, or None.
+    The newest opening decides (Fable 06.12): an older, lower baseline must not
+    stand in for a newer opening whose number is missing."""
     found = [
-        (_field(lines, "opened_at"), _field(lines, "inbox_last_id"))
+        (_field(lines, "opened_at") or _field(lines, "created_at"), lines)
         for lines in conversation_semaphores(sessions_dir, session)
         if _field(lines, "wp") == wp
     ]
     if not found:
         return None
-    # The newest opening decides; without a readable number there it blocks
-    # as before instead of falling back to an older, lower one (Fable 06.12).
-    value = max(found)[1]
-    return int(value) if re.fullmatch(r"[0-9]+", value) else None
+    return max(found, key=lambda item: item[0])[1]
 
 
-def covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived):
+def _utc_epoch(stamp):
+    try:
+        moment = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return int(moment.replace(tzinfo=timezone.utc).timestamp())
+
+
+def max_entry_id(text):
+    ids = [int(found) for found in ENTRY_ID_RE.findall(text)]
+    return max(ids) if ids else 0
+
+
+HISTORY_VERSIONS_LIMIT = 200
+
+
+def history_baseline(gov, num, opened_at, sha):
+    """Highest entry number the server mailbox held at the opening, read from
+    the mailbox history up to the server commit; None when it cannot be shown.
+
+    For semaphores without inbox_last_id: sessions opened before WP-561 F103
+    (#423), sessions opened by an older guard copy (06.12: WP-529, WP-568) and
+    openings whose fetch failed. The maximum is taken over EVERY mailbox
+    version committed before the cutoff, not over the newest one: a session
+    branch merged after the opening brings an older-dated version that lacks
+    entries main already had (Fable 06.12), and entry numbers only grow."""
+    opened = _utc_epoch(opened_at)
+    if opened is None:
+        return None
+    code, out = run(["git", "-C", gov, "rev-parse", "--is-shallow-repository"], 10)
+    if code != 0 or out.strip() != b"false":
+        return None  # a cut history dates its boundary commit late: no baseline
+    rel = f"inbox/WP-{num}/INBOX.md"
+    code, out = run(
+        ["git", "-C", gov, "rev-list", f"--max-count={HISTORY_VERSIONS_LIMIT + 1}",
+         f"--before={opened + HISTORY_MARGIN_SEC}", sha, "--", rel],
+        15,
+    )
+    if code != 0:
+        return None
+    commits = out.decode("ascii", "replace").split()
+    if len(commits) > HISTORY_VERSIONS_LIMIT or not all(SHA_RE.fullmatch(c) for c in commits):
+        return None  # too long a history to read in a hook call: block as before
+    if not commits:
+        return 0  # the mailbox did not exist yet at the opening
+    batch = "".join(f"{c}:{rel}\n" for c in commits).encode("ascii")
+    code, out = run(["git", "-C", gov, "cat-file", "--batch"], 20, batch)
+    if code != 0:
+        return None
+    then = 0
+    pos = 0
+    for _ in commits:
+        eol = out.find(b"\n", pos)
+        if eol < 0:
+            return None
+        header = out[pos:eol].split()
+        pos = eol + 1
+        if header[-1:] == [b"missing"]:
+            continue  # this commit deleted the file (archive)
+        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+            return None
+        size = int(header[2])
+        if pos + size > len(out):
+            return None  # truncated answer
+        then = max(then, max_entry_id(out[pos : pos + size].decode("utf-8", "replace")))
+        pos += size + 1
+    # Entry numbers only grow; a past number above today's means a rewritten
+    # history, where the baseline cannot be trusted: block as before.
+    code, now = run(["git", "-C", gov, "show", f"{sha}:{rel}"], 10)
+    if code != 0 or then > max_entry_id(now.decode("utf-8", "replace")):
+        return None
+    return then
+
+
+def session_baseline(opts, num, sha, lines):
+    """(baseline, source): the highest entry number at the opening of the
+    session whose semaphore lines are given; (None, "") blocks as before."""
+    if lines is None:
+        return None, ""
+    recorded = _field(lines, "inbox_last_id")
+    if re.fullmatch(r"[0-9]+", recorded):
+        return int(recorded), "semaphore"
+    if recorded:
+        return None, ""  # present but unreadable: never guess around it
+    opened_at = _field(lines, "opened_at") or _field(lines, "created_at")
+    return history_baseline(opts.gov_repo, num, opened_at, sha), "history"
+
+
+def covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking):
     """Fingerprints of the inbox that include every blocking entry: the whole
-    inbox, and the inbox cut below each arrival (wp-inbox.sh digest --max-id).
-    A cut that cannot be computed is left out: the deferral then does not apply."""
+    inbox, and the inbox cut below each non-blocking arrival
+    (wp-inbox.sh digest --max-id). A cut below a blocking entry (an urgent
+    arrival) is left out, so a deferral given before it arrived does not cover
+    it. A cut that cannot be computed is left out too."""
     found = [fingerprint] if fingerprint else []
     if baseline is None or not arrived:
         return found
+    floor = max((int(e["id"]) for e in blocking), default=0)
     cuts = [baseline] + sorted(int(e["id"]) for e in arrived)[:-1]
-    for cut in cuts:
+    for cut in (c for c in cuts if c >= floor):
         code, out = run(
             ["bash", opts.inbox_script, "digest", "--wp", num, "--repo", opts.gov_repo,
              "--rev", sha, "--max-id", str(cut)],
@@ -1126,14 +1258,32 @@ def covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived):
     return found
 
 
-def arrival_notice(num, entries):
-    lines = [
-        f"Во время работы в ящик РП-{num} пришли новые записи (после открытия сессии). "
-        "Работу они не останавливают (решение пилота 06.12): сообщи о них пилоту "
-        "одной строкой в ближайшем ответе, решение — за ним."
-    ]
-    lines.extend("  И-{}: {}".format(e["id"], _short(e["summary"], 140)) for e in entries)
-    return "\n".join(lines)
+def last_good_path(opts):
+    return cache_path(opts.runtime_dir, f"last-good-{opts.session}-{opts.wp}.json")
+
+
+def write_last_good(opts, admitted):
+    write_cache(
+        last_good_path(opts),
+        json.dumps({"at": int(time.time()), "admitted": bool(admitted)}),
+    )
+
+
+def read_last_good(opts):
+    """{"at": epoch, "admitted": bool} of the last successful server read of
+    this conversation for this WP, or None."""
+    try:
+        with open(last_good_path(opts), encoding="utf-8") as f:
+            kept = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(kept, dict)
+        and isinstance(kept.get("at"), int)
+        and isinstance(kept.get("admitted"), bool)
+    ):
+        return kept
+    return None
 
 
 def evaluate(opts, num):
@@ -1144,32 +1294,77 @@ def evaluate(opts, num):
     if not entries:
         return {"decision": "allow", "basis": "no_new_entries"}
     # Pilot decision 06.12 (WP-561 F103): the mailbox is triaged at the opening
-    # of a session; an entry that arrives while the session works does not stop
-    # it, the agent only reports it to the pilot. The guard records the highest
-    # entry number at open (inbox_last_id); later numbers are arrivals.
-    baseline = session_inbox_baseline(opts.sessions_dir, opts.session, opts.wp)
+    # of a session. An entry that arrives while the session works waits for the
+    # next session or the pilot's request, silently; only an urgent one stops
+    # the work. Entries numbered above the opening baseline are arrivals.
+    lines = session_semaphore(opts.sessions_dir, opts.session, opts.wp)
+    baseline, source = session_baseline(opts, num, sha, lines)
     arrived = [e for e in entries if baseline is not None and int(e["id"]) > baseline]
-    blocking = [e for e in entries if e not in arrived]
-    notice = arrival_notice(num, arrived) if arrived else ""
+    blocking = [e for e in entries if e not in arrived or e["urgent"]]
     if not blocking:
-        return {"decision": "allow", "basis": "arrived_during_session", "notice": notice}
+        return {"decision": "allow", "basis": "arrived_during_session", "baseline": source}
     copies = working_copies(opts.sessions_dir, opts.session)
     parser = decision_parser(opts.gov_repo)
     for copy in copies:
         if locally_accounted(copy, num, blocking, parser):
-            return {"decision": "allow", "basis": "marked_in_session_copy", "notice": notice}
+            return {"decision": "allow", "basis": "marked_in_session_copy"}
     admitted, note = deferral_status(
         opts.runtime_dir, opts.session, opts.wp,
-        lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived),
+        lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking),
         opts.transcript,
     )
     if admitted:
-        return {"decision": "allow", "basis": "deferred_by_pilot", "notice": notice}
+        return {"decision": "allow", "basis": "deferred_by_pilot"}
+    urgent = [e for e in blocking if e in arrived]
     return {
         "decision": "deny",
-        "basis": "new_entries",
-        "message": entries_message(opts, num, blocking, copies, note),
+        "basis": "urgent_arrival" if urgent else "new_entries",
+        "message": entries_message(opts, num, blocking, copies, note, urgent),
     }
+
+
+def read_outage_notice(num, since):
+    # No failure reason in the text: the hook reports a notice once per text,
+    # and alternating git error codes would repeat it (Fable 06.12).
+    moment = datetime.fromtimestamp(since, tz=timezone.utc).strftime("%d.%m %H:%M UTC")
+    return (
+        f"Почта РП-{num} на сервере не читается с {moment}; срочные письма "
+        "сейчас не видны. Работу это не останавливает (решение пилота 06.12): сообщи пилоту "
+        "одной строкой в ближайшем ответе, решение — за ним."
+    )
+
+
+def read_error_in_session(opts, num):
+    """A server outage inside an open session of the WP whose mailbox was
+    clear since this opening: allow (pilot decision 06.12); after READ_OUTAGE_NOTICE_SEC without a good
+    read, allow with a notice. None when the error must deny as before: no
+    session yet (the opening triage needs the server) or the last good read
+    itself was a denial (a read error must not open a known block)."""
+    lines = session_semaphore(opts.sessions_dir, opts.session, opts.wp)
+    if lines is None:
+        return None
+    opened = _utc_epoch(_field(lines, "opened_at") or _field(lines, "created_at"))
+    if opened is None:
+        return None
+    last = read_last_good(opts)
+    if last is not None and last["at"] < opened:
+        last = None  # a read before this opening says nothing about its mailbox (Fable 06.12)
+    if last is not None:
+        if not last["admitted"]:
+            return None
+        since = last["at"]
+    elif _field(lines, "inbox_new") == "0" and re.fullmatch(
+        r"[0-9]+", _field(lines, "inbox_last_id")
+    ):
+        # inbox_last_id is recorded only after a successful fetch, so this
+        # «0» was read from the server, not from a stale copy (Fable 06.12).
+        since = opened
+    else:
+        return None
+    result = {"decision": "allow", "basis": "read_error_in_session"}
+    if time.time() - since >= READ_OUTAGE_NOTICE_SEC:
+        result["notice"] = read_outage_notice(num, since)
+    return result
 
 
 def cmd_admit(opts):
@@ -1179,12 +1374,17 @@ def cmd_admit(opts):
     try:
         result = evaluate(opts, num)
     except ReadError as error:
+        if isinstance(error, ServerUnreachable):
+            outage = read_error_in_session(opts, num)
+            if outage is not None:
+                return outage
         copies = working_copies(opts.sessions_dir, opts.session)
         return {
             "decision": "deny",
             "basis": "read_error",
             "message": read_error_message(opts, num, str(error), copies),
         }
+    write_last_good(opts, result["decision"] == "allow")
     return result
 
 

@@ -67,6 +67,12 @@ CONFIRMED_MARKER="$STATE_DIR/ritual-confirmed-$SESSION_ID"
 # session close -- none (pause up to 3 days), reminder (longer or unknown),
 # full (new WP).
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+# WP-484 F323 (06.12): refusals name the opening scripts by the copy the opening-step
+# check trusts (lib/inbox_admission.py _trusted_script: <code root>/scripts/<name>).
+# On the author's host IWE_SCRIPTS points at the template copy, which that check
+# treats as a write, so a hint built from it led into the same refusal again.
+OPENING_SCRIPTS="$(cd "$LIB_DIR/../../.." && pwd)/scripts"
+[ -f "$OPENING_SCRIPTS/session-guard.sh" ] || OPENING_SCRIPTS="${IWE_SCRIPTS:-${HOME:-/nonexistent}/IWE/scripts}"
 SESSIONS_DIR="${IWE_ROOT:-${HOME:-/nonexistent}/IWE}/.iwe-runtime/sessions"
 # Silent passes leave one line here, so a fail-open is visible (Fable 05.12).
 GATE_LOG="${IWE_RUNTIME_DIR:-${HOME:-/nonexistent}/IWE/.iwe-runtime}/ritual-hard-gate.log"
@@ -144,7 +150,7 @@ if [ "$SOURCE" = "session" ]; then
     full) WANTED="полный Ритуал (новый РП): роль, работа, РП, ставка, класс, метод, оценка, модель — и согласие пилота" ;;
     *) WANTED="короткое напоминание записанного в карточке (пауза больше 3 дней или дата прошлой сессии неизвестна): роль, РП, класс, метод, ставка, оценка — и подтверждение пилота" ;;
   esac
-  deny "Ритуал по ${NAMED_WP}: при открытии сессии охранник решил, что нужен ${WANTED}. Покажи его текстом сейчас (строки «> **Роль Claude:**», «> **РП:** ${NAMED_WP} …», «> **Целевой переход состояния:**» и строка «Сессия» из вывода охранника), вместе с разбором почты и сверкой карточки, до вызова инструмента ${TOOL_NAME}. После согласия пилота запиши его: scripts/declare-intent.sh ${NAMED_WP} --ritual \"<что согласовано>\" (действует 72 часа)."
+  deny "Ритуал по ${NAMED_WP}: при открытии сессии охранник решил, что нужен ${WANTED}. Покажи его текстом сейчас (строки «> **Роль Claude:**», «> **РП:** ${NAMED_WP} …», «> **Целевой переход состояния:**» и строка «Сессия» из вывода охранника), вместе с разбором почты и сверкой карточки, до вызова инструмента ${TOOL_NAME}. После согласия пилота запиши его: bash \"${OPENING_SCRIPTS}/declare-intent.sh\" ${NAMED_WP} --ritual \"<что согласовано>\" (действует 72 часа)."
 fi
 
 # No session of this conversation yet, the pilot named the WP: the first
@@ -161,5 +167,4 @@ fi
 [ "$ALREADY_SHOWN" = "error" ] && exit 0
 stored_ritual && exit 0
 is_write || exit 0
-GUARD="${IWE_SCRIPTS:-${HOME:-/nonexistent}/IWE/scripts}/session-guard.sh"
-deny "Перед первым изменением по ${NAMED_WP} открой сессию одной командой из любой папки: bash ${GUARD} open --wp ${NAMED_WP} --agent claude-code --task \"<задача>\". Охранник напечатает итог открытия: новые письма почты, дату прошлой сессии и нужен ли Ритуал. Затем разбери почту, сверь карточку и покажи пилоту одним сообщением."
+deny "Перед первым изменением по ${NAMED_WP} открой сессию одной командой из любой папки: bash \"${OPENING_SCRIPTS}/session-guard.sh\" open --wp ${NAMED_WP} --agent claude-code --task \"<задача>\". Охранник напечатает итог открытия: новые письма почты, дату прошлой сессии и нужен ли Ритуал. Затем разбери почту, сверь карточку и покажи пилоту одним сообщением."

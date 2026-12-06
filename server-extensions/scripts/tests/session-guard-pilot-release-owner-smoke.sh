@@ -99,6 +99,7 @@ close_sem() {  # <conversation> <slug> [extra close args...]; prints the exit co
 
 state_of() { [ -n "$(sem_of "$1")" ] && echo open || echo closed; }
 last_owner() { tail -1 "$AUDIT" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); print(r.get("owner",""), r.get("applied", True))'; }
+last_caller() { tail -1 "$AUDIT" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); print(r.get("caller_conversation", ""), r.get("caller_kind", "-"))'; }
 code_in_refusal() { sed -n 's/^снять [^ ]* \([0-9]\{6\}\)$/\1/p' "$CLOSE_ERR" | head -1; }
 seen() { grep -q -- "$1" "$CLOSE_ERR" && echo yes || echo no; }
 sid_of() { sed -n 's/^session_id: //p' "$(sem_of "$1")" | head -1; }
@@ -421,13 +422,99 @@ publish_orz_of "$(kimi_sem kimi-own)"
 CLOSE_ARGS=(close --wp WP-484 --slug kimi-own --agent kimi --pilot-release)
 REQ=$(kimi_reserve kimi-convo-B "${CLOSE_ARGS[@]}")
 check "другой разговор Кими: отказ" "$(kimi_guard "$REQ" "${CLOSE_ARGS[@]}")" "3"
-check "отказ подсказывает --kimi-call" "$(seen 'повтори этот вызов отдельным вызовом Shell с --kimi-call')" "yes"
+check "отказ подсказывает --kimi-call" "$(seen 'выполни session-guard.sh close --agent kimi --slug kimi-own --pilot-release --kimi-call')" "yes"
 check "отметка осталась" "$([ -n "$(kimi_sem kimi-own)" ] && echo open || echo closed)" "open"
 REQ=$(kimi_reserve kimi-convo-A "${CLOSE_ARGS[@]}")
 check "тот же разговор Кими: своя отметка снята без пилота" "$(kimi_guard "$REQ" "${CLOSE_ARGS[@]}")" "0"
 check "использованное подтверждение обнулено (повтор невозможен)" "$(cat "$TEST_ROOT/.iwe-runtime/kimi-housekeeping/$REQ")" "{}"
 check "журнал: owner=own" "$(last_owner)" "own True"
+check "журнал: вызывающий — разговор Кими" "$(last_caller)" "kimi-convo-A kimi"
 check "отметка снята" "$([ -n "$(kimi_sem kimi-own)" ] && echo open || echo closed)" "closed"
+
+echo "12в. Кими, запущенный из беседы Claude, пишется в журнал своим разговором (Ф323, проба 06.12)"
+INH_OPEN=(open --wp WP-484 --task "fixture kimi inherited" --slug kimi-inh --agent kimi)
+REQ=$(kimi_reserve kimi-convo-C "${INH_OPEN[@]}")
+check "открытие Кими с --kimi-call" "$(kimi_guard "$REQ" "${INH_OPEN[@]}")" "0"
+publish_orz_of "$(kimi_sem kimi-inh)"
+INH_CLOSE=(close --wp WP-484 --slug kimi-inh --agent kimi --pilot-release)
+REQ=$(kimi_reserve kimi-convo-C "${INH_CLOSE[@]}")
+INH_RC=0
+(cd "$REPO" && CLAUDE_CODE_SESSION_ID=claude-parent-convo IWE_AGENT=kimi bash "$KIMI_GUARD" "${INH_CLOSE[@]}" --kimi-call "$REQ") \
+  >/dev/null 2>"$CLOSE_ERR" || INH_RC=$?
+check "унаследованный номер беседы Claude не мешает снять свою отметку" "$INH_RC" "0"
+check "журнал: owner=own" "$(last_owner)" "own True"
+check "журнал: вызывающий — разговор Кими, не беседа Claude" "$(last_caller)" "kimi-convo-C kimi"
+
+echo "12г. Кими с унаследованным номером беседы Claude: отметка без него, подсказка, чужое не снять (Ф323)"
+inherited_kimi_guard() {  # <request> <guard args...>; Kimi launched from a Claude conversation
+  local request="$1" rc=0
+  shift
+  (cd "$REPO" && CLAUDE_CODE_SESSION_ID=claude-parent-convo CLAUDE_PID="$$" IWE_AGENT=kimi bash "$KIMI_GUARD" "$@" --kimi-call "$request") \
+    >/dev/null 2>"$CLOSE_ERR" || rc=$?
+  echo "$rc"
+}
+INH2_OPEN=(open --wp WP-484 --task "fixture kimi inherited open" --slug kimi-inh2 --agent kimi)
+REQ=$(kimi_reserve kimi-convo-D "${INH2_OPEN[@]}")
+check "открытие из беседы Claude с --kimi-call" "$(inherited_kimi_guard "$REQ" "${INH2_OPEN[@]}")" "0"
+check "в отметке нет номера беседы Claude" \
+  "$(grep -c '^harness_session_id: ' "$(kimi_sem kimi-inh2)")" "0"
+check "в отметке нет номера процесса Claude (CLAUDE_PID)" \
+  "$(grep -c '^pid: ' "$(kimi_sem kimi-inh2)")" "0"
+check "в отметке номер разговора Кими" \
+  "$(sed -n 's/^kimi_conversation_id: //p' "$(kimi_sem kimi-inh2)")" "kimi-convo-D"
+publish_orz_of "$(kimi_sem kimi-inh2)"
+INH2_RC=0
+(cd "$REPO" && CLAUDE_CODE_SESSION_ID=claude-parent-convo IWE_AGENT=kimi bash "$KIMI_GUARD" close --wp WP-484 --slug kimi-inh2 --agent kimi) \
+  >/dev/null 2>"$CLOSE_ERR" || INH2_RC=$?
+check "обычное закрытие без раннера отказывает" "$([ "$INH2_RC" -ne 0 ] && echo refused || echo closed)" "refused"
+check "отказ не предлагает отмену с номером беседы Claude" "$(seen 'claude-parent-convo')" "no"
+# The refusal names the whole command; run exactly it (Fable 06.12: "repeat this call" looped).
+HINTED=$(grep -o 'session-guard.sh close --agent kimi --slug kimi-inh2 --pilot-release --kimi-call <номер>' "$CLOSE_ERR" | head -1)
+check "отказ называет команду аварийного снятия целиком" \
+  "$HINTED" "session-guard.sh close --agent kimi --slug kimi-inh2 --pilot-release --kimi-call <номер>"
+read -r -a HINTED_ARGS <<< "${HINTED#session-guard.sh }"
+HINTED_ARGS=("${HINTED_ARGS[@]:0:${#HINTED_ARGS[@]}-2}")  # drop "--kimi-call <номер>"
+FOREIGN_CLOSE=(close --wp WP-484 --slug kimi-inh2 --agent kimi --pilot-release)
+REQ=$(kimi_reserve kimi-convo-E "${FOREIGN_CLOSE[@]}")
+check "чужой разговор Кими из беседы Claude: отказ" "$(inherited_kimi_guard "$REQ" "${FOREIGN_CLOSE[@]}")" "3"
+check "отказ не выдаёт код для строки «снять»" "$(code_in_refusal)" ""
+check "отказ ведёт к подтверждению пилота кнопкой" "$(seen 'pilot-receipt')" "yes"
+NOCALL_RC=0
+(cd "$REPO" && CLAUDE_CODE_SESSION_ID=claude-parent-convo IWE_AGENT=kimi bash "$KIMI_GUARD" "${FOREIGN_CLOSE[@]}") \
+  >/dev/null 2>"$CLOSE_ERR" || NOCALL_RC=$?
+check "Кими без --kimi-call из беседы Claude: отказ" "$NOCALL_RC" "3"
+check "Кими без --kimi-call: код для строки «снять» не выдан" "$(code_in_refusal)" ""
+check "отметка осталась" "$([ -n "$(kimi_sem kimi-inh2)" ] && echo open || echo closed)" "open"
+REQ=$(kimi_reserve kimi-convo-D "${HINTED_ARGS[@]}")
+check "команда из подсказки снимает свою отметку без пилота" "$(inherited_kimi_guard "$REQ" "${HINTED_ARGS[@]}")" "0"
+check "отметка снята" "$([ -n "$(kimi_sem kimi-inh2)" ] && echo open || echo closed)" "closed"
+
+echo "12д. повторное открытие своей отметки Кими по номеру разговора (Ф323, проверка Fable 06.12)"
+RE_SID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+RE_OPEN=(open --wp WP-484 --task "fixture kimi reentry" --slug kimi-re --agent kimi)
+reentry_open() {  # <conversation>; prints the exit code of open under the same mark id
+  local request rc=0
+  request=$(kimi_reserve "$1" "${RE_OPEN[@]}")
+  (cd "$REPO" && env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID IWE_SESSION_ID="$RE_SID" IWE_AGENT=kimi \
+    bash "$KIMI_GUARD" "${RE_OPEN[@]}" --kimi-call "$request") >/dev/null 2>"$CLOSE_ERR" || rc=$?
+  echo "$rc"
+}
+check "первое открытие" "$(reentry_open kimi-convo-F)" "0"
+check "повтор из того же разговора: принят" "$(reentry_open kimi-convo-F)" "0"
+check "повтор из другого разговора: отказ" "$(reentry_open kimi-convo-G)" "1"
+check "отметка одна" "$(grep -l "^slug: kimi-re\$" "$SESSIONS"/kimi-*.open | wc -l | tr -d ' ')" "1"
+# Grok sets CLAUDE_CODE_SESSION_ID to its own conversation id; it stays its re-entry identity.
+GROK_SID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+grok_open() {
+  local rc=0
+  (cd "$REPO" && env -u CLAUDE_PID CLAUDE_CODE_SESSION_ID="$GROK_SID" IWE_SESSION_ID="$GROK_SID" IWE_AGENT=grok \
+    bash "$GUARD" open --wp WP-484 --task "fixture grok reentry" --slug grok-re --agent grok) >/dev/null 2>"$CLOSE_ERR" || rc=$?
+  echo "$rc"
+}
+check "Grok: первое открытие" "$(grok_open)" "0"
+check "Grok: в отметке его номер беседы" \
+  "$(sed -n 's/^harness_session_id: //p' "$SESSIONS/grok-$GROK_SID.open")" "$GROK_SID"
+check "Grok: повтор той же беседы принят" "$(grok_open)" "0"
 
 echo "12а. отметка Кими, открытая без --kimi-call, своей не признаётся"
 env -u CLAUDE_CODE_SESSION_ID IWE_AGENT=kimi bash "$GUARD" open --wp WP-484 --task "fixture kimi old" \

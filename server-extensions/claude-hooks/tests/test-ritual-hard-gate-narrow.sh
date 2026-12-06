@@ -248,6 +248,13 @@ run_hook_input() {  # run_hook_input <project> <transcript> <session> <tool> <to
     '{session_id: $s, transcript_path: $t, tool_name: $tool, tool_input: $ti, cwd: "/r"}' |
     CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" IWE_ROOT="$1" bash "$HOOK"
 }
+run_hook_input_env() {  # as run_hook_input, with IWE_SCRIPTS at a template copy outside the code root
+  mkdir -p "$TMP_DIR/template/scripts"
+  : > "$TMP_DIR/template/scripts/session-guard.sh"
+  jq -nc --arg s "$3" --arg t "$2" --arg tool "$4" --argjson ti "$5" \
+    '{session_id: $s, transcript_path: $t, tool_name: $tool, tool_input: $ti, cwd: "/r"}' |
+    CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" IWE_ROOT="$1" IWE_SCRIPTS="$TMP_DIR/template/scripts" bash "$HOOK"
+}
 bash_ti() { jq -nc --arg c "$1" '{command: $c}'; }
 path_ti() { jq -nc --arg p "$1" '{file_path: $p, old_string: "a", new_string: "b"}'; }
 SCRIPTS="$(cd "$HOOK_DIR/../.." && pwd)/scripts"
@@ -324,6 +331,34 @@ check "F103: tool result is the latest record, no session: write denied" deny \
   "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Bash "$COMMIT")")"
 check "F103: without a session the refusal asks to open one" yes \
   "$(run_hook_input "$M" "$M/t.jsonl" sess-m Bash "$COMMIT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'открой сессию одной командой' && echo yes || echo no)"
+# WP-484 F323 (06.12): the command named in the refusal must itself pass the gate,
+# even when IWE_SCRIPTS points at another copy (the author's template copy).
+HINT_REASON=$(run_hook_input_env "$M" "$M/t.jsonl" sess-m Bash "$COMMIT" | jq -r '.hookSpecificOutput.permissionDecisionReason')
+HINT_CMD=$(printf '%s' "$HINT_REASON" | grep -o 'bash "[^"]*/session-guard.sh" open --wp WP-484 --agent claude-code --task "<задача>"' | sed 's/<задача>/x/')
+check "F323: the refusal names the guard copy under the code root" "bash \"$SCRIPTS/session-guard.sh\" open --wp WP-484 --agent claude-code --task \"x\"" "$HINT_CMD"
+check "F323: the command from the refusal passes the gate" allow \
+  "$(decision_of "$(run_hook_input_env "$M" "$M/t.jsonl" sess-m Bash "$(bash_ti "$HINT_CMD")")")"
+# Same for the Ritual refusal: its declare-intent command must pass the gate too.
+RV="$TMP_DIR/f323-ritual"; mkdir -p "$RV/.claude/state"
+write_turn "$RV/t.jsonl" "сделайте РП-484"
+plant_session "$RV" sess-rv WP-484 reminder
+RITUAL_REASON=$(run_hook_input_env "$RV" "$RV/t.jsonl" sess-rv Bash "$COMMIT" | jq -r '.hookSpecificOutput.permissionDecisionReason')
+DECL_CMD=$(printf '%s' "$RITUAL_REASON" | grep -o 'bash "[^"]*/declare-intent.sh" WP-484 --ritual "<что согласовано>"' | sed 's/<что согласовано>/x/')
+check "F323: the Ritual refusal names declare-intent under the code root" "bash \"$SCRIPTS/declare-intent.sh\" WP-484 --ritual \"x\"" "$DECL_CMD"
+check "F323: the declare-intent command from the refusal passes the gate" allow \
+  "$(decision_of "$(run_hook_input_env "$RV" "$RV/t.jsonl" sess-rv Bash "$(bash_ti "$DECL_CMD")")")"
+check "F323: the template copy named by IWE_SCRIPTS is still not trusted: denies" deny \
+  "$(decision_of "$(run_hook_input_env "$M" "$M/t.jsonl" sess-m Bash "$(bash_ti "bash $TMP_DIR/template/scripts/session-guard.sh open --wp WP-484 --agent claude-code --task x")")")"
+# WP-484 F323 (06.12): a Kimi mark that inherited this conversation's id (Kimi launched
+# from the Claude conversation, guard before the fix) is not this conversation's session.
+KB="$TMP_DIR/f323-kimi-bind"; mkdir -p "$KB/.claude/state" "$KB/.iwe-runtime/sessions"
+write_turn "$KB/t.jsonl" "сделайте РП-484"
+printf -- '---\nagent: kimi\nwp: WP-484\nopened_at: 2026-12-06T11:48:42Z\nharness_session_id: sess-kb\nkimi_conversation_id: kimi-x\nritual_verdict: none\n---\n' \
+  > "$KB/.iwe-runtime/sessions/kimi-kb.open"
+check "F323: a Kimi mark with this conversation's id is not its session: write denied" deny \
+  "$(decision_of "$(run_hook_input "$KB" "$KB/t.jsonl" sess-kb Bash "$COMMIT")")"
+check "F323: the refusal asks this conversation to open its own session" yes \
+  "$(run_hook_input "$KB" "$KB/t.jsonl" sess-kb Bash "$COMMIT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'открой сессию одной командой' && echo yes || echo no)"
 check "F103: a scratch note in the agent's scratch area is not a change: allows" allow \
   "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Write "$(path_ti /private/tmp/claude-1/s/x/scratchpad/notes.md)")")"
 for f in probe.py x.sh cfg/config.yml data.json; do

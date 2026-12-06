@@ -380,7 +380,11 @@ class OwnerStatusRetireTests(unittest.TestCase):
                             env={"IWE_SESSION_ID": "0f3a4c1e-9b2d-4a6f-8c1d-2e3f4a5b6c7d"})
         self.assertNotIn("нет идентичности разговора", result.stderr)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("под freeze", result.stderr)  # the freeze gate, which comes after ours, speaks
+        # The freeze step, which comes after ours, speaks. Since WP-561 F103
+        # (iwe-local-config #417) it no longer refuses with «под freeze» but
+        # isolates the frozen checkout itself (open --isolate), and in this
+        # bare fixture the isolation is what fails.
+        self.assertIn("--isolate", result.stderr)
 
 
 if __name__ == "__main__":

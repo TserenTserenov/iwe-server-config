@@ -8,7 +8,12 @@ outcome back from a closed list:
 
 Usage:
   postman.py deliver --to NAME --from FROM --pointer POINTER --summary SUMMARY
-                     [--delivery-id ID]
+                     [--delivery-id ID] [--critical WHY]
+
+--critical marks the entry urgent for the addressee's ongoing work (WP-561
+F103, pilot decision 06.12): it stops a running session of that WP until
+triaged; an ordinary entry waits for its next session. The urgency is not part
+of the delivery identity: a retry of the same parcel is the same entry.
 
 Without --delivery-id the id is derived from the parcel (addressee, sender,
 pointer, summary), so a retry of the same parcel is the same delivery.
@@ -56,6 +61,8 @@ def deliver_wp_inbox(command: list[str], parcel: dict) -> dict:
     """Adapter for scripts/wp-inbox.sh add: dedup by delivery id is atomic with the write."""
     cmd = command + ["--from", parcel["from"], "--pointer", parcel["pointer"],
                      "--summary", parcel["summary"], "--delivery-id", parcel["delivery_id"]]
+    if parcel.get("critical"):
+        cmd += ["--critical", parcel["critical"]]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         out, err = proc.communicate(timeout=EXECUTOR_TIMEOUT_S)
@@ -125,7 +132,8 @@ def run(a) -> int:
         return report({"delivery_id": a.delivery_id, "to": a.to, "outcome": UNKNOWN,
                        "reason": "адресная книга неверна: " + "; ".join(problems)}, 2)
     parcel = {"to": a.to, "from": a.sender, "pointer": a.pointer, "summary": a.summary,
-              "delivery_id": a.delivery_id or derive_delivery_id(a.to, a.sender, a.pointer, a.summary)}
+              "delivery_id": a.delivery_id or derive_delivery_id(a.to, a.sender, a.pointer, a.summary),
+              "critical": a.critical}
     result = deliver(book, rows, parcel)
     return report(result, EXIT_CODES.get(result["outcome"], 1))
 
@@ -138,6 +146,7 @@ def main() -> int:
     ap.add_argument("--pointer", required=True)
     ap.add_argument("--summary", required=True)
     ap.add_argument("--delivery-id")
+    ap.add_argument("--critical", help="why the entry is urgent for the addressee's ongoing work")
     ap.add_argument("--book", type=Path)
     ap.add_argument("--params", type=Path)
     a = ap.parse_args()

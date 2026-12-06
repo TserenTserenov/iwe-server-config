@@ -28,11 +28,15 @@
 #      still covers every blocking entry (`declare-intent.sh WP-N
 #      --inbox-deferred "<quote>"`) and the quote is found in one of the
 #      pilot's own messages of the transcript. A new entry that blocks voids it.
-# Entries numbered above `inbox_last_id` of this conversation's newest session
-# semaphore for the WP (recorded by session-guard.sh open) arrived during the
-# session: they never block (pilot decision 06.12, WP-561 F103); the agent gets
-# them once as additionalContext to report to the pilot.
-# A read error of the server inbox does not admit (deny with the reason).
+# Entries numbered above the opening baseline of this conversation's newest
+# session semaphore for the WP (`inbox_last_id`, recorded by session-guard.sh
+# open; for older semaphores read from the mailbox history) arrived during the
+# session (pilot decision 06.12, WP-561 F103): an ordinary one waits silently
+# for the next session or the pilot's request, an urgent one («срочно» in its
+# header, `wp-inbox.sh add --critical`) blocks until it is triaged.
+# A read error of the server inbox denies before a session exists; inside an
+# open session whose mailbox was clear it allows, and after an hour without a
+# good read the agent gets one additionalContext notice for the pilot.
 # Allowed before admission (never denied here): Read/Grep/Glob, the Bash
 # allowlist of lib/inbox_admission.py (reads and the triage commands; a chain
 # only when every part is allowed) and Edit/Write of this WP's card and INBOX.md.
@@ -142,8 +146,8 @@ RESULT=$("${PY}" "${LIB_DIR}/inbox_admission.py" admit --wp "${NAMED_WP}" --sess
   </dev/null 2>"${ERR}") || helper_failed admit "$?"
 case "$(printf '%s' "${RESULT}" | jq -r '.decision // empty' 2>/dev/null)" in
   allow)
-    # Pilot decision 06.12 (WP-561 F103): entries that arrived after the session
-    # opened do not stop work; the agent gets them once as context to report.
+    # Pilot decision 06.12 (WP-561 F103): a long server read outage inside a
+    # session does not stop work; the agent gets it once as context to report.
     NOTICE=$(printf '%s' "${RESULT}" | jq -r '.notice // empty' 2>/dev/null)
     if [ -n "${NOTICE}" ]; then
       NOTICE_MARK="${RUNTIME_DIR}/inbox-admission/notified-${SESSION_ID}-${NAMED_WP}"
@@ -152,9 +156,9 @@ case "$(printf '%s' "${RESULT}" | jq -r '.decision // empty' 2>/dev/null)" in
       if [ -z "${NOTICE_SUM}" ] || [ "$(cat "${NOTICE_MARK}" 2>/dev/null)" != "${NOTICE_SUM}" ]; then
         OUT_JSON=$(jq -n --arg ctx "${NOTICE}" \
           '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $ctx}}') \
-          || allow_internal "jq не собрал сообщение о пришедших записях"
+          || allow_internal "jq не собрал сообщение для пилота"
         printf '%s\n' "${OUT_JSON}"
-        gate_log arrival_notice "wp=${NAMED_WP}"
+        gate_log notice "wp=${NAMED_WP} basis=$(printf '%s' "${RESULT}" | jq -r '.basis // empty' 2>/dev/null)"
         # Marked only after the notice went out, so a failure re-reports.
         [ -z "${NOTICE_SUM}" ] || { mkdir -p "${RUNTIME_DIR}/inbox-admission" \
           && printf '%s' "${NOTICE_SUM}" > "${NOTICE_MARK}"; } 2>/dev/null \

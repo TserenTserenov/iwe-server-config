@@ -12,6 +12,12 @@
 #                      one lock (kept in the checkout's git dir), so within one checkout the id is
 #                      atomic with the effect; copies on different hosts may repeat it until they sync.
 #                      stdout: «И-N записана в …» (new) or «И-N уже записана (доставка ID) в …» (duplicate).
+#                      [--critical "<why it matters for the work going on now>"]   urgent entry (WP-561
+#                      F103, pilot decision 06.12): header «## И-N · date · из … · срочно · новое» and a line
+#                      «Срочно: <why>». An ordinary entry that arrives while a session of the WP works waits
+#                      for the next session or the pilot's request; an urgent one stops that session
+#                      (inbox-admission-gate.sh) until it is triaged. When marking an urgent entry, say in
+#                      --by whether the urgency held: «…; срочность: подтверждена» or «…; срочность: нет».
 #   wp-inbox.sh list   --wp WP-N [--all]       «новое» entries (with --all also «учтено»)
 #   wp-inbox.sh count  --wp WP-N               number of «новое» entries
 #   wp-inbox.sh digest --wp WP-N [--max-id K]  fingerprint of «новое» entries (empty if none);
@@ -63,6 +69,7 @@ cmd="${1:-}"
 shift
 
 to="" wp="" from="" pointer="" summary="" id="" by="" rev="" all=0 delivery_id="" max_id="" max_id_set=0
+critical="" critical_set=0
 repo="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -74,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --id) id="${2:-}"; shift 2 ;;
     --by) by="${2:-}"; shift 2 ;;
     --delivery-id) delivery_id="${2:-}"; shift 2 ;;
+    --critical) critical="${2:-}"; critical_set=1; shift 2 ;;
     --repo) repo="${2:-}"; shift 2 ;;
     --rev) rev="${2:-}"; shift 2 ;;
     --all) all=1; shift ;;
@@ -191,6 +199,12 @@ box="$dir/INBOX.md"
 case "$cmd" in
   add)
     [[ -n "$from" && -n "$pointer" && -n "$summary" ]] || die "add требует --from, --pointer и --summary"
+    # Urgency is the sender's claim and must say why (WP-561 F103): an empty reason is refused.
+    if [[ "$critical_set" == 1 && -z "$(one_line "$critical")" ]]; then
+      die "--critical требует причину: почему запись срочная для идущей работы по РП"
+    fi
+    # The urgency mark is the field before the status; a sender name ending in it would forge one.
+    [[ "$(one_line "$from")" != *" · срочно" ]] || die "--from не может оканчиваться на « · срочно»: срочность задаётся флагом --critical"
     if [[ -n "$delivery_id" ]]; then
       [[ "$delivery_id" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] || die "идентификатор доставки: только латиница, цифры и . _ : -, до 80 знаков"
     fi
@@ -244,7 +258,10 @@ case "$cmd" in
     fi
     next=$((last + 1))
     {
-      printf '\n## И-%s · %s · из %s · новое\n' "$next" "$(date +%Y-%m-%d)" "$(one_line "$from")"
+      urgent_mark=""
+      [[ "$critical_set" == 1 ]] && urgent_mark=" · срочно"
+      printf '\n## И-%s · %s · из %s%s · новое\n' "$next" "$(date +%Y-%m-%d)" "$(one_line "$from")" "$urgent_mark"
+      [[ "$critical_set" == 1 ]] && printf 'Срочно: %s\n' "$(one_line "$critical")"
       printf 'Указатель: %s\n' "$(one_line "$pointer")"
       printf 'Выжимка: %s\n' "$(one_line "$summary")"
       [[ -z "$delivery_id" ]] || printf 'Доставка: %s\n' "$delivery_id"

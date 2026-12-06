@@ -242,4 +242,20 @@ rc=0; inbox mark --wp 13 --id 3 --by "x" >/dev/null 2>&1 || rc=$?
 check "mark заголовка, поправленного руками: код 1" "1" "$rc"
 check "mark заголовка, поправленного руками: ящик не тронут" "yes" "$(cmp -s "$REPO/box13.keep" "$BOX13" && echo yes || echo no)"
 
+# WP-561 F103 (pilot decision 06.12): the sender marks an urgent entry; the mark
+# sits before the status, so every reader still sees «новое» / «учтено».
+mkdir -p "$REPO/inbox/WP-14"; echo card > "$REPO/inbox/WP-14/WP-14.md"
+BOX14="$REPO/inbox/WP-14/INBOX.md"
+inbox add --to WP-14 --from "РП-1" --pointer p --summary "срочное" --critical "останови выкладку" >/dev/null
+check "срочная: заголовок с пометкой перед статусом" "1" "$(LC_ALL=C grep -c '^## И-1 · [0-9-]* · из РП-1 · срочно · новое$' "$BOX14")"
+check "срочная: причина записана строкой «Срочно:»" "1" "$(grep -c '^Срочно: останови выкладку$' "$BOX14")"
+check "срочная: count видит её как «новое»" "1" "$(inbox count --wp 14)"
+rc=0; inbox add --to WP-14 --from "РП-2" --pointer p --summary x --critical "   " >/dev/null 2>&1 || rc=$?
+check "срочная без причины: отказ, код 2" "2" "$rc"
+rc=0; inbox add --to WP-14 --from "РП-2 · срочно" --pointer p --summary x >/dev/null 2>&1 || rc=$?
+check "пометка срочности через имя отправителя: отказ, код 2" "2" "$rc"
+check "отказы ничего не дописали" "1" "$(grep -c '^## И-' "$BOX14")"
+inbox mark --wp 14 --id 1 --by "тест; срочность: подтверждена" >/dev/null
+check "срочная после mark: пометка сохранена, статус «учтено»" "1" "$(LC_ALL=C grep -c '^## И-1 · .* · срочно · учтено$' "$BOX14")"
+
 exit "$fail"

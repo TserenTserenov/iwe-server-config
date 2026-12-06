@@ -20,7 +20,12 @@
 #   6. kill switch (file, env) and an internal failure (broken python) -> allowed
 #      and logged; WP not named by the pilot, headless run -> gate silent;
 #   7. declare-intent.sh --inbox-deferred: refusals, exit 4 without a record when
-#      the server is unreachable, nothing to defer, kept for the same WP only.
+#      the server is unreachable, nothing to defer, kept for the same WP only;
+#   8. WP-561 F103 (pilot decision 06.12): an ordinary entry arriving during a
+#      session waits silently, an urgent one («срочно») blocks until triaged;
+#      a semaphore without inbox_last_id gets its baseline from the mailbox
+#      history; a read error inside a clear session allows, with one notice
+#      after an hour, and still denies without a session or after a denial.
 #
 # Everything lives in a temp dir: IWE_ROOT, IWE_RUNTIME_DIR, IWE_WORKSPACE point
 # there; the real workspace, its sessions and the network are never touched.
@@ -177,8 +182,9 @@ check "отсрочка — только по решению пилота" yes "
 check "отказ на штатной команде назван дефектом проверки" yes "$(has "$R" "это дефект проверки")"
 check "отказ записан в журнал" yes "$(grep -q 'event=deny session=sess-1 tool=Write wp=WP-77 basis=new_entries' "$LOG" && echo yes || echo no)"
 
-# --- WP-561 F103 (pilot decision 06.12): entries that arrive after the session
-# opened do not block; the agent gets them once as context to report ---------
+# --- WP-561 F103 (pilot decision 06.12): ordinary entries that arrive after the
+# session opened do not block and are not reported: they wait for the next
+# session or the pilot's request ---------
 plant_arrival_session() {  # <session id> <inbox_last_id> [opened_at] [file suffix]
   cat > "$IWE_ROOT/.iwe-runtime/sessions/claude-code-$1${4:-}.open" <<EOF
 agent: claude-code
@@ -193,9 +199,7 @@ EOF
 plant_arrival_session sess-arr 0
 OUT=$(hook "$T_NAMED" Write "$OTHER_FILE" sess-arr)
 check "обе записи пришли после открытия: работа не остановлена" allow "$(decision_of "$OUT")"
-check "пришедшие записи переданы агенту" yes "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' | grep -q 'И-2' && echo yes || echo no)"
-OUT=$(hook "$T_NAMED" Write "$OTHER_FILE" sess-arr)
-check "сообщение о тех же записях не повторяется" "" "$OUT"
+check "обычные пришедшие записи агенту не объявляются" "" "$OUT"
 plant_arrival_session sess-arr1 1
 OUT=$(hook "$T_NAMED" Write "$OTHER_FILE" sess-arr1)
 check "запись, бывшая при открытии, по-прежнему останавливает" deny "$(decision_of "$OUT")"
@@ -213,14 +217,15 @@ check "отпечаток по номерам ≤1 отличается от п�
 plant_deferral sess-arr1 "$FP_FIRST"
 OUT=$(hook "$T_DEFER" Write "$OTHER_FILE" sess-arr1)
 check "отсрочка до прихода И-2 продолжает действовать" allow "$(decision_of "$OUT")"
-check "о пришедшей И-2 агенту сообщено" yes "$(has "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty')" "И-2")"
+check "о пришедшей обычной И-2 агенту не сообщено" "" "$OUT"
 plant_deferral sess-nobase "$FP_FIRST"
 OUT=$(hook "$T_DEFER" Write "$OTHER_FILE" sess-nobase)
 check "без отметки сессии та же отсрочка после новой записи не действует" deny "$(decision_of "$OUT")"
-# The newest opening decides: without a number there it blocks as before.
+# The newest opening decides: without a number there the baseline comes from
+# the mailbox history at its opening, not from the older semaphore's 0.
 plant_arrival_session sess-two 0 2026-12-06T08:00:00Z -a
-plant_arrival_session sess-two "" 2026-12-06T09:00:00Z -b
-check "у свежей отметки нет номера: старая не подменяет" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE" sess-two)")"
+plant_arrival_session sess-two "" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" -b
+check "у свежей отметки нет номера: старая не подменяет, база по истории" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE" sess-two)")"
 plant_arrival_session sess-sup "²"
 check "номер не из цифр: запрет без сбоя проверки" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE" sess-sup)")"
 rm -f "$IWE_ROOT/.iwe-runtime/sessions/claude-code-sess-"*.open \
@@ -421,12 +426,25 @@ for id in 1 2 3; do inbox mark --wp 77 --id "$id" --by "session=$SID; x" --repo 
 check "кэш: все три помечены, свежее чтение: разрешено" allow \
   "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE")")"
 gitq -C "$GOV" remote set-url origin "$TMP_DIR/no-such-origin.git"
-check "кэш: сервер пропал, старый допуск не заменяет свежую проверку" deny \
+# WP-561 F103 (pilot decision 06.12): inside a session whose mailbox the guard
+# read clear at the opening, a lost server does not stop the work.
+cat > "$IWE_ROOT/.iwe-runtime/sessions/claude-code-sess-cache.open" <<EOF
+agent: claude-code
+session_id: sess-cache
+wp: WP-77
+opened_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+harness_session_id: sess-cache
+governance_worktree: $WT
+inbox_last_id: 3
+inbox_new: 0
+EOF
+check "кэш: сервер пропал в сессии с чистым ящиком при открытии: работа идёт" allow \
+  "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE" sess-cache)")"
+check "кэш: сессия без даты открытия, сервер пропал: отклонено" deny \
   "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE")")"
+check "кэш: без сессии беседы сервер пропал: отклонено" deny \
+  "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE" sess-cache-none)")"
 gitq -C "$WT" checkout -q -- inbox/WP-77/INBOX.md
-OUT=$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE")
-check "кэш: отказ решается свежим чтением, а оно не удалось" yes \
-  "$(has "$(reason_of "$OUT")" "ящик входящих на сервере не прочитан")"
 gitq -C "$GOV" remote set-url origin "$ORIGIN"
 
 # === 6. kill switch, internal failure, out of scope ==================================
@@ -471,6 +489,115 @@ check "нечего откладывать: сказано словами" yes "
 declare_intent "$SID" WP-77 --inbox-deferred "разбор ящика отложить" >/dev/null 2>&1
 declare_intent "$SID" WP-78 >/dev/null 2>&1
 check "другой РП не наследует отсрочку" null "$(jq -r '.inbox_deferral' "$REC")"
+
+# === 8. WP-561 F103 (pilot decision 06.12): urgent arrivals, history baseline,
+# read errors inside a session ========================================================
+gitq -C "$WRITER" pull -q --ff-only origin main
+mkdir -p "$WRITER/inbox/WP-81"
+printf -- '---\nwp: 81\n---\n' > "$WRITER/inbox/WP-81/WP-81.md"
+push81() {  # push81 <committer date> <message>: commit the WP-81 folder at that date
+  gitq -C "$WRITER" add -- inbox/WP-81
+  GIT_COMMITTER_DATE="$1" GIT_AUTHOR_DATE="$1" gitq -C "$WRITER" commit -q -m "$2" -- inbox/WP-81
+  gitq -C "$WRITER" push -q origin main 2>/dev/null || echo "fixture: push $2 failed"
+}
+inbox add --to WP-81 --from "РП-1" --pointer p --summary "первая восемьдесят один" --repo "$WRITER" >/dev/null
+push81 2026-12-01T10:00:00Z i1
+inbox add --to WP-81 --from "РП-2" --pointer p --summary "обычная восемьдесят один" --repo "$WRITER" >/dev/null
+push81 2026-12-03T00:00:00Z i2
+inbox add --to WP-81 --from "РП-3" --pointer p --summary "срочная восемьдесят один" --critical "останови выкладку" --repo "$WRITER" >/dev/null
+push81 2026-12-04T00:00:00Z i3
+inbox mark --wp 81 --id 1 --by "fixture" --repo "$WRITER" >/dev/null
+push81 2026-12-04T01:00:00Z m1
+gitq -C "$GOV" fetch -q origin
+WT81="$TMP_DIR/session-copy-81"
+gitq -C "$GOV" worktree add -q -b session81 "$WT81" origin/main 2>/dev/null || echo "fixture: worktree 81 failed"
+plant81() {  # plant81 <session> <opened_at> [inbox_last_id] [inbox_new]
+  {
+    printf 'agent: claude-code\nsession_id: %s\nwp: WP-81\nopened_at: %s\n' "$1" "$2"
+    printf 'harness_session_id: %s\ngovernance_worktree: %s\n' "$1" "$WT81"
+    [ -z "${3:-}" ] || printf 'inbox_last_id: %s\n' "$3"
+    [ -z "${4:-}" ] || printf 'inbox_new: %s\n' "$4"
+  } > "$IWE_ROOT/.iwe-runtime/sessions/claude-code-$1.open"
+}
+T_81="$TMP_DIR/t-81.jsonl"; write_transcript "$T_81" "Работаем по РП-81"
+plant81 s81-new 2026-12-02T10:00:00Z 1 0
+OUT=$(hook "$T_81" Write "$OTHER_FILE" s81-new)
+R=$(reason_of "$OUT")
+check "срочная запись, пришедшая во время сессии: работа остановлена" deny "$(decision_of "$OUT")"
+check "отказ говорит о срочной записи" yes "$(has "$R" "пришли срочные записи")"
+check "отказ называет срочную И-3 с пометкой" yes "$(has "$R" "И-3 [срочно]: срочная восемьдесят один")"
+check "обычная пришедшая И-2 в отказе не названа" no "$(has "$R" "И-2")"
+check "отказ записан как срочный" yes "$(grep -q 'session=s81-new tool=Write wp=WP-81 basis=urgent_arrival' "$LOG" && echo yes || echo no)"
+plant81 s81-hist 2026-12-03T12:00:00Z
+R=$(reason_of "$(hook "$T_81" Write "$OTHER_FILE" s81-hist)")
+check "старая отметка без номера: И-2 была при открытии (история) и останавливает" "yes yes" \
+  "$(has "$R" "И-2: обычная восемьдесят один") $(has "$R" "И-3 [срочно]")"
+plant81 s81-early 2026-11-30T00:00:00Z
+R=$(reason_of "$(hook "$T_81" Write "$OTHER_FILE" s81-early)")
+check "старая отметка до появления ящика: обычная И-2 ждёт, срочная И-3 останавливает" "no yes" \
+  "$(has "$R" "И-2") $(has "$R" "И-3 [срочно]")"
+inbox mark --wp 81 --id 3 --by "session=s81-new; срочность: подтверждена" --repo "$WT81" >/dev/null
+check "срочная разобрана в копии сессии: работа идёт молча" "" "$(hook "$T_81" Write "$OTHER_FILE" s81-new)"
+gitq -C "$GOV" remote set-url origin "$TMP_DIR/no-such-origin.git"
+check "сбой чтения в сессии после чистого чтения: работа идёт молча" "" "$(hook "$T_81" Write "$OTHER_FILE" s81-new)"
+LAST81="$IWE_RUNTIME_DIR/inbox-admission/last-good-s81-new-WP-81.json"
+printf '{"at": %s, "admitted": true}' "$(( $(date +%s) - 7200 ))" > "$LAST81"
+OUT=$(hook "$T_81" Write "$OTHER_FILE" s81-new)
+check "сбой чтения дольше часа: работа идёт" allow "$(decision_of "$OUT")"
+check "сбой чтения дольше часа: агенту сообщение для пилота" yes \
+  "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' | grep -q 'не читается с' && echo yes || echo no)"
+check "сообщение о сбое не повторяется" "" "$(hook "$T_81" Write "$OTHER_FILE" s81-new)"
+check "сбой чтения после отказа в этой сессии: отказ остаётся" deny "$(decision_of "$(hook "$T_81" Write "$OTHER_FILE" s81-early)")"
+plant81 s81-fresh "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 3 0
+check "сбой чтения в свежей сессии с пустым ящиком при открытии: работа идёт" allow \
+  "$(decision_of "$(hook "$T_81" Write "$OTHER_FILE" s81-fresh)")"
+plant81 s81-unknown "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 3 2
+check "сбой чтения в свежей сессии, при открытии были письма: отказ" deny \
+  "$(decision_of "$(hook "$T_81" Write "$OTHER_FILE" s81-unknown)")"
+check "сбой чтения без сессии беседы: отказ" deny "$(decision_of "$(hook "$T_81" Write "$OTHER_FILE" s81-none)")"
+plant81 s81-zero-stale "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "" 0
+check "сбой чтения: «писем 0» без номера (сервер при открытии не читался): отказ" deny \
+  "$(decision_of "$(hook "$T_81" Write "$OTHER_FILE" s81-zero-stale)")"
+# The same conversation opens again with known untriaged entries; the clear
+# read of the previous opening must not admit it (Fable 06.12).
+plant81 s81-new "$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" 3 2
+check "сбой чтения: удачное чтение прошлого открытия не даёт допуск новому" deny \
+  "$(decision_of "$(hook "$T_81" Write "$OTHER_FILE" s81-new)")"
+gitq -C "$GOV" remote set-url origin "$ORIGIN"
+
+# A session branch merged after the opening brings an older-dated mailbox
+# version without an entry main already had (Fable 06.12): the baseline is
+# the maximum over every version before the cutoff, so И-2 still blocks.
+mkdir -p "$WRITER/inbox/WP-82"
+printf -- '---\nwp: 82\n---\n' > "$WRITER/inbox/WP-82/WP-82.md"
+commit82() {  # commit82 <committer date> <message>
+  gitq -C "$WRITER" add -- inbox/WP-82
+  GIT_COMMITTER_DATE="$1" GIT_AUTHOR_DATE="$1" gitq -C "$WRITER" commit -q -m "$2" -- inbox/WP-82
+}
+inbox add --to WP-82 --from "РП-1" --pointer p --summary "первая восемьдесят два" --repo "$WRITER" >/dev/null
+commit82 2026-12-01T10:00:00Z a
+gitq -C "$WRITER" branch side82
+inbox add --to WP-82 --from "РП-2" --pointer p --summary "вторая восемьдесят два" --repo "$WRITER" >/dev/null
+commit82 2026-12-02T10:00:00Z b
+gitq -C "$WRITER" checkout -q side82
+inbox mark --wp 82 --id 1 --by "session=x" --repo "$WRITER" >/dev/null
+commit82 2026-12-03T10:00:00Z x
+gitq -C "$WRITER" checkout -q main
+GIT_COMMITTER_DATE=2026-12-05T10:00:00Z GIT_AUTHOR_DATE=2026-12-05T10:00:00Z \
+  gitq -C "$WRITER" merge -q --no-edit -X ours side82 >/dev/null 2>&1 || echo "fixture: merge 82 failed"
+gitq -C "$WRITER" push -q origin main 2>/dev/null || echo "fixture: push 82 failed"
+T_82="$TMP_DIR/t-82.jsonl"; write_transcript "$T_82" "Работаем по РП-82"
+cat > "$IWE_ROOT/.iwe-runtime/sessions/claude-code-s82.open" <<EOF
+agent: claude-code
+session_id: s82
+wp: WP-82
+opened_at: 2026-12-04T10:00:00Z
+harness_session_id: s82
+governance_worktree: $WT81
+EOF
+R=$(reason_of "$(hook "$T_82" Write "$OTHER_FILE" s82)")
+check "ветка сессии слита после открытия: бывшая при открытии И-2 по-прежнему останавливает" yes \
+  "$(has "$R" "И-2: вторая восемьдесят два")"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -92,7 +92,18 @@ with tempfile.TemporaryDirectory() as ws:
     rc, out, err = deliver("WP-7", "--book", str(broken), summary="пятая")
     expect("broken YAML: JSON outcome, exit 2", rc == 2 and out.get("outcome") == "неизвестно", f"{rc} {out} {err}")
 
+    # 9. WP-561 F103: --critical reaches the mailbox as the urgency mark and its reason.
+    rc, out, err = deliver("WP-7", "--critical", "останови выкладку", summary="срочная")
+    text = box.read_text(encoding="utf-8")
+    expect("urgent delivered", rc == 0 and out.get("outcome") == "доставлено", f"{rc} {out} {err}")
+    expect("urgent header", f"## {out.get('entry')} · " in text
+           and any(line.startswith(f"## {out.get('entry')} · ") and line.endswith(" · срочно · новое")
+                   for line in text.splitlines()), text)
+    expect("urgent reason line", "Срочно: останови выкладку" in text, text)
+    rc, out, err = deliver("WP-7", "--critical", "   ", summary="срочная без причины")
+    expect("urgent without a reason rejected", rc == 1 and out.get("outcome") == "отвергнуто", f"{rc} {out} {err}")
+
 if failures:
     print("\n".join(failures), file=sys.stderr)
     sys.exit(1)
-print("postman: все проверки прошли (8 групп)")
+print("postman: все проверки прошли (9 групп)")

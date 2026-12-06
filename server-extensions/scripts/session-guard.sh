@@ -695,12 +695,23 @@ _pilot_receipt_proven() {  # <semaphore>
 _record_pilot_release() {  # <slug> <agent> <wp> <word> [<close state the word was NOT applied in>] [<owner class>] [<mark session id>] [<agent text>]
   local audit="$IWE_ROOT/.iwe-runtime/pilot-release-audit.jsonl"
   mkdir -p "$(dirname "$audit")" || return 1
-  python3 - "$audit" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" "${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}" "${8:-}" <<'AUDIT_PY'
+  # WP-484 F323 (06.12): a Kimi caller proven this call by --kimi-call is recorded by its own
+  # conversation id; without it the field stayed empty, or held the Claude conversation
+  # that launched Kimi and passed its CLAUDE_CODE_SESSION_ID down. The kind says whose id it is.
+  local caller="" caller_kind=""
+  if [ -n "${KIMI_GUARD_SESSION_ID:-}" ]; then
+    caller="$KIMI_GUARD_SESSION_ID"; caller_kind="kimi"
+  elif [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    caller="$CLAUDE_CODE_SESSION_ID"; caller_kind="claude"
+  elif [ -n "${CODEX_THREAD_ID:-}" ]; then
+    caller="$CODEX_THREAD_ID"; caller_kind="codex"
+  fi
+  python3 - "$audit" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" "$caller" "${8:-}" "$caller_kind" <<'AUDIT_PY'
 import json
 import sys
 import time
 
-audit, slug, agent, wp, word, held_in_state, owner, session_id, caller, agent_text = sys.argv[1:]
+audit, slug, agent, wp, word, held_in_state, owner, session_id, caller, agent_text, caller_kind = sys.argv[1:]
 record = {
     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "slug": slug,
@@ -718,6 +729,8 @@ if owner:
     record["owner"] = owner
     record["session_id"] = session_id
     record["caller_conversation"] = caller
+    if caller_kind:
+        record["caller_kind"] = caller_kind
     if owner.startswith("refused_"):
         record["applied"] = False
 if agent_text and agent_text != word:
@@ -1126,6 +1139,87 @@ gov_repo_dir() {
     return
   fi
   echo "$canonical"
+}
+
+# open_ritual_verdict <repo> <WP-N> <card blob oid> -> "<verdict> <last session date>"
+# WP-561 F103 (pilot decision 05.12): continuing a WP after a pause of up to 3
+# days needs no Ritual, a longer pause needs a reminder, a new WP the full one.
+# The pause is the day ledger's last session_closed event of the WP, read by the
+# governance repo's wp-last-session-days.py (written on every close on every
+# host; the card's `last_session:` is hand-typed and was wrong, Fable 05.12).
+# Only a ledger close proves a session: anything else is a reminder, or the full
+# Ritual for a card created within a day. Unknown or unreadable -> reminder.
+open_ritual_verdict() {
+  local repo="$1" wp="$2" oid="$3" script ledger_line=""
+  if [ -z "$oid" ]; then
+    # No card on origin yet: a WP opened before its card exists is a new one.
+    echo "full unknown"
+    return 0
+  fi
+  script="$repo/scripts/wp-last-session-days.py"
+  if [ -f "$script" ]; then
+    # `timeout` is not on a stock Mac; without it the script runs unbounded
+    # (it only reads local files) rather than silently yielding «reminder».
+    if command -v timeout >/dev/null 2>&1; then
+      ledger_line=$(timeout 20 python3 "$script" "$wp" --governance-repo "$repo" --threshold-days 3 2>/dev/null | tail -1) \
+        || ledger_line=""
+    else
+      ledger_line=$(python3 "$script" "$wp" --governance-repo "$repo" --threshold-days 3 2>/dev/null | tail -1) \
+        || ledger_line=""
+    fi
+  fi
+  git -C "$repo" cat-file blob "$oid" 2>/dev/null | LEDGER_LINE="$ledger_line" python3 -c '
+import datetime, os, re, sys
+
+today = datetime.date.today()
+created, fences = None, 0
+for line in sys.stdin:
+    line = line.lstrip("﻿").rstrip("\r\n")
+    if line.rstrip() == "---":
+        fences += 1
+        if fences == 2:
+            break
+        continue
+    match = re.match(r"^created:\s*[\"\x27]?(\d{4}-\d{2}-\d{2})", line) if fences == 1 else None
+    if match and created is None:
+        created = match.group(1)
+fields = dict(part.split("=", 1) for part in os.environ.get("LEDGER_LINE", "").split() if "=" in part)
+if fields.get("source") == "ledger" and fields.get("days_since", "").isdigit():
+    days = int(fields["days_since"])
+    last = (today - datetime.timedelta(days=days)).isoformat()
+    print(("none" if days <= 3 else "reminder") + " " + last)
+    sys.exit(0)
+try:
+    age = (today - datetime.date.fromisoformat(created)).days if created else None
+except ValueError:
+    age = None
+print("full unknown" if age is not None and 0 <= age <= 1 else "reminder unknown")
+' 2>/dev/null || echo "reminder unknown"
+}
+
+# open_inbox_new_count <repo> <WP-N> -> number of «новое» entries in the WP
+# mailbox as origin holds it, 0 without a mailbox, "unknown" when unreadable.
+open_inbox_new_count() {
+  local repo="$1" wp="$2" path="inbox/$2/INBOX.md" text
+  git -C "$repo" rev-parse --verify -q origin/main >/dev/null 2>&1 || { echo unknown; return 0; }
+  git -C "$repo" cat-file -e "origin/main:$path" 2>/dev/null || { echo 0; return 0; }
+  text=$(git -C "$repo" show "origin/main:$path" 2>/dev/null) || { echo unknown; return 0; }
+  printf '%s\n' "$text" | LC_ALL=C sed $'s/\r$//' | grep -c -E '^## И-[0-9]+ · .* · новое$' || true
+}
+
+# open_inbox_last_id <repo> <WP-N> -> highest entry number in the WP mailbox as
+# origin holds it (0 without a mailbox), "" when unreadable. The inbox gate
+# treats later numbers as arrivals during the session: reported, not blocking
+# (pilot decision 06.12, WP-561 F103).
+open_inbox_last_id() {
+  local repo="$1" path="inbox/$2/INBOX.md" listing text
+  git -C "$repo" rev-parse --verify -q origin/main >/dev/null 2>&1 || return 0
+  # 0 only when origin/main is readable and holds no mailbox for the WP; any
+  # read error leaves the field empty, so the gate keeps blocking (Fable 06.12).
+  listing=$(git -C "$repo" ls-tree --name-only origin/main -- "$path" 2>/dev/null) || return 0
+  [ -n "$listing" ] || { echo 0; return 0; }
+  text=$(git -C "$repo" show "origin/main:$path" 2>/dev/null) || return 0
+  printf '%s\n' "$text" | LC_ALL=C sed -n -E 's/^## И-([0-9]+) · .*/\1/p' | sort -n | tail -1
 }
 
 # semaphore_governance_worktree <semaphore> — returns the checkout that owns
@@ -2298,6 +2392,11 @@ PY
 }
 
 _runtime_harness_session_id() {  # <agent>; guard UUID and harness UUID are distinct identities
+  # WP-484 F323 (06.12): Kimi has no harness id of its own (its conversation is proven by
+  # --kimi-call). Started from a Claude conversation it inherits CLAUDE_CODE_SESSION_ID,
+  # which must not mark its records as that conversation's. Grok sets the variable to its
+  # own conversation id on purpose, so it keeps it.
+  case "$1" in kimi*) return 0 ;; esac
   local native="${CLAUDE_CODE_SESSION_ID:-}"
   [ "$1" != "codex" ] || native="${CODEX_THREAD_ID:-$native}"
   [ -n "$native" ] || return 0
@@ -2355,7 +2454,8 @@ def closed_work_reason(path, values, session, recorded_wp):
                 + "; закрытую беседой работу продолжают в новой беседе (пак стиля, правило 6.5)")
     if record is not None:
         how = ("по слову пилота «" + str(record.get("word", "")) + "», " + str(record.get("timestamp", "время не записано"))
-               + ", вызвала беседа " + (str(record.get("caller_conversation") or "") or "не записана"))
+               + ", вызвала беседа " + (str(record.get("caller_conversation") or "") or "не записана")
+               + {"kimi": " (Кими)", "claude": " (Claude)", "codex": " (Кодекс)"}.get(str(record.get("caller_kind") or ""), ""))
     else:
         when = datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
         how = "по слову пилота (" + marked[0] + "), около " + when + ", слово и вызвавшая беседа не записаны"
@@ -2570,7 +2670,7 @@ import sys
 (
     path, agent, session, wp, slug, personality, close_path, governance,
     isolated_worktree, isolated_branch, scheduled_owner, scheduled_run, owner_pid,
-    harness_session, orz_file, orz_dir,
+    harness_session, orz_file, orz_dir, kimi_proven,
 ) = sys.argv[1:]
 fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
 try:
@@ -2628,10 +2728,13 @@ for key, value in optional.items():
         raise SystemExit(1)
 if os.path.basename(path) != "%s-%s.open" % (agent, session):
     raise SystemExit(1)
-if not owner_pid and not harness_session:
+if not owner_pid and not harness_session and not (
+    kimi_proven and values("kimi_conversation_id") == [kimi_proven]
+):
     # The public session id is an address, not a capability.  Without a
     # long-lived owner identity an existing semaphore cannot be adopted as a
-    # re-entry merely because a caller guessed/reused the same id.
+    # re-entry merely because a caller guessed/reused the same id.  A Kimi
+    # conversation proven by --kimi-call this call is such an identity (WP-484 F323).
     raise SystemExit(1)
 if any(
     key.startswith(("close_delivery_", "close_publish_", "close_cleanup_", "checklist_"))
@@ -3263,9 +3366,20 @@ HEAL_WORD_TS=""
 HEAL_WORD_TEXT=""
 HEAL_WORD_FILE=""
 HEAL_WORD_WHY=""
-_heal_pilot_word_proven() {  # <slug> <code now> <code previous> [<verb>, default heal]
-  local native="${CLAUDE_CODE_SESSION_ID:-}" safe witness word_rc=0 witness_dir word_out
-  HEAL_WORD_TS=""; HEAL_WORD_TEXT=""; HEAL_WORD_FILE=""; HEAL_WORD_WHY=""
+# WP-484 Ф323 (05.12): can this caller's conversation carry a pilot's word at all?
+# Only the Claude hook keeps the pilot-witness log, so a word typed into a Kimi or
+# Codex conversation is never readable here. Shared by _heal_pilot_word_proven and
+# `close --pilot-release`, which refuses such callers BEFORE issuing a code (live case
+# 05.12, WP-170: Kimi asked the pilot for a line the guard could not read, three times
+# that day). rc 0 readable, 2 the caller has no conversation identity, 3 the caller is
+# not a Claude conversation (Codex, Kimi or another agent).
+_pilot_word_channel() {
+  local native="${CLAUDE_CODE_SESSION_ID:-}"
+  # A caller proven by --kimi-call, or one that names itself Kimi, is a Kimi conversation,
+  # even when it inherited the id of the Claude conversation that launched it
+  # (WP-484 F323, probe 06.12).
+  [ -z "${KIMI_GUARD_SESSION_ID:-}" ] || return 3
+  case "${IWE_AGENT:-}" in kimi*) return 3 ;; esac
   if [ -z "$native" ]; then
     if [ -n "${CODEX_THREAD_ID:-}" ] || { [ -n "${AGENT:-${IWE_AGENT:-}}" ] && [ "${AGENT:-${IWE_AGENT:-}}" != "claude-code" ]; }; then
       return 3
@@ -3273,6 +3387,21 @@ _heal_pilot_word_proven() {  # <slug> <code now> <code previous> [<verb>, defaul
     return 2
   fi
   [[ "$native" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$ ]] || return 2
+  return 0
+}
+
+# WP-484 F323: for a Kimi mark, the exit without the pilot -- its own conversation proven
+# by --kimi-call. Prints a leading-space sentence, or nothing for other agents.
+_kimi_own_mark_hint() {
+  case "${AGENT:-}" in kimi*) ;; *) return 0 ;; esac
+  printf ' %s' "Если это отметка твоего же разговора Кими, пилот не нужен: сгенерируй номер запроса (python3 -c 'import uuid; print(uuid.uuid4().hex)') и отдельным вызовом Shell выполни session-guard.sh close --agent ${AGENT} --slug ${SLUG:-<слаг>} --pilot-release --kimi-call <номер> (номер буквальным значением); своей отметка признаётся, только если и открывали её с --kimi-call из этого же разговора."
+}
+
+_heal_pilot_word_proven() {  # <slug> <code now> <code previous> [<verb>, default heal]
+  local native="${CLAUDE_CODE_SESSION_ID:-}" safe witness word_rc=0 witness_dir word_out channel_rc=0
+  HEAL_WORD_TS=""; HEAL_WORD_TEXT=""; HEAL_WORD_FILE=""; HEAL_WORD_WHY=""
+  _pilot_word_channel || channel_rc=$?
+  [ "$channel_rc" -eq 0 ] || return "$channel_rc"
   safe=$(printf '%s' "$native" | tr -cd 'A-Za-z0-9._-')
   witness_dir="$IWE_ROOT/.iwe-runtime/pilot-witness"
   witness="$witness_dir/$safe.jsonl"
@@ -3311,14 +3440,23 @@ def known_slugs():
     for name in names:
         if ".open" not in name:
             continue
+        # WP-484 F301, inbox I-73 (06.12): heal resolves its target by slug OR session_id,
+        # and its dry run tells the pilot "heal <session id> <code>"; a message naming
+        # several marks by session id paired nothing while only slugs were known here.
+        # Closed and quarantined records count too (heal resolves quarantines by
+        # session id); ids are never 6-hex, so they cannot be read as codes.
+        wanted = {"slug: ": None, "session_id: ": None}
         try:
             with open(os.path.join(session_dir, name), encoding="utf-8", errors="replace") as handle:
                 for line in handle:
-                    if line.startswith("slug: "):
-                        found.add(line[6:].strip().casefold())
+                    for key in wanted:
+                        if wanted[key] is None and line.startswith(key):
+                            wanted[key] = line[len(key):].strip().casefold()
+                    if all(value is not None for value in wanted.values()):
                         break
         except OSError:
             continue
+        found.update(value for value in wanted.values() if value)
     return found
 
 
@@ -3411,6 +3549,9 @@ for stamp, _, ts, text in sorted(records, key=lambda item: (item[0], item[1]), r
         break
     codes = named.get(target, set())
     if not codes:
+        # The target is named but its code follows another known name (e.g. «heal WP-900
+        # live-8 <code>»): say so instead of a bare "no word"; an older message may still prove it.
+        why = why or "в реплике пилота %s слаг %s назван, но код стоит после другого имени отметки; пусть пилот напишет имя отметки и её код подряд" % (ts, slug)
         continue
     if len(codes) > 1:
         verdict, why = "ambiguous", "в реплике пилота %s у слага %s несколько разных кодов" % (ts, slug)
@@ -3475,8 +3616,19 @@ PILOT_RELEASE_CODE_TTL_SECONDS="$HEAL_WORD_WINDOW_SEC"
 # child must not pass for its parent, nor the parent for the child. Agents without a native
 # conversation id (Kimi, Hermes, Grok) never own a mark this way.
 _pilot_release_caller_owns() {  # <semaphore> <record agent>
-  local native rec_harness
-  case "$2" in kimi*|hermes*|grok*) return 1 ;; esac
+  local native rec_harness rec_kimi
+  # WP-484 F323 (pilot decision 05.12): a Kimi mark is the caller's own only when the
+  # caller's conversation id, proven this call by Kimi's PreToolUse hook (--kimi-call),
+  # equals the one the mark recorded at open. Marks without that record never are.
+  case "$2" in
+    kimi*)
+      [ -n "$KIMI_GUARD_SESSION_ID" ] || return 1
+      rec_kimi=$(_unique_record_field "$1" kimi_conversation_id || true)
+      [ -n "$rec_kimi" ] && [ "$rec_kimi" = "$KIMI_GUARD_SESSION_ID" ]
+      return
+      ;;
+    hermes*|grok*) return 1 ;;
+  esac
   if [[ "$2" == codex* ]]; then
     native="${CODEX_THREAD_ID:-}"
   else
@@ -4314,6 +4466,63 @@ _reap_orphaned_worktree() {
 # an owner comparison against a real id fails closed.
 _card_field() {  # <card> <key>
   grep "^$2: " "$1" 2>/dev/null | head -1 | cut -d' ' -f2- || true
+}
+
+# WP-484 Ф355 (05.12, peer session with Kimi): may a cancelled quick-close card be named in
+# the close refusal of this mark? Only the text of a refusal depends on it, never a pass.
+# The file glob RUN-quick-close-<slug>*.md is a prefix (WP-17 matches WP-170) and keeps
+# cards of earlier sessions with the same slug: Kimi's slug is the WP id, and on 05.12 a
+# card cancelled on 08.11 by another session sent Kimi to the wrong exits. A card counts
+# only if: its requested_slug equals the slug (no field: the file name is exactly
+# RUN-quick-close-<slug>[-<digits>]); its owner is empty or this conversation / this mark;
+# it was created not before the mark opened (no created_at: only a card whose owner is
+# proven to be this conversation or mark; an unparseable time never counts).
+_cancelled_card_names_this_mark() {  # <card> <semaphore> <slug> <harness id> <mark session id>
+  python3 - "$@" <<'CCN_PY'
+import datetime as dt
+import os
+import re
+import sys
+
+card, semaphore, slug, harness, mark = sys.argv[1:]
+
+
+def field(path, key):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith(key + ": "):
+                    return line[len(key) + 2:].strip().strip("'\"")
+    except OSError:
+        return ""
+    return ""
+
+
+def moment(text):
+    try:
+        value = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value if value.tzinfo else None
+
+
+requested = field(card, "requested_slug")
+if requested:
+    if requested != slug:
+        raise SystemExit(1)
+elif not re.fullmatch(re.escape("RUN-quick-close-" + slug) + r"(-[0-9]+)?\.md", os.path.basename(card)):
+    raise SystemExit(1)
+owner = field(card, "owner_session_id")
+owner_is_ours = owner in {harness, mark} - {""}
+if owner not in ("", "null") and not owner_is_ours:
+    raise SystemExit(1)
+created_text = field(card, "created_at")
+if not created_text:
+    raise SystemExit(0 if owner_is_ours else 1)
+created, opened = moment(created_text), moment(field(semaphore, "opened_at"))
+if created is None or opened is None or created < opened:
+    raise SystemExit(1)
+CCN_PY
 }
 
 # WP a quick-close card ran for, as a bare number ("484"), or nothing.
@@ -5756,6 +5965,9 @@ fi
 if [ -z "$AGENT" ] && { [ "$CMD" = "open" ] || [ "$CMD" = "close" ] || [ "$CMD" = "note-scheduled-drain" ] || [ "$CMD" = "heartbeat" ] || [ "$CMD" = "machine-close" ]; }; then
   fail "--agent обязателен для open/close/machine-close/note-scheduled-drain/heartbeat (или переменная IWE_AGENT)" 1
 fi
+# WP-484 F323 (06.12): a Kimi started from a Claude conversation inherits CLAUDE_PID;
+# that process is not the owner of a Kimi mark (an explicit --owner-pid still is).
+case "${AGENT:-}" in kimi*) CLAUDE_PID="" ;; esac
 
 if [ -n "$OWNER_SESSION_ID_ARG" ] && [ "$CMD" != "owner-status" ]; then
   fail "--owner-session-id применим только к owner-status" 1
@@ -5809,6 +6021,64 @@ if [ "$QUARANTINE_DEAD_INTERACTIVE" -eq 1 ] && { [ "$CMD" != "audit" ] || [ "$CL
   fail "--quarantine-dead-interactive применим только к audit --cleanup-orphans" 1
 fi
 
+# WP-561 F103 (pilot decision 05.12): one opening command from any folder.
+# `open --wp WP-N` run outside every governance checkout (the IWE root, a product
+# repo, no repo at all) used to need `(cd <governance repo> && ...)`: the root is
+# frozen, and --isolate from there copies the wrong repository. Agents could not
+# type that form reliably (05.12: three of nine sessions stuck). The card of WP-N
+# lives in the governance repository, so open goes there itself. --force keeps
+# the old meaning: isolate the current repository on purpose.
+if [ "$CMD" = "open" ] && [[ "$WP" =~ ^WP-[0-9]+$ ]] && [ "$FORCE_FLAG" -eq 0 ] \
+   && [ -z "$CANONICAL_OWNER" ] && [ -z "$SCHEDULED_OWNER" ] && [ -z "$SCHEDULED_RUN_ID" ]; then
+  F103_GOV="$IWE_ROOT/$GOV_REPO"
+  F103_GOV_REAL=$(realpath "$F103_GOV" 2>/dev/null || echo "$F103_GOV")
+  F103_HERE=$(gov_repo_dir)
+  F103_HERE_REAL=$(realpath "$F103_HERE" 2>/dev/null || echo "$F103_HERE")
+  F103_TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  F103_TOP_REAL=""
+  [ -z "$F103_TOP" ] || F103_TOP_REAL=$(realpath "$F103_TOP" 2>/dev/null || echo "$F103_TOP")
+  # gov_repo_dir() falls back to the canonical path whenever cwd is not a
+  # governance checkout; cwd being the canonical checkout itself is not a move.
+  # A cwd inside the isolated-worktree store is never moved: from another live
+  # session's isolate the dedicated refusal below must still fire.
+  F103_STORE=$(realpath "$IWE_ROOT/.iwe-runtime/isolated-worktrees" 2>/dev/null || echo "$IWE_ROOT/.iwe-runtime/isolated-worktrees")
+  F103_IN_STORE=false
+  case "$F103_TOP_REAL" in "$F103_STORE"/*) F103_IN_STORE=true ;; esac
+  if [ "$F103_HERE_REAL" = "$F103_GOV_REAL" ] && [ "$F103_TOP_REAL" != "$F103_GOV_REAL" ] \
+     && ! $F103_IN_STORE && [ -f "$F103_GOV/inbox/$WP/$WP.md" ]; then
+    cd "$F103_GOV" || fail "open: не удалось перейти в репозиторий стратегии $F103_GOV" 1
+    echo "session-guard: open: карточка $WP живёт в репозитории стратегии — открываю оттуда ($F103_GOV)" >&2
+  fi
+  # The canonical governance checkout is frozen: a direct open there always
+  # failed with «под freeze … используй изолированный worktree». Isolation is the
+  # only correct answer, so open takes it instead of sending the agent back.
+  # Re-entry of the agent's own live session (same WP and slug) keeps its
+  # semaphore, exactly as the freeze block below allows. Only the governance
+  # target is isolated this way: from a frozen root or a foreign repository the
+  # freeze block below still refuses (isolating that repository is --force).
+  F103_TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  F103_TOP_REAL=""
+  [ -z "$F103_TOP" ] || F103_TOP_REAL=$(realpath "$F103_TOP" 2>/dev/null || echo "$F103_TOP")
+  if [ "$ISOLATE_FLAG" != "1" ] && { [ -z "$F103_TOP_REAL" ] || [ "$F103_TOP_REAL" = "$F103_GOV_REAL" ]; } \
+     && [ -n "$(frozen_checkout_match)" ]; then
+    F103_REENTRY=false
+    if [ -n "$SLUG" ]; then
+      while IFS= read -r F103_SEM; do
+        [ -f "$F103_SEM" ] || continue
+        [ "$(grep "^wp: " "$F103_SEM" | cut -d' ' -f2-)" = "$WP" ] || continue
+        [ "$(grep "^slug: " "$F103_SEM" | cut -d' ' -f2-)" = "$SLUG" ] || continue
+        lease_valid "$F103_SEM" || continue
+        F103_REENTRY=true
+        break
+      done < <(find "$SESSION_DIR" -name "${AGENT}-*.open" -type f 2>/dev/null)
+    fi
+    if ! $F103_REENTRY; then
+      ISOLATE_FLAG=1
+      echo "session-guard: open: главная копия под запретом прямых правок — открываю отдельную копию сам (--isolate)" >&2
+    fi
+  fi
+fi
+
 # --isolate and --canonical-owner are two different classes of session
 # (interactive-writer-gets-its-own-copy vs. scheduled-job-owns-the-canonical-
 # checkout-by-schedule) -- combining them silently would leave it ambiguous
@@ -5859,7 +6129,9 @@ fi
 if [ -n "$KIMI_CALL" ]; then
   case "$AGENT:$CMD:$HOUSEKEEPING:$ONLY_OWN_HARNESS" in
     kimi:open:day-open:0|kimi:open:day-close:0|kimi:close:day-open:1|kimi:close:day-close:1) ;;
-    *) fail "--kimi-call применяется к открытию и снятию своей отметки дня в Кими" 1 ;;
+    # WP-484 F323 (pilot decision 05.12): an ordinary Kimi session binds its conversation too.
+    kimi:open::0|kimi:close::0) ;;
+    *) fail "--kimi-call применяется к открытию и снятию своей отметки в Кими" 1 ;;
   esac
 fi
 
@@ -6415,6 +6687,13 @@ if [ "$CMD" = "open" ]; then
     esac
   fi
 
+  # WP-484 F323: Kimi's conversation id, proven by its PreToolUse hook. Consumed before
+  # the fetch, the lock waits and the worktree, so the 120-second receipt cannot expire
+  # after irreversible steps (cold review 06.12); it is only an id in a variable here,
+  # written into the mark below. Stored as kimi_conversation_id, not harness_session_id:
+  # Kimi's runner cards are owned by the mark id, and the V(b) filter keys on harness.
+  _consume_kimi_call
+
   # WP-539 Ф21 Б4: the network fetch of origin/main runs BEFORE every lock, so
   # the ds-commit critical section below never lasts a network round-trip
   # (publishers wait for it at most 30 s). It replaces the --isolate base fetch
@@ -6438,6 +6717,24 @@ if [ "$CMD" = "open" ]; then
       OPEN_PREFETCH="ok"
     else
       OPEN_PREFETCH="failed"
+    fi
+  fi
+  # WP-561 F103 (Fable 06.12): the opening summary reads the card and the
+  # mailbox from the governance repo. A session that works in another repo
+  # (open --isolate from the root) fetches it here as well, before any lock;
+  # only a fetched governance repo may record inbox_last_id.
+  OPEN_GOV_PREFETCH="none"
+  if [[ "$WP" == WP-[0-9]* ]]; then
+    OPEN_GOV_PREFETCH_GIT=$(git -C "$IWE_ROOT/$GOV_REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    OPEN_PREFETCH_GIT=""
+    [ -z "$OPEN_PREFETCH_DIR" ] \
+      || OPEN_PREFETCH_GIT=$(git -C "$OPEN_PREFETCH_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    if [ -n "$OPEN_GOV_PREFETCH_GIT" ] && [ "$OPEN_GOV_PREFETCH_GIT" != "$OPEN_PREFETCH_GIT" ]; then
+      if timeout 20 git -C "$IWE_ROOT/$GOV_REPO" fetch origin main --quiet >/dev/null 2>&1; then
+        OPEN_GOV_PREFETCH="ok"
+      else
+        OPEN_GOV_PREFETCH="failed"
+      fi
     fi
   fi
   if [ -n "$CANONICAL_OWNER" ] || [ "$ISOLATE_FLAG" = "1" ]; then
@@ -7230,9 +7527,14 @@ $isolate_status_code $isolate_status_path"
       "$PERSONALITY" "${CLOSE_PATH:-unknown}" "${ISOLATED_WORKTREE_PATH:-$CURRENT_REPO_DIR}" \
       "${ISOLATED_WORKTREE_PATH:-}" "${ISOLATED_WORKTREE_BRANCH:-}" "$SCHEDULED_OWNER" \
       "$SCHEDULED_RUN_ID" "$EFFECTIVE_OWNER_PID" "$OPEN_HARNESS_SESSION_ID" \
-      "$ORZ_BASENAME" "$ORZ_SESSIONS_DIR" \
+      "$ORZ_BASENAME" "$ORZ_SESSIONS_DIR" "${KIMI_GUARD_SESSION_ID:-}" \
       || fail "open re-entry: existing semaphore identity/stage/sibling не совпадает; не перезаписываю" 1
     REUSE_EXISTING_SEMAPHORE=1
+    # WP-484 F323: re-entry never rewrites the mark, so a binding requested now is not stored.
+    if [ -n "$KIMI_GUARD_SESSION_ID" ] \
+       && [ "$(_unique_record_field "$SEM_FILE" kimi_conversation_id || true)" != "$KIMI_GUARD_SESSION_ID" ]; then
+      echo "open: ВНИМАНИЕ: отметка уже была открыта без номера этого разговора Кими (--kimi-call) и не перезаписывается; своей при закрытии она не станет, аварийное снятие -- только с подтверждением пилота. Чтобы закрывать без пилота, открой новую отметку с --kimi-call." >&2
+    fi
   else
     _new_open_has_no_prior_state "$SEM_FILE" \
       || fail "open: для этого session_id уже есть terminal/quarantine/lease state; выбери новый session_id" 1
@@ -7280,6 +7582,46 @@ $isolate_status_code $isolate_status_path"
     case "$BASELINE_CARD_OID" in
       *[!0-9a-f]*) BASELINE_CARD_OID="" ;;
     esac
+    # WP-561 F103 (pilot decision 05.12): the opening summary. Read from the
+    # card and mailbox that origin holds (both hosts and all agents publish
+    # there), recorded in the semaphore so ritual-hard-gate.sh reads one
+    # verdict instead of guessing the pause from chat text.
+    OPEN_RITUAL_VERDICT=""
+    OPEN_WP_LAST_SESSION=""
+    OPEN_INBOX_NEW=""
+    OPEN_INBOX_LAST_ID=""
+    case "$WP" in
+      WP-[0-9]*)
+        # The card, the ledger and the mailbox live in the governance repo even
+        # when the session itself works in a code repo (open --isolate from the
+        # root): read them there, not from the session's own checkout (Fable 06.12).
+        OPEN_GOV_REPO="$IWE_ROOT/$GOV_REPO"
+        OPEN_GOV_FETCHED=0
+        OPEN_GOV_GIT_DIR=$(git -C "$OPEN_GOV_REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+        if [ "$OPEN_GOV_PREFETCH" = "ok" ]; then
+          OPEN_GOV_FETCHED=1
+        elif [ -n "$OPEN_GOV_GIT_DIR" ] && [ "$OPEN_GOV_GIT_DIR" = "${BASELINE_GIT_DIR:-}" ]; then
+          [ "$BASELINE_SOURCE" != "fetched" ] || OPEN_GOV_FETCHED=1
+        elif [ -n "$OPEN_GOV_GIT_DIR" ] && [ "$OPEN_GOV_GIT_DIR" = "${PREFETCH_GIT_DIR:-}" ]; then
+          [ "$OPEN_PREFETCH" != "ok" ] || OPEN_GOV_FETCHED=1
+        elif [ -n "$OPEN_GOV_GIT_DIR" ] && [ "$_DS_COMMIT_LOCK_HELD" != 1 ] \
+          && declare -F run_limited >/dev/null \
+          && run_limited 20 git -C "$OPEN_GOV_REPO" fetch -q origin main </dev/null 2>/dev/null; then
+          OPEN_GOV_FETCHED=1
+        fi
+        OPEN_GOV_CARD_OID=$(git -C "$OPEN_GOV_REPO" rev-parse --verify -q "origin/main:inbox/$WP/$WP.md" 2>/dev/null || true)
+        case "$OPEN_GOV_CARD_OID" in
+          *[!0-9a-f]*) OPEN_GOV_CARD_OID="" ;;
+        esac
+        read -r OPEN_RITUAL_VERDICT OPEN_WP_LAST_SESSION < <(
+          open_ritual_verdict "$OPEN_GOV_REPO" "$WP" "$OPEN_GOV_CARD_OID")
+        OPEN_INBOX_NEW=$(open_inbox_new_count "$OPEN_GOV_REPO" "$WP")
+        # The inbox gate lets entries numbered above this one pass with a notice;
+        # a stale origin ref would let entries already on the server pass too, so
+        # the number is recorded only right after a successful fetch.
+        [ "$OPEN_GOV_FETCHED" != 1 ] || OPEN_INBOX_LAST_ID=$(open_inbox_last_id "$OPEN_GOV_REPO" "$WP")
+        ;;
+    esac
     SEM_TEMP=$(mktemp "$SESSION_DIR/.session-open.XXXXXX") \
       || fail "open: temporary semaphore не создан" 1
     chmod 600 "$SEM_TEMP" || fail "open: temporary semaphore permissions не установлены" 1
@@ -7301,9 +7643,15 @@ $isolate_status_code $isolate_status_path"
     # instead of a singleton current-<agent>.ptr that gets clobbered by a
     # second concurrent `open` of the same agent.
     [ -n "$OPEN_HARNESS_SESSION_ID" ] && echo "harness_session_id: $OPEN_HARNESS_SESSION_ID"
+    if [ -n "$KIMI_GUARD_SESSION_ID" ]; then echo "kimi_conversation_id: $KIMI_GUARD_SESSION_ID"; fi
     # WP-484 Ф118: read by close-runner-gate.sh/close-gate-reminder.sh to pick
     # the enforcement path instead of assuming quick-close for every session.
     echo "close_path: ${CLOSE_PATH:-unknown}"
+    # WP-561 F103: read by ritual-hard-gate.sh (Ritual needed or not).
+    [ -n "$OPEN_RITUAL_VERDICT" ] && echo "ritual_verdict: $OPEN_RITUAL_VERDICT"
+    [ -n "$OPEN_WP_LAST_SESSION" ] && echo "wp_last_session: $OPEN_WP_LAST_SESSION"
+    [ -n "$OPEN_INBOX_NEW" ] && echo "inbox_new: $OPEN_INBOX_NEW"
+    [ -n "$OPEN_INBOX_LAST_ID" ] && echo "inbox_last_id: $OPEN_INBOX_LAST_ID"
     [ -n "$SCHEDULED_OWNER" ] && echo "scheduled_owner: $SCHEDULED_OWNER"
     [ -n "$SCHEDULED_RUN_ID" ] && echo "scheduled_run_id: $SCHEDULED_RUN_ID"
     # Recorded here so `close` (a separate invocation, possibly a different
@@ -7548,6 +7896,24 @@ EOF
   # copies it instead of assembling it; the same id, journal and conversation
   # go into the session_opened event below.
   echo "Строка Ритуала: > **Сессия:** ${SESSION_ID} · журнал ${ORZ_BASENAME} · беседа ${OPEN_HARNESS_SESSION_ID:-нет}"
+  # WP-561 F103 (pilot decision 05.12): the agent shows the pilot mail and card
+  # reconciliation in one message; this line says what that message needs.
+  if [ -n "${OPEN_RITUAL_VERDICT:-}" ]; then
+    case "$OPEN_RITUAL_VERDICT" in
+      none) F103_RITUAL_TEXT="не нужен (пауза до 3 дней)" ;;
+      reminder) F103_RITUAL_TEXT="напоминание записанного в карточке" ;;
+      *) F103_RITUAL_TEXT="полный, с согласием пилота" ;;
+    esac
+    case "${OPEN_WP_LAST_SESSION:-unknown}" in
+      unknown) F103_LAST_TEXT="не записана" ;;
+      *) F103_LAST_TEXT="$OPEN_WP_LAST_SESSION" ;;
+    esac
+    case "${OPEN_INBOX_NEW:-unknown}" in
+      unknown) F103_INBOX_TEXT="не прочитаны" ;;
+      *) F103_INBOX_TEXT="$OPEN_INBOX_NEW" ;;
+    esac
+    echo "Итог открытия: новых писем в почте ${WP}: ${F103_INBOX_TEXT} · прошлая сессия РП: ${F103_LAST_TEXT} · Ритуал: ${F103_RITUAL_TEXT}. Дальше: разобрать почту, сверить карточку и фазы, показать пилоту одним сообщением."
+  fi
   # session_opened ledger event (WP-561 Ф6-а, TACT-01 contract DP.SC.201;
   # designed peer-session 2026-09-03-13-wp561-sync-next-steps). Best-effort,
   # never blocks open -- same discipline as session_closed_direct below.
@@ -14239,6 +14605,7 @@ if [ "$CMD" = "close" ]; then
   LOCKED_SESSION_ID=$(_locked_open_identity "$SEM_FILE" "$AGENT" "${SESSION_ID_ARG:-}" 1 || true)
   [ -n "$LOCKED_SESSION_ID" ] \
     || fail "close: semaphore изменился после resolve или identity неоднозначна; mutation запрещена" 7
+  _consume_kimi_call
   if CLOSE_RESUME_STATE=$(_close_delivery_state "$SEM_FILE" "$LOCKED_SESSION_ID"); then
     :
   else
@@ -14769,7 +15136,23 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
       CANCEL_HINT="явная отмена через close_obligation.py недоступна -- у этой сессии не определился ни harness_session_id, ни session_id семафора. Используй session-guard.sh heal <slug> (сухой прогон покажет шаги и нужное слово пилота)"
     fi
     # bug-2026-11-03 (И-4): подсказка не называла --force-no-reflection; условия флага не менялись.
-    CANCEL_HINT="$CANCEL_HINT. Если ни раннера, ни обязательства нет, а работа опубликована, и пилот сказал закрыть: session-guard.sh close --agent ${AGENT:-<агент>} --slug $SLUG --pilot-release (WP-484 Ф301; слово пилота не переписывать в аргумент — для чужой отметки охранник сам ищет его в репликах пилота, WP-561 Ф82; закрытие блокирует неподтверждённая доставка файлов сессии и изолированной копии, неопубликованные коммиты других репозиториев ловит предупреждение после закрытия). Если пилот явно сказал закрыть без рефлексии, а работа уже опубликована (карточка на шаге blocked-witness-unavailable, commit_needed=false или all_pushed=true): session-guard.sh close --agent ${AGENT:-<агент>} --slug $SLUG --force-no-reflection \"<слово пилота>\""
+    # WP-484 Ф323 (05.12): a caller outside a Claude conversation cannot carry the pilot's
+    # word, so the hint names the Telegram receipt instead of a line in the chat.
+    PILOT_EXIT_FLAG="--pilot-release"
+    PILOT_EXIT_NOTE="слово пилота не переписывать в аргумент — для чужой отметки охранник сам ищет его в репликах пилота, WP-561 Ф82"
+    PILOT_CHANNEL_RC=0
+    _pilot_word_channel || PILOT_CHANNEL_RC=$?
+    if [ "$PILOT_CHANNEL_RC" -ne 0 ]; then
+      PILOT_EXIT_FLAG="--pilot-receipt"
+      PILOT_EXIT_NOTE="этот вызов идёт не из беседы Claude, слово пилота в беседе отсюда не читается, поэтому пилот подтверждает кнопкой в Telegram, WP-561 Ф82"
+      [ "$PILOT_CHANNEL_RC" -eq 3 ] || PILOT_EXIT_NOTE="у этого вызова нет номера беседы (CLAUDE_CODE_SESSION_ID), слово пилота в беседе не найти, поэтому пилот подтверждает кнопкой в Telegram, WP-561 Ф82"
+    fi
+    # Named in both branches: a Kimi launched from a Claude conversation inherits its id and
+    # lands in the readable branch, yet still releases its own mark only by --kimi-call
+    # (WP-484 F323, probe 06.12).
+    KIMI_OWN_HINT=$(_kimi_own_mark_hint)
+    [ -z "$KIMI_OWN_HINT" ] || PILOT_EXIT_NOTE="${PILOT_EXIT_NOTE}.${KIMI_OWN_HINT}"
+    CANCEL_HINT="$CANCEL_HINT. Если ни раннера, ни обязательства нет, а работа опубликована, и пилот сказал закрыть: session-guard.sh close --agent ${AGENT:-<агент>} --slug $SLUG ${PILOT_EXIT_FLAG} (WP-484 Ф301; ${PILOT_EXIT_NOTE}; закрытие блокирует неподтверждённая доставка файлов сессии и изолированной копии, неопубликованные коммиты других репозиториев ловит предупреждение после закрытия). Если пилот явно сказал закрыть без рефлексии, а работа уже опубликована (карточка на шаге blocked-witness-unavailable, commit_needed=false или all_pushed=true): session-guard.sh close --agent ${AGENT:-<агент>} --slug $SLUG --force-no-reflection \"<слово пилота>\""
   fi
 
   # WP-537 Ф29 (07.09, по решению пилота после ревью Fable): slug -> run_id
@@ -14914,6 +15297,19 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
           PR_AUDIT_OWNER="receipt_${PR_OWNER_CLASS}"
           PR_FOUND_WORD="квитанция Telegram ${PR_RECEIPT_CLAIM}"
         else
+        OPENED_FROM_SEM=$(grep '^opened_at: ' "$SEM_FILE" | head -1 | cut -d' ' -f2- || true)
+        PR_MARK_WORDS="Отметка: агент ${AGENT}, ${WP:-РП не указан}, слаг ${SLUG}, задача «${TASK_FROM_SEM:-}», открыта ${OPENED_FROM_SEM:-?}."
+        # WP-484 Ф323 (05.12): a word in this caller's conversation is never readable, so a
+        # code and a «снять <слаг> <код>» line would send the pilot into a dead end.
+        PR_CHANNEL_RC=0
+        _pilot_word_channel || PR_CHANNEL_RC=$?
+        if [ "$PR_CHANNEL_RC" -ne 0 ]; then
+          _record_pilot_release "$SLUG" "$AGENT" "${WP:-}" "$PILOT_RELEASE" "" "refused_${PR_OWNER_CLASS}" "$LOCKED_SESSION_ID" \
+            || fail "close: слово пилота не удалось записать в журнал pilot-release-audit.jsonl; закрытие не выполнено" 7
+          PR_CHANNEL_WHY="вызов идёт не из беседы Claude (Codex, Kimi или другой агент), а журнал реплик пилота ведёт только автоматическая проверка Claude"
+          [ "$PR_CHANNEL_RC" -eq 3 ] || PR_CHANNEL_WHY="у вызывающего разговора нет своей идентичности (CLAUDE_CODE_SESSION_ID), журнал реплик пилота не найти"
+          fail "close --pilot-release: отметку чужого или непроверяемого разговора (${PR_OWNER_REASON}) снимает только подтверждение пилота, а слово пилота в беседе у этого вызова недоказуемо: ${PR_CHANNEL_WHY}. Строку «снять …» пилоту не предлагать: охранник её отсюда не прочитает. ${PR_MARK_WORDS}$(_kimi_own_mark_hint) Выход: повторить этот же вызов с --pilot-receipt вместо --pilot-release (пилот получит кнопки «Снять» и «Не трогать» в Telegram), либо открыть обычное окно Claude на этом хосте и выполнить close там." 3
+        fi
         PR_CODE=$(_pilot_release_current_code "$AGENT" "$LOCKED_SESSION_ID") || PR_CODE=""
         PR_WORD_RC=1
         # WP-561 Ф82: the word comes only from the pilot's own messages; the text of
@@ -14924,8 +15320,6 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
         fi
         if [ "$PR_WORD_RC" -ne 0 ]; then
           case "$PR_WORD_RC" in
-            2) fail "close --pilot-release: чужую живую или непроверяемую отметку снимает только слово пилота в беседе, а у вызывающего разговора нет своей идентичности (CLAUDE_CODE_SESSION_ID): журнал реплик пилота не найти. Выход: повторить вызов с --pilot-receipt (кнопки пилоту в Telegram) или открыть обычное окно Claude на этом хосте и выполнить close там" 3 ;;
-            3) fail "close --pilot-release: у этого вызова слово пилота недоказуемо: журнал реплик пилота ведёт только автоматическая проверка Claude, а вызов идёт не из беседы Claude (Codex, Kimi или без её номера). Выход: повторить вызов с --pilot-receipt (кнопки пилоту в Telegram) или открыть обычное окно Claude на этом хосте и выполнить close там" 3 ;;
             4) fail "close --pilot-release: реплика пилота «снять ${SLUG} ${PR_CODE}» — единственная реплика журнала этой беседы, так выглядит дочерний разговор; слово не принято" 3 ;;
           esac
           PR_WORD_WHY=""
@@ -14939,8 +15333,7 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
             || fail "close --pilot-release: код подтверждения не удалось выдать; отметка не снята" 7
           PR_OWNER_WORDS="владелец жив"
           [ "$PR_OWNER_CLASS" = alive ] || PR_OWNER_WORDS="завершение владельца не доказано"
-          OPENED_FROM_SEM=$(grep '^opened_at: ' "$SEM_FILE" | head -1 | cut -d' ' -f2- || true)
-          fail "close --pilot-release: отметка чужого разговора, ${PR_OWNER_WORDS} (${PR_OWNER_REASON}). Общее слово пилота снимает только отметки этого разговора и отметки завершённых владельцев (WP-484 Ф323); отметки Кими, Гермеса и Grok своим разговором не считаются никогда.${PR_WORD_WHY} Отметка: агент ${AGENT}, ${WP:-РП не указан}, слаг ${SLUG}, задача «${TASK_FROM_SEM:-}», открыта ${OPENED_FROM_SEM:-?}. Покажи пилоту это описание и попроси его самого написать в этой беседе строку:
+          fail "close --pilot-release: отметка чужого разговора, ${PR_OWNER_WORDS} (${PR_OWNER_REASON}). Общее слово пилота снимает только отметки этого разговора и отметки завершённых владельцев (WP-484 Ф323); отметки Кими, Гермеса и Grok своим разговором не считаются никогда.${PR_WORD_WHY} ${PR_MARK_WORDS} Покажи пилоту это описание и попроси его самого написать в этой беседе строку:
 снять ${SLUG} ${PR_CODE}
 затем повтори этот же вызов close (текст после --pilot-release не нужен и не учитывается). Другой путь без строки в беседе - повторить вызов с --pilot-receipt: пилот получит кнопки в Telegram. Строку за пилота не писать и не передавать аргументом: охранник ищет её сам в репликах пилота этой беседы; своя отметка у этой беседы не нужна. Пилот может написать её внутри фразы и назвать в одном сообщении несколько отметок парами «снять <слаг> <код>» или списком «отметки <слаг1> и <слаг2>; коды <код1> и <код2>» (действует ${PILOT_RELEASE_CODE_TTL_SECONDS} с, код подходит только к этой отметке)." 3
         fi
@@ -14981,17 +15374,25 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
     # действенное сообщение из трёх), и только если такой карточки нет —
     # берём первую любую cancelled для общего сообщения.
     CANCELLED_STEP=""
+    # WP-484 Ф355: only cancelled cards of THIS mark may name the refusal; a stale card
+    # of an earlier session with the same slug falls through to "start quick-close".
+    CANCELLED_CARDS=()
     for card in "${RUNNER_CARDS[@]+"${RUNNER_CARDS[@]}"}"; do
       grep -q '^process_id: quick-close$' "$card" || continue
       grep -q '^status: cancelled$' "$card" || continue
+      if _cancelled_card_names_this_mark "$card" "$SEM_FILE" "$SLUG" "${HARNESS_SESSION_ID:-}" "${LOCKED_SESSION_ID:-}"; then
+        CANCELLED_CARDS+=("$card")
+      else
+        echo "Session CLOSE: отменённую карточку $card в отказе не называю -- она не этой отметки (другой слаг, владелец или создана до открытия, WP-484 Ф355)" >&2
+      fi
+    done
+    for card in "${CANCELLED_CARDS[@]+"${CANCELLED_CARDS[@]}"}"; do
       grep -q '^current_step: wp-archive-run$' "$card" || continue
       CANCELLED_STEP="wp-archive-run"
       break
     done
     if [ -z "$CANCELLED_STEP" ]; then
-      for card in "${RUNNER_CARDS[@]+"${RUNNER_CARDS[@]}"}"; do
-        grep -q '^process_id: quick-close$' "$card" || continue
-        grep -q '^status: cancelled$' "$card" || continue
+      for card in "${CANCELLED_CARDS[@]+"${CANCELLED_CARDS[@]}"}"; do
         CANCELLED_STEP=$(grep '^current_step: ' "$card" | head -1 | cut -d' ' -f2- || true)
         break
       done
