@@ -2143,11 +2143,11 @@ in
     };
 
     # Напоминания об окончании подписки (WP-560, решение пилота 06.12): за 7, 3
-    # и 1 день и после окончания, через центр уведомлений (вид subscription_status).
-    # Повторы отсекает центр по ключу выпуска, состояния у программы нет.
-    # Пока центр не выдал ключ отправителя (WP-568, И-36) — только подсчёт
-    # (--dry-run): в журнал пишется, сколько напоминаний ушло бы. Снять флаг
-    # отдельной правкой, когда ключ положен в /etc/iwe/env.
+    # и 1 день (вид subscription_renewal_reminder) и после окончания (вид
+    # subscription_status) через центр уведомлений. Повторы отсекает центр по
+    # ключу выпуска, состояния у программы нет. Ключ отправителя на оба вида
+    # выдан центром (WP-568) и лежит в /etc/iwe/env. Пробный подсчёт без
+    # отправки: запустить скрипт вручную с --dry-run.
     systemd.services."payment-registry-subscription-reminders" = {
       description = "Payment Registry — напоминания об окончании подписки (ежедневно 08:00 МСК)";
       restartIfChanged = false;
@@ -2155,7 +2155,7 @@ in
       serviceConfig = commonServiceConfig // {
         EnvironmentFile = [ "/etc/iwe/env" ];
         ExecStartPre = verifiedSyncPre "payment-registry" "main" "payment-registry";
-        ExecStart  = "${pythonForIWE}/bin/python3 ${iwe}/payment-registry/scripts/subscription-reminders.py --dry-run";
+        ExecStart  = "${pythonForIWE}/bin/python3 ${iwe}/payment-registry/scripts/subscription-reminders.py";
         TimeoutSec = 600;
       };
       path = commonPath;
