@@ -22,6 +22,7 @@ in
     ../../modules/caddy.nix
     ../../modules/tailscale.nix
     ../../modules/wg-lms.nix  # WP-542 Ф11 — туннель к базе LMS
+    ../../modules/bridge-2-lms-poller.nix  # WP-542 Ф11 — события LMS через туннель (вместо Railway)
     # ../../modules/postgres-preprod.nix  # Ф3
     ../../modules/systemd-timers.nix
     ../../modules/claude-agents.nix
@@ -212,6 +213,18 @@ in
     peerPublicKey  = "url+NMas9zk2G40On4toLIaa1Mj7X9qxrfezHi8IiW0=";
     endpoint       = "146.185.208.231:51820";
     allowedIPs     = [ "10.201.0.1/32" "10.0.0.147/32" ];
+  };
+
+  # События LMS через туннель (WP-542 Ф11, WP-602 Ф16): копия на Railway не достаёт до
+  # базы LMS с 01.11. Код — проверенный коммит рабочей копии на Цехе; настройки — файл
+  # с правами 600 вне репозитория, адрес LMS — из файла туннеля.
+  tsekh.bridge2LmsPoller = {
+    enable        = true;
+    user          = "tseren";
+    repoPath      = "${values.iweHome}/DS-IT-systems/bridge-2-events-poller";
+    commit        = "c5bf63c7e02726441852a130ff4940f7f6c56879";
+    settingsFile  = "/home/tseren/.secrets/bridge-2-lms-poller.env";
+    tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
 
   tsekh.calendarSecrets = {
