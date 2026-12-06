@@ -1502,8 +1502,45 @@ in
     # Env vars (требуются в /etc/iwe/env): LEARNING_URL (или DATABASE_URL_STAGE_EVALUATOR).
     # see DP.SC.020, B7.3.6 privacy spec, миграции 109/110/111.
 
+    # =========================================================
+    # 10a. SUBSCRIPTION CONSENT — согласие data_analysis по подписке (WP-602 Ф16.4.4)
+    # =========================================================
+    # Первый шаг ночной цепочки (10z): ДО stage-evaluator записывает согласие подписчикам и
+    # закрывает строки тех, кто перестал подписываться или отказался (neon-migrations mvp/326,
+    # activity-hub runner.py subscription-consent). Решение АрхГейта —
+    # DS-my-strategy inbox/WP-602/DRR-f16-consent-by-subscription.md.
+    # ВЫКЛЮЧАТЕЛЬ: пока на сервере нет файла /etc/iwe/subscription-consent-enabled, юнит
+    # пропускается (не падает, тревоги нет). Файл создаёт пилот, когда выполнено всё из списка:
+    #   1) миграции 326 и 327 применены к рабочим базам learning и subscription;
+    #   2) в /etc/iwe/env заданы DATABASE_URL_SUBSCRIPTION_CONSENT (роль
+    #      tsekh1_subscription_consent_learning), SUBSCRIPTION_READER_URL (роль
+    #      tsekh1_consent_subscribers_subscription) и SUBSCRIPTION_TERMS_EFFECTIVE_FROM (дата
+    #      вступления условий с пунктом о согласии, как в learning.subscription_consent_terms);
+    #   3) правка сборщика двойника (пропуск строк с причиной снятия) выложена в activity-hub;
+    #   4) первый запуск сделан оператором: `runner.py subscription-consent --allow-mass` с DSN
+    #      оператора (потолок новых людей за вызов действует на роль задачи).
+    # Ordering only (no Requires): сбой этого шага не отменяет расчёт ступени, но юнит поднимает
+    # свою тревогу (OnFailure); расчёт ступени идёт по согласиям, записанным предыдущей ночью.
+
+    systemd.services."iwe-subscription-consent" = {
+      description = "IWE — согласие на анализ данных по подписке (WP-602 Ф16.4.4, ночная цепочка 04:35 МСК)";
+      unitConfig  = commonUnitConfig // {
+        ConditionPathExists = "/etc/iwe/subscription-consent-enabled";
+      };
+      serviceConfig = commonServiceConfig // {
+        ExecStartPre = verifiedSyncPre "DS-IT-systems/activity-hub" "main" "activity-hub";
+        ExecStart  = "${pythonForIWE}/bin/python3 ${iwe}/DS-IT-systems/activity-hub/runner.py subscription-consent";
+        WorkingDirectory = "${iwe}/DS-IT-systems/activity-hub";
+        TimeoutSec = 420;  # a minute for the job + up to ~105 s of verified-sync ExecStartPre, as the stage evaluator
+      };
+      path = commonPath;
+      environment = commonEnv;
+    };
+
     systemd.services."iwe-stage-evaluator" = {
       description = "IWE — Stage Evaluator (FORM.089 §5, ночная цепочка 04:35 МСК)";
+      # Согласия подписчиков записываются до расчёта (ordering only, юнит может быть пропущен выключателем).
+      after       = [ "iwe-subscription-consent.service" ];
       unitConfig  = commonUnitConfig;
       serviceConfig = commonServiceConfig // {
         ExecStartPre = verifiedSyncPre "DS-IT-systems/activity-hub" "main" "activity-hub";
@@ -1533,7 +1570,7 @@ in
 
     systemd.services."iwe-night-profile" = {
       description = "IWE — ночная цепочка профиля (ступень → сборщик → Профилировщик)";
-      wants = [ "iwe-stage-evaluator.service" "iwe-engagement-collector.service" "iwe-profiler.service" ];
+      wants = [ "iwe-subscription-consent.service" "iwe-stage-evaluator.service" "iwe-engagement-collector.service" "iwe-profiler.service" ];
       after = [ "iwe-profiler.service" ];
       serviceConfig = {
         Type      = "oneshot";
