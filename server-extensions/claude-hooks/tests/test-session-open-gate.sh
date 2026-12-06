@@ -480,5 +480,26 @@ got=$(printf '{"tool_name":"Bash","tool_input":{"command":"git -C . commit -m x"
 if [ "$got" = 2 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: relative -C without cwd must stay blocked (получено $got)"; fi
 rm -rf "$OUTSIDE" "$PARENT" "$(dirname "$WT")"
 
+# WP-561 F103: a commit run on a named server over ssh is not a local commit.
+close_semaphore
+expect "ssh to the named server running a remote commit: passes" 0 \
+  "ssh -o BatchMode=yes -o ConnectTimeout=5 tsekh-1 'cd /srv/x && git commit -q -m fix'"
+expect "unquoted remote commit is not detected as a local commit at all: passes" 0 "ssh tsekh-1 git commit -m x"
+expect "unquoted remote command with a local separator: blocked" 2 "ssh tsekh-1 true && git commit -m x"
+expect "remote command with double quotes inside single quotes: passes" 0 "ssh tsekh-1 'cd /srv/x && git commit -q -m \"fix: x\"'"
+expect "ssh to another host (bypass attempt): blocked" 2 "ssh localhost 'cd /x && git commit -m x'"
+expect "local commit after the ssh call: blocked" 2 "ssh tsekh-1 'true'; git commit -m x"
+expect "local commit chained with && after ssh: blocked" 2 "ssh tsekh-1 'true' && git commit -m x"
+expect "local substitution inside the ssh argument: blocked" 2 "ssh tsekh-1 \"\$(git commit -m x)\""
+expect "local commit on a second line after ssh: blocked" 2 "ssh tsekh-1 true
+git commit -m x"
+expect "local push on a second line after ssh: blocked" 2 "ssh tsekh-1 true
+git push"
+expect "ProxyCommand runs a local commit: blocked" 2 "ssh -o ProxyCommand=\"sh -c 'true; git commit -m x'\" tsekh-1 true"
+expect "config file option (-F) is no exemption: blocked" 2 "ssh -F /tmp/cfg tsekh-1 'cd /x && git commit -m x'"
+expect "# inside a word after ssh (comment for a parser, not for bash): blocked" 2 "ssh tsekh-1 true x#; git commit -m x"
+expect "options after the host (ProxyCommand): blocked" 2 "ssh tsekh-1 -o ProxyCommand=\"sh -c 'true; git commit -m x'\" true"
+expect "anything after the quoted remote command: blocked" 2 "ssh tsekh-1 'true' ; git commit -m x"
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

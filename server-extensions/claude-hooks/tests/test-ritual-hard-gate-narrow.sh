@@ -36,7 +36,7 @@ PY
 
 run_hook() {  # run_hook <project> <transcript> <session> <tool>
   printf '{"session_id":"%s","transcript_path":"%s","tool_name":"%s"}' "$3" "$2" "$4" |
-    CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" bash "$HOOK"
+    CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" IWE_ROOT="$1" bash "$HOOK"
 }
 
 write_decl() {  # write_decl <project> <session> <intent> <ritual_agreed_at or empty>
@@ -246,7 +246,7 @@ check "Skill isMeta injection mentions WP, real pilot message does not: allows" 
 run_hook_input() {  # run_hook_input <project> <transcript> <session> <tool> <tool_input json>
   jq -nc --arg s "$3" --arg t "$2" --arg tool "$4" --argjson ti "$5" \
     '{session_id: $s, transcript_path: $t, tool_name: $tool, tool_input: $ti, cwd: "/r"}' |
-    CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" bash "$HOOK"
+    CLAUDE_PROJECT_DIR="$1" IWE_RUNTIME_DIR="$1/runtime" IWE_ROOT="$1" bash "$HOOK"
 }
 bash_ti() { jq -nc --arg c "$1" '{command: $c}'; }
 path_ti() { jq -nc --arg p "$1" '{file_path: $p, old_string: "a", new_string: "b"}'; }
@@ -287,6 +287,115 @@ N="$TMP_DIR/n-word"; mkdir -p "$N/.claude/state"
 write_transcript "$N/t.jsonl" "сверка карточкиРП561 и WPA5, в РП 3 фазы, РП 1 и 2"
 check "letters glued before the prefix are not a WP: allows" allow \
   "$(decision_of "$(run_hook_input "$N" "$N/t.jsonl" sess-w Bash "$(bash_ti 'git commit -m x')")")"
+
+# === WP-561 F103: binding to the conversation's session, verdict from the guard ===
+# write_turn <path> <pilot text>: the pilot's message, then a tool call and its
+# result -- the result is the LAST "user" record, as in every turn after the
+# first action. Before F103 the gate went silent here.
+write_turn() {
+  python3 - "$1" "$2" <<'PY2'
+import json, sys
+rows = [
+    {"type": "user", "message": {"role": "user", "content": sys.argv[2]}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/r/x"}}]}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+]
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    for row in rows:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+PY2
+}
+plant_session() {  # plant_session <project> <session> <wp> <verdict or empty>
+  mkdir -p "$1/.iwe-runtime/sessions"
+  {
+    echo "---"; echo "agent: claude-code"; echo "wp: $3"; echo "opened_at: 2026-12-05T10:00:00Z"
+    echo "harness_session_id: $2"
+    [ -n "$4" ] && echo "ritual_verdict: $4"
+    echo "---"
+  } > "$1/.iwe-runtime/sessions/claude-code-$2.open"
+}
+COMMIT="$(bash_ti 'git commit -m x')"
+
+M="$TMP_DIR/f103-mid"; mkdir -p "$M/.claude/state"
+write_turn "$M/t.jsonl" "сделайте РП-484"
+check "F103: tool result is the latest record, no session: write denied" deny \
+  "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Bash "$COMMIT")")"
+check "F103: without a session the refusal asks to open one" yes \
+  "$(run_hook_input "$M" "$M/t.jsonl" sess-m Bash "$COMMIT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'открой сессию одной командой' && echo yes || echo no)"
+check "F103: a scratch note in the agent's scratch area is not a change: allows" allow \
+  "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Write "$(path_ti /private/tmp/claude-1/s/x/scratchpad/notes.md)")")"
+for f in probe.py x.sh cfg/config.yml data.json; do
+  check "F103: a scratch script or config ($f) is a change: denies" deny \
+    "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Write "$(path_ti "/private/tmp/Claude-1/s/x/scratchpad/$f")")")"
+done
+check "F103: GH_CONFIG_DIR into the scratch area changes the program: denies" deny \
+  "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Bash "$(bash_ti 'GH_CONFIG_DIR=/private/tmp/claude-1/cfg gh zz view')")")"
+check "F103: a file elsewhere in /tmp is a change: denies" deny \
+  "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Write "$(path_ti /tmp/x.sh)")")"
+SCRATCH_GIT="/private/tmp/claude-$(id -u)/f103-test-$$/repo"
+mkdir -p "$SCRATCH_GIT/.git"
+check "F103: a repository copy inside the scratch area is a change: denies" deny \
+  "$(decision_of "$(run_hook_input "$M" "$M/t.jsonl" sess-m Edit "$(path_ti "$SCRATCH_GIT/CLAUDE.md")")")"
+rmdir "$SCRATCH_GIT/.git" "$SCRATCH_GIT" "$(dirname "$SCRATCH_GIT")" 2>/dev/null
+check "F103: running a scratch script is a change even from its folder: denies" deny \
+  "$(decision_of "$(jq -nc --arg c 'bash probe.sh' '{session_id: "sess-m", transcript_path: "'"$M"'/t.jsonl", tool_name: "Bash", tool_input: {command: $c}, cwd: "/private/tmp/claude-1/s/x/scratchpad"}' |
+    CLAUDE_PROJECT_DIR="$M" IWE_RUNTIME_DIR="$M/runtime" IWE_ROOT="$M" bash "$HOOK")")"
+
+V="$TMP_DIR/f103-none"; mkdir -p "$V/.claude/state"
+write_turn "$V/t.jsonl" "да"
+plant_session "$V" sess-v WP-484 none
+check "F103: session verdict none (short pause), plain «да»: allows" allow \
+  "$(decision_of "$(run_hook_input "$V" "$V/t.jsonl" sess-v Bash "$COMMIT")")"
+
+D="$TMP_DIR/f103-reminder"; mkdir -p "$D/.claude/state"
+write_turn "$D/t.jsonl" "да"
+plant_session "$D" sess-d WP-484 reminder
+check "F103: session verdict reminder, plain «да», no Ritual: denies" deny \
+  "$(decision_of "$(run_hook_input "$D" "$D/t.jsonl" sess-d Bash "$COMMIT")")"
+check "F103: reminder refusal names the WP and the reminder" yes \
+  "$(run_hook_input "$D" "$D/t.jsonl" sess-d Bash "$COMMIT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -q 'Ритуал по WP-484.*напоминание' && echo yes || echo no)"
+write_decl "$D" sess-d WP-484 "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+check "F103: reminder agreed and recorded: allows" allow \
+  "$(decision_of "$(run_hook_input "$D" "$D/t.jsonl" sess-d Bash "$COMMIT")")"
+
+O="$TMP_DIR/f103-old"; mkdir -p "$O/.claude/state"
+write_turn "$O/t.jsonl" "да"
+plant_session "$O" sess-o WP-484 ""
+check "F103: semaphore from a guard without the verdict field: allows" allow \
+  "$(decision_of "$(run_hook_input "$O" "$O/t.jsonl" sess-o Bash "$COMMIT")")"
+check "F103: a pass without a verdict is logged" yes \
+  "$(grep -q 'event=no_verdict session=sess-o tool=Bash wp=WP-484 allowed' "$O/runtime/ritual-hard-gate.log" && echo yes || echo no)"
+
+# Pilot decision 05.12: a WP mentioned in passing does not move the session.
+X="$TMP_DIR/f103-mention"; mkdir -p "$X/.claude/state"
+plant_session "$X" sess-x WP-484 none
+write_turn "$X/t.jsonl" "сделай как в РП-485"
+check "F103: another WP mentioned in passing: work on the session's WP goes on" allow \
+  "$(decision_of "$(run_hook_input "$X" "$X/t.jsonl" sess-x Bash "$COMMIT")")"
+
+# Two sessions in one conversation: the WP the pilot names needs its own
+# Ritual; neither the marker nor a Ritual shown for the other WP covers it.
+Z="$TMP_DIR/f103-two"; mkdir -p "$Z/.claude/state"
+plant_session "$Z" sess-z WP-484 reminder
+mkdir -p "$Z/.iwe-runtime/sessions"
+printf -- '---\nagent: claude-code\nwp: WP-485\nopened_at: 2026-12-05T11:00:00Z\nharness_session_id: sess-z\nritual_verdict: full\n---\n' \
+  > "$Z/.iwe-runtime/sessions/claude-code-sess-z-485.open"
+python3 - "$Z/t.jsonl" <<'PY2'
+import json, sys
+rows = [
+    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text":
+        "> **Роль Claude:** x\n> **РП:** РП-484 y\n> **Целевой переход состояния:** z"}]}},
+    {"type": "user", "message": {"role": "user", "content": "теперь сделай РП-485"}},
+]
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    for row in rows:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+PY2
+: > "$Z/.claude/state/ritual-confirmed-sess-z"
+check "F103: Ritual shown for WP-484 does not cover WP-485 (full): denies" deny \
+  "$(decision_of "$(run_hook_input "$Z" "$Z/t.jsonl" sess-z Bash "$COMMIT")")"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

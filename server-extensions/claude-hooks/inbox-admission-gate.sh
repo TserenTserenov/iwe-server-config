@@ -10,13 +10,10 @@
 # marked «учтено», with the pilot's consent. As protocol text alone it was
 # skipped (28.11: 41 untriaged entries in 11 inboxes after later sessions).
 #
-# Scope, same as ritual-hard-gate.sh: only when the pilot himself named a WP
-# (РП-NNN / WP-NNN) in his latest message. The WP detection is the shared
-# ritual_prompt_names_wp / ritual_prompt_wp_number of lib/ritual-detect.sh,
-# run over a view of the transcript that holds only the pilot's own latest
-# message (lib/inbox_admission.py: tool results, task notifications, subagent
-# and skill text are not the pilot's words; over the raw transcript the shared
-# detection resets to "no WP" after the first tool result of a turn).
+# Scope, same as ritual-hard-gate.sh (WP-561 F103): the WP of this
+# conversation's open session, or, before a session exists, the WP the pilot
+# named in his own latest message (lib/inbox_admission.py `binding`; tool
+# results, task notifications, subagent and skill text are not his words).
 # Interactive Claude Code sessions only: headless runs (CLAUDE_CODE_ENTRYPOINT
 # sdk-*) are skipped. Codex and Kimi do not read this settings file and are
 # NOT covered by this gate.
@@ -104,9 +101,8 @@ case "${SESSION_ID}" in
 esac
 
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/inbox-admission.XXXXXX") || allow_internal "mktemp не удался"
-VIEW="${WORK_DIR}/pilot-view.jsonl"
 ERR="${WORK_DIR}/stderr"
-trap 'rm -f "${VIEW}" "${ERR}"; rmdir "${WORK_DIR}" 2>/dev/null' EXIT
+trap 'rm -f "${ERR}"; rmdir "${WORK_DIR}" 2>/dev/null' EXIT
 
 helper_failed() {  # <step> <exit code>
   allow_internal "$1: код $2; $(tail -n 1 "${ERR}" 2>/dev/null | cut -c1-300)"
@@ -114,7 +110,7 @@ helper_failed() {  # <step> <exit code>
 
 # prepare reads the hook input on stdin; admit gets everything as arguments
 # (a writer into a pipe nobody reads would die of SIGPIPE on a large input).
-PREP=$(printf '%s' "${INPUT}" | "${PY}" "${LIB_DIR}/inbox_admission.py" prepare --view "${VIEW}" 2>"${ERR}") \
+PREP=$(printf '%s' "${INPUT}" | "${PY}" "${LIB_DIR}/inbox_admission.py" prepare 2>"${ERR}") \
   || helper_failed prepare "$?"
 case "$(printf '%s' "${PREP}" | jq -r '.action // empty' 2>/dev/null)" in
   allow) exit 0 ;;
@@ -124,21 +120,17 @@ esac
 TARGET_WP=$(printf '%s' "${PREP}" | jq -r '.target_wp // empty' 2>/dev/null)
 BLOCKED=$(printf '%s' "${PREP}" | jq -r '.blocked // empty' 2>/dev/null)
 
-# shellcheck source=lib/ritual-detect.sh
-. "${LIB_DIR}/ritual-detect.sh" || allow_internal "lib/ritual-detect.sh не загружен"
-NAMES_WP=$(ritual_prompt_names_wp "${VIEW}")
-case "${NAMES_WP}" in
-  no) exit 0 ;;
-  yes) ;;
-  *) allow_internal "распознавание номера РП: ${NAMES_WP:-пусто}" ;;
-esac
-NAMED_WP=$(ritual_prompt_wp_number "${VIEW}")
-[ -n "${NAMED_WP}" ] || allow_internal "номер РП не извлечён из сообщения пилота"
-# Editing this WP's card or INBOX.md records the triage decisions themselves.
-[ "${TARGET_WP}" = "${NAMED_WP}" ] && exit 0
-
 GOV_REPO="${IWE_WORKSPACE:-${HOME:-/nonexistent}/IWE}/${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
 SESSIONS_DIR="${IWE_ROOT:-${HOME:-/nonexistent}/IWE}/.iwe-runtime/sessions"
+# WP-561 F103: the WP comes from this conversation's open session, else from
+# the pilot's latest message; a plain «да» no longer switches the gate off.
+BIND=$("${PY}" "${LIB_DIR}/inbox_admission.py" binding --session "${SESSION_ID}" \
+  --transcript "${TRANSCRIPT_PATH}" --sessions-dir "${SESSIONS_DIR}" </dev/null 2>"${ERR}") \
+  || helper_failed binding "$?"
+NAMED_WP=$(printf '%s' "${BIND}" | jq -r '.wp // empty' 2>/dev/null)
+[ -n "${NAMED_WP}" ] || exit 0
+# Editing this WP's card or INBOX.md records the triage decisions themselves.
+[ "${TARGET_WP}" = "${NAMED_WP}" ] && exit 0
 RESULT=$("${PY}" "${LIB_DIR}/inbox_admission.py" admit --wp "${NAMED_WP}" --session "${SESSION_ID}" \
   --transcript "${TRANSCRIPT_PATH}" --gov-repo "${GOV_REPO}" --root "${ROOT_DIR}" \
   --runtime-dir "${RUNTIME_DIR}" --sessions-dir "${SESSIONS_DIR}" --blocked "${BLOCKED}" \

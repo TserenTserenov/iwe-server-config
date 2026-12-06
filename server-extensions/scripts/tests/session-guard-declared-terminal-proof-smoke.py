@@ -245,8 +245,12 @@ class DeclaredTerminalProofTests(unittest.TestCase):
             + "RUNNER_CARDS=(" + shlex.join(map(str, cards)) + ")\n"
             + "RUNNER_CARD_DIRS=(" + shlex.join(map(str, card_dirs or [self.root])) + ")\n"
         )
+        # _pilot_word_channel, _kimi_own_mark_hint: the refusal hint inside the selection calls
+        # them (WP-484 F323); undefined, the first would fail with 127 and silently pick the
+        # --pilot-receipt hint.
         helpers = ["_card_field", "_quick_close_card_wp", "_unique_record_field",
-                   "_terminal_card_snapshot_sha", "consume_owner_slug_markers"]
+                   "_terminal_card_snapshot_sha", "consume_owner_slug_markers", "_pilot_word_channel",
+                   "_kimi_own_mark_hint"]
         script = "\n".join(function_source(name) for name in helpers)
         script += '\nfail() { printf "%s\\n" "$1" >&2; exit "$2"; }\n'
         result = self.shell(script + setup + SELECTION

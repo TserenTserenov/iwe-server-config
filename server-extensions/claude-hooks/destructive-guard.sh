@@ -2545,6 +2545,9 @@ PROTECTED_TARGET_PL='
         return 1 if names($next, "hooks")
                  || ($k + 1 == $#parts && (names($next, "hooks.json") || names($next, "config.toml")));
       }
+      # Kimi conversation receipts (WP-484 F323): a forged one would make a Kimi mark "own"
+      # for a caller that is not that Kimi conversation (cold review 06.12).
+      return 1 if names($parts[$k], ".iwe-runtime") && names($next, "kimi-housekeeping");
     }
     return 0;
   }

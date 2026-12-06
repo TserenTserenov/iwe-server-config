@@ -294,6 +294,175 @@ CLAUDE_CODE_SESSION_ID=convo-live bash "$GUARD" open --wp WP-484 --task "fixture
   --slug live-mark-r2 --agent fixture >/dev/null 2>&1 || true
 check "сессия с подсказанным slug открылась" "$(state_of live-mark-r2)" "open"
 
+echo "10. вызов не из беседы Claude (Кими): сразу кнопки Telegram, без кода и без строки «снять …» (Ф323, 05.12)"
+open_sem convo-kimi2 kimi-mark
+KIMI_CHALLENGE=$(challenge_of kimi-mark)
+RC_KIMI=0
+env -u CLAUDE_CODE_SESSION_ID IWE_AGENT=kimi bash "$GUARD" close --wp WP-484 --slug kimi-mark --agent fixture \
+  --pilot-release >/dev/null 2>"$CLOSE_ERR" || RC_KIMI=$?
+check "первый же вызов: отказ с кодом 3" "$RC_KIMI" "3"
+check "отказ называет --pilot-receipt" "$(seen 'повторить этот же вызов с --pilot-receipt')" "yes"
+check "в отказе нет строки «снять <слаг> <код>»" "$(code_in_refusal)" ""
+check "код подтверждения не выдан" "$([ -e "$KIMI_CHALLENGE" ] && echo issued || echo none)" "none"
+check "отказ описывает отметку" "$(seen 'слаг kimi-mark, задача «fixture kimi-mark»')" "yes"
+check "журнал: refused_unproven" "$(last_owner)" "refused_unproven False"
+check "отметка осталась" "$(state_of kimi-mark)" "open"
+# A fresh mark: on the old guard the first call would issue a code, so this check is red there.
+open_sem convo-codex2 codex-mark
+CODEX_RC=0
+env -u CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID=codex-thread-2 bash "$GUARD" close --wp WP-484 --slug codex-mark \
+  --agent fixture --pilot-release >/dev/null 2>"$CLOSE_ERR" || CODEX_RC=$?
+check "вызов из Кодекса: тот же отказ без кода" "$CODEX_RC/$(seen 'с --pilot-receipt')/$(code_in_refusal)" "3/yes/"
+check "вызов из Кодекса: код не выдан" "$([ -e "$(challenge_of codex-mark)" ] && echo issued || echo none)" "none"
+
+echo "11. отказ закрытия не называет отменённую карточку чужой или прежней сессии того же слага (Ф355, 05.12)"
+TASKS="$REPO/inbox/agent/tasks"
+write_card() {  # <file> <requested_slug> <owner> <created_at> <step>
+  printf -- "---\nid: %s\nkind: process-run\nprocess_id: quick-close\nrequested_slug: %s\nowner_session_id: %s\nstatus: cancelled\ncurrent_step: %s\ncreated_at: '%s'\n---\n" \
+    "$(basename "$1" .md)" "$2" "$3" "$5" "$4" > "$1"
+}
+# A Kimi-like mark: opened outside a Claude conversation, so harness_session_id is empty and
+# the owner filter of the pass branches (V(b)) does not apply.
+env -u CLAUDE_CODE_SESSION_ID IWE_SESSION_ID=kimi-stale-1 bash "$GUARD" open --wp WP-484 --task "fixture stale" \
+  --slug stale --agent fixture >/dev/null 2>&1
+STALE_ORZ=$(grep '^orz_file: ' "$(sem_of stale)" | cut -d' ' -f2-)
+write_orz "$REPO/sessions/$STALE_ORZ"
+git -C "$REPO" add "sessions/$STALE_ORZ"
+git -C "$REPO" commit -qm "orz stale"
+git -C "$REPO" push -q origin HEAD:main
+check "у отметки нет номера беседы" "$(sed -n 's/^harness_session_id: //p' "$(sem_of stale)")" ""
+stale_close() {
+  local rc=0
+  env -u CLAUDE_CODE_SESSION_ID IWE_SESSION_ID=kimi-stale-1 bash "$GUARD" close --wp WP-484 --slug stale \
+    --agent fixture >/dev/null 2>"$CLOSE_ERR" || rc=$?
+  echo "$rc"
+}
+write_card "$TASKS/RUN-quick-close-stale-1.md" stale other-session 2026-11-08T14:16:53Z session-guard-release
+NOW_TS=$(date -u -v+1M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 minute' +%Y-%m-%dT%H:%M:%SZ)
+write_card "$TASKS/RUN-quick-close-stale0-1.md" stale0 null "$NOW_TS" session-guard-release
+write_card "$TASKS/RUN-quick-close-stale-2.md" stale other-session "$NOW_TS" session-guard-release
+check "закрытие без карточки этой отметки: отказ" "$(stale_close)" "7"
+check "отказ ведёт к обычному закрытию" "$(seen 'Сначала запусти process-runner.py start quick-close')" "yes"
+check "старая и чужие карточки не названы" "$(seen 'карточка отменена на шаге')" "no"
+check "пропуск объяснён" "$(seen 'не этой отметки')" "yes"
+names_own_card() {  # prints yes when the refusal names a cancelled card of this mark
+  [ "$(stale_close)" = 7 ] || { echo "rc!=7"; return; }
+  seen "карточка отменена на шаге 'session-guard-release'"
+}
+# Only the card under test stays among this mark's candidates.
+rm -f "$TASKS"/RUN-quick-close-stale-[0-9]*.md
+write_card "$TASKS/RUN-quick-close-stale-3.md" stale "$(sid_of stale)" "$NOW_TS" session-guard-release
+check "карточка с номером этой отметки названа" "$(names_own_card)" "yes"
+rm -f "$TASKS/RUN-quick-close-stale-3.md"
+# The real Kimi card: owner null, requested_slug and created_at present.
+write_card "$TASKS/RUN-quick-close-stale-4.md" stale null "$NOW_TS" session-guard-release
+check "карточка без владельца, свежая, с полем слага — названа" "$(names_own_card)" "yes"
+rm -f "$TASKS/RUN-quick-close-stale-4.md"
+# No created_at: named only with a proven own owner.
+printf -- "---\nprocess_id: quick-close\nrequested_slug: stale\nowner_session_id: null\nstatus: cancelled\ncurrent_step: session-guard-release\n---\n" > "$TASKS/RUN-quick-close-stale-5.md"
+check "без времени создания и без владельца — не названа" "$(names_own_card)" "no"
+printf -- "---\nprocess_id: quick-close\nrequested_slug: stale\nowner_session_id: %s\nstatus: cancelled\ncurrent_step: session-guard-release\n---\n" "$(sid_of stale)" > "$TASKS/RUN-quick-close-stale-5.md"
+check "без времени создания, владелец — эта отметка — названа" "$(names_own_card)" "yes"
+rm -f "$TASKS/RUN-quick-close-stale-5.md"
+# No requested_slug: the exact file name decides; the prefix-matched stale0 card stays unnamed.
+printf -- "---\nprocess_id: quick-close\nowner_session_id: null\nstatus: cancelled\ncurrent_step: session-guard-release\ncreated_at: '%s'\n---\n" "$NOW_TS" > "$TASKS/RUN-quick-close-stale0-2.md"
+check "без поля слага, чужое имя файла (stale0) — не названа" "$(names_own_card)" "no"
+cp "$TASKS/RUN-quick-close-stale0-2.md" "$TASKS/RUN-quick-close-stale-6.md"
+check "без поля слага, точное имя файла — названа" "$(names_own_card)" "yes"
+check "отметка осталась" "$(state_of stale)" "open"
+
+echo "12. своя отметка Кими, доказанная номером разговора (--kimi-call), снимается без пилота (Ф323, решение пилота 05.12)"
+mkdir -p "$TEST_ROOT/.codex/hooks"
+cp "$ROOT_DIR/.codex/hooks/kimi_housekeeping.py" "$TEST_ROOT/.codex/hooks/"
+# The hook accepts only the installed guard: under IWE_ROOT or the configured IWE_SCRIPTS.
+KIMI_GUARD="$GUARD"
+export IWE_SCRIPTS
+IWE_SCRIPTS=$(cd "$(dirname "$GUARD")" && pwd -P)
+# What Kimi's PreToolUse hook does for one Shell call: records the conversation id of the
+# envelope under a fresh request number. Prints the request number.
+kimi_reserve() {  # <conversation> <command words after the guard path...>
+  local conversation="$1" request
+  shift
+  request=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+  python3 - "$TEST_ROOT" "$REPO" "$conversation" "$KIMI_GUARD" "$request" "$@" <<'PY'
+import shlex, sys
+from pathlib import Path
+root, cwd, conversation, guard, request, *rest = sys.argv[1:]
+sys.path.insert(0, str(Path(root) / ".codex" / "hooks"))
+import kimi_housekeeping
+command = shlex.join(["bash", guard, *rest, "--kimi-call", request])
+kimi_housekeeping.reserve(Path(root), command, cwd, conversation)
+PY
+  echo "$request"
+}
+kimi_guard() {  # <request> <guard args...>; runs from the repo, as the reserved call did
+  local request="$1" rc=0
+  shift
+  (cd "$REPO" && env -u CLAUDE_CODE_SESSION_ID IWE_AGENT=kimi bash "$KIMI_GUARD" "$@" --kimi-call "$request") \
+    >/dev/null 2>"$CLOSE_ERR" || rc=$?
+  echo "$rc"
+}
+kimi_sem() { grep -l "^slug: $1\$" "$SESSIONS"/kimi-*.open 2>/dev/null || true; }
+publish_orz_of() {
+  local orz
+  orz=$(grep '^orz_file: ' "$1" | cut -d' ' -f2-)
+  write_orz "$REPO/sessions/$orz"
+  sed -i.bak 's/^agent: fixture$/agent: kimi/' "$REPO/sessions/$orz" && rm -f "$REPO/sessions/$orz.bak"
+  git -C "$REPO" add "sessions/$orz"
+  git -C "$REPO" commit -qm "orz $(basename "$1")"
+  git -C "$REPO" push -q origin HEAD:main
+}
+OPEN_ARGS=(open --wp WP-484 --task "fixture kimi own" --slug kimi-own --agent kimi)
+REQ=$(kimi_reserve kimi-convo-A "${OPEN_ARGS[@]}")
+check "открытие Кими с --kimi-call" "$(kimi_guard "$REQ" "${OPEN_ARGS[@]}")" "0"
+check "отметка хранит номер разговора Кими" "$(sed -n 's/^kimi_conversation_id: //p' "$(kimi_sem kimi-own)")" "kimi-convo-A"
+check "номер запроса одноразовый" "$(kimi_guard "$REQ" close --wp WP-484 --slug kimi-own --agent kimi --pilot-release)" "3"
+publish_orz_of "$(kimi_sem kimi-own)"
+CLOSE_ARGS=(close --wp WP-484 --slug kimi-own --agent kimi --pilot-release)
+REQ=$(kimi_reserve kimi-convo-B "${CLOSE_ARGS[@]}")
+check "другой разговор Кими: отказ" "$(kimi_guard "$REQ" "${CLOSE_ARGS[@]}")" "3"
+check "отказ подсказывает --kimi-call" "$(seen 'повтори этот вызов отдельным вызовом Shell с --kimi-call')" "yes"
+check "отметка осталась" "$([ -n "$(kimi_sem kimi-own)" ] && echo open || echo closed)" "open"
+REQ=$(kimi_reserve kimi-convo-A "${CLOSE_ARGS[@]}")
+check "тот же разговор Кими: своя отметка снята без пилота" "$(kimi_guard "$REQ" "${CLOSE_ARGS[@]}")" "0"
+check "использованное подтверждение обнулено (повтор невозможен)" "$(cat "$TEST_ROOT/.iwe-runtime/kimi-housekeeping/$REQ")" "{}"
+check "журнал: owner=own" "$(last_owner)" "own True"
+check "отметка снята" "$([ -n "$(kimi_sem kimi-own)" ] && echo open || echo closed)" "closed"
+
+echo "12а. отметка Кими, открытая без --kimi-call, своей не признаётся"
+env -u CLAUDE_CODE_SESSION_ID IWE_AGENT=kimi bash "$GUARD" open --wp WP-484 --task "fixture kimi old" \
+  --slug kimi-old --agent kimi >/dev/null 2>&1
+publish_orz_of "$(kimi_sem kimi-old)"
+OLD_ARGS=(close --wp WP-484 --slug kimi-old --agent kimi --pilot-release)
+REQ=$(kimi_reserve kimi-convo-A "${OLD_ARGS[@]}")
+check "без записи номера при открытии: отказ" "$(kimi_guard "$REQ" "${OLD_ARGS[@]}")" "3"
+check "отметка осталась" "$([ -n "$(kimi_sem kimi-old)" ] && echo open || echo closed)" "open"
+
+echo "12б. проверка Кими не записывает номер для составной команды или чужого агента"
+reserve_refused() {  # <command> -> yes when reserve refuses
+  python3 - "$TEST_ROOT" "$REPO" "$1" <<'PY' >/dev/null 2>&1 && echo no || echo yes
+import sys
+from pathlib import Path
+root, cwd, command = sys.argv[1:]
+sys.path.insert(0, str(Path(root) / ".codex" / "hooks"))
+import kimi_housekeeping
+kimi_housekeeping.reserve(Path(root), command, cwd, "kimi-convo-A")
+PY
+}
+HEX=0123456789abcdef0123456789abcdef
+check "составная команда (; после аргумента): отказ" "$(reserve_refused "bash $KIMI_GUARD close --agent kimi --kimi-call $HEX --slug x; rm -rf y")" "yes"
+check "составная команда (&& без пробелов): отказ" "$(reserve_refused "bash $KIMI_GUARD close --agent kimi --kimi-call $HEX --slug x&&rm y")" "yes"
+check "подстановка команды: отказ" "$(reserve_refused "bash $KIMI_GUARD close --agent kimi --kimi-call $HEX --slug \"\$(id)\"")" "yes"
+check "перенаправление: отказ" "$(reserve_refused "bash $KIMI_GUARD close --agent kimi --kimi-call $HEX --slug x>/tmp/z")" "yes"
+check "вторая строка: отказ" "$(reserve_refused "bash $KIMI_GUARD close --agent kimi --kimi-call $HEX --slug x
+id")" "yes"
+check "знаки внутри кавычек в --task не мешают" "$(reserve_refused "bash $KIMI_GUARD close --task 'пир (Ф21); a & b' --agent kimi --kimi-call ${HEX%?}2")" "no"
+check "--agent не kimi: отказ" "$(reserve_refused "bash $KIMI_GUARD close --agent codex --kimi-call $HEX")" "yes"
+check "чужой сценарий: отказ" "$(reserve_refused "bash /tmp/scripts/session-guard.sh close --agent kimi --kimi-call $HEX")" "yes"
+check "переменная не из списка перед командой: отказ" "$(reserve_refused "PATH=/tmp bash $KIMI_GUARD close --agent kimi --kimi-call $HEX")" "yes"
+check "форма открытия из навыка Кими (cd, IWE_SESSION_ID=…, --task с пробелами) принята" \
+  "$(reserve_refused "(cd $REPO && IWE_SESSION_ID=abc-1 bash $KIMI_GUARD open --isolate --wp WP-484 --task 'пир-сессия: тест' --agent kimi --kimi-call ${HEX%?}1)")" "no"
+
 echo
 echo "session-guard-pilot-release-owner-smoke: прошло $PASS, провалено $FAIL"
 [ "$FAIL" -eq 0 ]

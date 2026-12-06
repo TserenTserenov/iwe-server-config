@@ -132,7 +132,7 @@ CURL_VALUE_OPTIONS = frozenset(
 # Variables that change which program runs or what it loads.
 RISKY_ENV_RE = re.compile(
     r"^(?:PATH|HOME|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|LD_\w*|DYLD_\w*|PYTHON\w*|GIT_\w*|PERL5\w*|NODE_OPTIONS"
-    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC"
+    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC|GH_\w*"
     r"|IWE_(?:ROOT|WORKSPACE|SCRIPTS|SESSIONS_ROOT|GOVERNANCE_REPO|DS_PUBLISH))="
 )
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -348,8 +348,13 @@ def _check_script(script, cwd):
     real = os.path.realpath(os.path.join(cwd or "/", script))
     if real.startswith(("/dev/", "/proc/")):
         return False
+    # A script written into the scratch area without a session (temp_path)
+    # is not a check script even when it is in the current folder (WP-561 F103).
+    if SCRATCH_RE.match(real):
+        return False
     workspace = os.environ.get("IWE_WORKSPACE") or os.path.join(os.path.expanduser("~"), "IWE")
-    return any(_inside(real, root) for root in (workspace, cwd) if root)
+    roots = (workspace,) if cwd == UNKNOWN_CWD else (workspace, cwd)
+    return any(_inside(real, root) for root in roots if root)
 
 
 def _script(script, args, cwd):
@@ -468,8 +473,24 @@ def classify_bash(command, cwd=""):
     except NotAllowed as why:
         return WRITE, "команда не разобрана (" + str(why) + "); разделите её"
     kind = READ
+    cwd = cwd or os.getcwd()
     for words in commands:
-        part, why = _simple(words, cwd or os.getcwd())
+        # WP-561 F103 (Fable reviews): `cd <dir> && bash x.sh` resolved x.sh
+        # against the caller's folder. Follow a plain cd. A cd with a leading
+        # assignment (CDPATH=…) or an unknown target leaves the folder unknown:
+        # readers still read, but a script run by a relative path no longer
+        # counts as a check script (it resolves outside every allowed root).
+        rest = words
+        while rest and ASSIGNMENT_RE.match(rest[0]):
+            rest = rest[1:]
+        if rest and _basename(rest[0]) == "cd":
+            target = _expand_known(rest[1]) if len(rest) == 2 and rest is words else ""
+            if not target or "$" in target or target in ("-", "--"):
+                cwd = UNKNOWN_CWD
+            else:
+                cwd = os.path.join(cwd, target)
+            continue
+        part, why = _simple(words, cwd)
         if part == WRITE:
             return WRITE, why
         if part == BOOKKEEPING:
@@ -478,6 +499,47 @@ def classify_bash(command, cwd=""):
 
 
 JOURNAL_FILE_RE = re.compile(r"^\d{4}-\d{2}/(?:[^/.][^/]*/)*[^/.][^/]*\.(?:md|txt|json|jsonl|yaml|yml)$")
+
+
+# Claude Code's own per-user scratch area: /tmp/claude-<uid>/... (/private/tmp
+# on macOS). Not the whole temp area and not $TMPDIR: test fixtures and copies
+# of repositories live there (Fable review 05.12).
+SCRATCH_RE = re.compile(r"^/(?:private/)?tmp/claude-\d+/", re.IGNORECASE)  # macOS disks ignore case
+# Notes and reports only. No scripts and no formats programs read as
+# configuration (json, yaml, ini): a scratch file must not be runnable or
+# loadable without a session (final Fable review 06.12).
+SCRATCH_EXTENSIONS = (".md", ".txt", ".log", ".csv")
+# A folder no script lives in: set after a cd whose target cannot be known.
+UNKNOWN_CWD = "/nonexistent-cd-target"
+
+
+def _in_git_tree(real):
+    folder = os.path.dirname(real)
+    while folder and folder != "/":
+        if os.path.exists(os.path.join(folder, ".git")):
+            return True
+        folder = os.path.dirname(folder)
+    return False
+
+
+def temp_path(path, cwd=""):
+    """A scratch note of the agent: Claude Code's scratch area, outside any git tree.
+
+    WP-561 F103: writing one is not a change of the workspace, so a reading
+    conversation may do it without a session. Only note and report formats
+    qualify, so the exemption never puts a script or a config file in place.
+    """
+    if not path:
+        return False
+    real = os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(path)))
+    # Notes and reports only (SCRATCH_EXTENSIONS); a .git component in any case
+    # or a file inside a git tree is repository content, never a scratch note.
+    return (
+        bool(SCRATCH_RE.match(real))
+        and real.lower().endswith(SCRATCH_EXTENSIONS)
+        and ".git" not in real.lower().split("/")
+        and not _in_git_tree(real)
+    )
 
 
 def journal_path(path, cwd=""):
@@ -506,6 +568,8 @@ def classify(tool_name, tool_input, cwd="", named_wp=""):
             return BOOKKEEPING, ""
         if journal_path(path, cwd):
             return BOOKKEEPING, ""
+        if temp_path(path, cwd):
+            return READ, ""
         return WRITE, tool_name
     if tool_name == "Bash":
         return classify_bash(tool_input.get("command") or "", cwd)

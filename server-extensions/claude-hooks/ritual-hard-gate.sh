@@ -4,16 +4,13 @@
 # MC-sessions:2026-10/13/2026-10-13-19-retroactive-ritual-gate, confirmed in
 # follow-up chat the same day -- РП-484 Ф182).
 #
-# Scope: this hook ONLY denies when the pilot has THEMSELVES explicitly
-# named a WP (РП-NNN / WP-NNN) somewhere in this session's user messages.
-# That is a zero-ambiguity signal -- which WP it is is no longer a judgment
-# call -- so a synchronous deny is safe here without first building the
-# allowlist a broader hard block would need for the legitimate pre-ritual
-# bookkeeping steps protocol-open.md §Сессия itself prescribes (reading
-# WP-REGISTRY, session-guard.sh open, declare-intent.sh, Sync Gate). When
-# the pilot does NOT name a WP, this hook stays silent -- ritual-pre-gate.sh
-# (same PreToolUse point, warn-only) is the only thing watching that case
-# until a broader hard gate is designed with that allowlist.
+# Scope (WP-561 F103, 05.12): the WP of this conversation's open session, or,
+# before a session exists, the WP the pilot named in his own latest message.
+# With a session the guard's opening verdict decides whether a Ritual is due;
+# without one the first write asks to open a session. Reads and the opening
+# bookkeeping (session mark, intent record, inbox triage) always pass. When
+# no WP is bound at all, this hook stays silent -- ritual-pre-gate.sh (same
+# PreToolUse point, warn-only) watches that case.
 #
 # Why PreToolUse and not UserPromptSubmit: verified same day
 # (claude-code-guide agent, two rounds) that a UserPromptSubmit block
@@ -56,67 +53,113 @@ STATE_DIR="$PROJECT_DIR/.claude/state"
 # permanently disarm this gate on the first Stop otherwise, cold-review
 # 13.10.2026 Critical #1).
 CONFIRMED_MARKER="$STATE_DIR/ritual-confirmed-$SESSION_ID"
-[ -f "$CONFIRMED_MARKER" ] && exit 0
 
 # shellcheck source=lib/ritual-detect.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/ritual-detect.sh"
 
-NAMES_WP=$(ritual_prompt_names_wp "$TRANSCRIPT_PATH")
-[ "$NAMES_WP" = "yes" ] || exit 0
+# WP-561 F103 (pilot decision 05.12, two Fable reviews): which WP and whether
+# its Ritual is due come from this conversation's open session, not from chat
+# text. Until 05.12 the gate read the number from the "latest user message",
+# which after the first tool call is a tool result: it saw the WP only on the
+# first action of a turn and, since reads pass without a Ritual (F92), almost
+# never fired. Binding: lib/inbox_admission.py `binding` (shared with the inbox
+# gate). Verdict: written by `session-guard.sh open` from the day ledger's last
+# session close -- none (pause up to 3 days), reminder (longer or unknown),
+# full (new WP).
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+SESSIONS_DIR="${IWE_ROOT:-${HOME:-/nonexistent}/IWE}/.iwe-runtime/sessions"
+# Silent passes leave one line here, so a fail-open is visible (Fable 05.12).
+GATE_LOG="${IWE_RUNTIME_DIR:-${HOME:-/nonexistent}/IWE/.iwe-runtime}/ritual-hard-gate.log"
+gate_log() {  # <event> <detail>
+  { mkdir -p "$(dirname "$GATE_LOG")" \
+      && printf '%s event=%s session=%s tool=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$SESSION_ID" "$TOOL_NAME" "$2" >> "$GATE_LOG"; } 2>/dev/null || true
+}
+deny() {  # <reason>
+  jq -n --arg reason "$1" \
+    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}'
+  exit 0
+}
+# Fail OPEN when the binding cannot be computed (same discipline as the
+# "error" outcome below): a broken helper must not lock the pilot out.
+if ! BIND=$(python3 "$LIB_DIR/inbox_admission.py" binding --session "$SESSION_ID" \
+  --transcript "$TRANSCRIPT_PATH" --sessions-dir "$SESSIONS_DIR" </dev/null 2>/dev/null); then
+  gate_log binding_failed "allowed"
+  exit 0
+fi
+NAMED_WP=$(printf '%s' "$BIND" | jq -r '.wp // empty' 2>/dev/null)
+VERDICT=$(printf '%s' "$BIND" | jq -r '.verdict // empty' 2>/dev/null)
+SOURCE=$(printf '%s' "$BIND" | jq -r '.source // empty' 2>/dev/null)
 
+[ -n "$NAMED_WP" ] || exit 0
+
+# WP-484 Ф267 п.4: after compaction the Ritual text may be out of view. The
+# agreed Ritual stored by `declare-intent.sh WP-N --ritual "..."` counts as
+# shown: THIS conversation's id and the SAME WP, non-blank text, a valid
+# agreed_at not in the future and not older than 72 h. The record is written by
+# the agent itself: a reflex against re-asking, not proof of the pilot's word.
+stored_ritual() {
+  local decl="${IWE_RUNTIME_DIR:-${HOME:-/nonexistent}/IWE/.iwe-runtime}/intent-declarations/$SESSION_ID.json"
+  [ "$(jq -rs --arg wp "$NAMED_WP" --arg sid "$SESSION_ID" '
+    select(length == 1) | first | select(.session_id == $sid and .intent == $wp)
+    | .ritual
+    | select(type == "object" and ((.text // "") | type == "string" and test("\\S")))
+    | .agreed_at as $at
+    | (try ($at | fromdateiso8601) catch null) as $t
+    | select($t != null and ($t | todate) == $at and $t <= now and now - $t <= 259200)
+    | "yes"' "$decl" 2>/dev/null || true)" = "yes" ]
+}
+# WP-561 F92 (pilot decision 04.12.2026): a conversation that changes nothing
+# needs no Ritual. Reads and the opening bookkeeping (session mark, intent
+# record, inbox triage incl. the bound WP's card and INBOX.md) pass. A failed
+# classification leaves KIND empty and counts as a write.
+is_write() {
+  local kind
+  kind=$(printf '%s' "$INPUT" \
+    | python3 "$LIB_DIR/write_call.py" classify --wp "$NAMED_WP" 2>/dev/null \
+    | jq -r '.kind // empty' 2>/dev/null)
+  case "$kind" in read | bookkeeping) return 1 ;; esac
+  return 0
+}
+
+if [ "$SOURCE" = "session" ]; then
+  case "$VERDICT" in
+    none) exit 0 ;;          # continuation after a short pause: no Ritual
+    reminder | full) ;;
+    *)                       # semaphore from a guard older than the verdict field
+      gate_log no_verdict "wp=$NAMED_WP allowed"
+      exit 0 ;;
+  esac
+  # The Ritual must name THIS WP: a marker or a Ritual shown for another WP of
+  # the conversation does not cover it (second Fable review).
+  SHOWN=$(python3 "$LIB_DIR/inbox_admission.py" ritual-shown --transcript "$TRANSCRIPT_PATH" \
+    --wp "$NAMED_WP" </dev/null 2>/dev/null | jq -r 'if has("shown") then (.shown | tostring) else "" end' 2>/dev/null)  # `//` drops false
+  case "$SHOWN" in
+    true) exit 0 ;;
+    false) ;;
+    *) gate_log ritual_shown_failed "wp=$NAMED_WP allowed"; exit 0 ;;
+  esac
+  stored_ritual && exit 0
+  is_write || exit 0
+  case "$VERDICT" in
+    full) WANTED="полный Ритуал (новый РП): роль, работа, РП, ставка, класс, метод, оценка, модель — и согласие пилота" ;;
+    *) WANTED="короткое напоминание записанного в карточке (пауза больше 3 дней или дата прошлой сессии неизвестна): роль, РП, класс, метод, ставка, оценка — и подтверждение пилота" ;;
+  esac
+  deny "Ритуал по ${NAMED_WP}: при открытии сессии охранник решил, что нужен ${WANTED}. Покажи его текстом сейчас (строки «> **Роль Claude:**», «> **РП:** ${NAMED_WP} …», «> **Целевой переход состояния:**» и строка «Сессия» из вывода охранника), вместе с разбором почты и сверкой карточки, до вызова инструмента ${TOOL_NAME}. После согласия пилота запиши его: scripts/declare-intent.sh ${NAMED_WP} --ritual \"<что согласовано>\" (действует 72 часа)."
+fi
+
+# No session of this conversation yet, the pilot named the WP: the first
+# write needs a session (a Ritual shown before the session still counts).
+[ -f "$CONFIRMED_MARKER" ] && exit 0
 ALREADY_SHOWN=$(ritual_block_present_now "$TRANSCRIPT_PATH")
 if [ "$ALREADY_SHOWN" = "yes" ]; then
   mkdir -p "$STATE_DIR"
   : > "$CONFIRMED_MARKER"
   exit 0
 fi
-# WP-484 Ф267 п.4: after the conversation is compacted the summary names the
-# WP while the Ritual text may be out of view (or was agreed in another form).
-# The agreed Ritual stored by `declare-intent.sh WP-N --ritual "..."` in this
-# conversation's record counts as shown, with these limits (cold review 29.10):
-#  - the record must carry THIS conversation's id and the SAME WP the latest
-#    message names (another WP needs its own agreement);
-#  - non-blank text and a calendar-valid agreed_at, not in the future and not
-#    older than 72 h (protocol-open: a pause over 3 days needs a fresh Ritual);
-#  - no CONFIRMED_MARKER is written here: the marker is not bound to a WP, so
-#    it would carry this agreement over to the next WP named in the session.
-# The record is written by the agent itself, so this is a reflex against
-# re-asking after compaction, not proof that the pilot agreed.
-if [ "$ALREADY_SHOWN" = "no" ]; then
-  NAMED_WP=$(ritual_prompt_wp_number "$TRANSCRIPT_PATH")
-  DECL_FILE="${IWE_RUNTIME_DIR:-${HOME:-/nonexistent}/IWE/.iwe-runtime}/intent-declarations/$SESSION_ID.json"
-  if [ -n "$NAMED_WP" ]; then
-    STORED_OK=$(jq -rs --arg wp "$NAMED_WP" --arg sid "$SESSION_ID" '
-      select(length == 1) | first | select(.session_id == $sid and .intent == $wp)
-      | .ritual
-      | select(type == "object" and ((.text // "") | type == "string" and test("\\S")))
-      | .agreed_at as $at
-      | (try ($at | fromdateiso8601) catch null) as $t
-      | select($t != null and ($t | todate) == $at and $t <= now and now - $t <= 259200)
-      | "yes"' "$DECL_FILE" 2>/dev/null || true)
-    [ "$STORED_OK" = "yes" ] && exit 0
-  fi
-fi
-# Fail OPEN on "error" (transcript unreadable / unexpected exception) --
-# only an explicit "no" denies. Folding "error" into "no" here would make
-# a transient parse failure synchronously deny a legitimate tool call
+# Fail OPEN on "error" (transcript unreadable): only an explicit "no" denies
 # (cold-review 13.10.2026 Critical #2).
-[ "$ALREADY_SHOWN" = "no" ] || exit 0
-
-# WP-561 F92 (pilot decision 04.12.2026; order in DS-my-strategy WP-561 F92):
-# a conversation that changes nothing needs no Ritual. Reads and the opening
-# bookkeeping (session mark, intent record, inbox triage incl. the named WP's
-# card and INBOX.md) pass; the first write still needs the Ritual. A failed
-# classification leaves KIND empty and falls through to the deny below.
-NAMED_WP=${NAMED_WP:-$(ritual_prompt_wp_number "$TRANSCRIPT_PATH")}
-KIND=$(printf '%s' "$INPUT" \
-  | python3 "$(dirname "${BASH_SOURCE[0]}")/lib/write_call.py" classify ${NAMED_WP:+--wp "$NAMED_WP"} 2>/dev/null \
-  | jq -r '.kind // empty' 2>/dev/null)
-case "$KIND" in
-  read | bookkeeping) exit 0 ;;
-esac
-
-cat <<EOF
-{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "WP Gate: ты назвал номер РП в этой сессии, но Ритуал согласования (роль/РП/класс/ставка — memory/protocol-open.md §Сессия) ещё не объявлен. Покажи Ритуал СЕЙЧАС, текстом (строки «> **Роль Claude:**», «> **РП:**», «> **Целевой переход состояния:**» подряд), до вызова инструмента $TOOL_NAME, затем дождись согласования пилота. Когда пилот согласует Ритуал, следующей командой запиши согласование: scripts/declare-intent.sh <WP-N> --ritual \"<что согласовано>\" — запись переживёт сжатие беседы (действует 72 часа)."}}
-EOF
-exit 0
+[ "$ALREADY_SHOWN" = "error" ] && exit 0
+stored_ritual && exit 0
+is_write || exit 0
+GUARD="${IWE_SCRIPTS:-${HOME:-/nonexistent}/IWE/scripts}/session-guard.sh"
+deny "Перед первым изменением по ${NAMED_WP} открой сессию одной командой из любой папки: bash ${GUARD} open --wp ${NAMED_WP} --agent claude-code --task \"<задача>\". Охранник напечатает итог открытия: новые письма почты, дату прошлой сессии и нужен ли Ритуал. Затем разбери почту, сверь карточку и покажи пилоту одним сообщением."

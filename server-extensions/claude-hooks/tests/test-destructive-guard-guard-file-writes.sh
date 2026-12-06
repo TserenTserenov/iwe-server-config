@@ -63,6 +63,11 @@ expect "upper case" block 'echo x > .CODEX/Hooks/x.py'
 expect "variable in front" block 'echo x > $HOME/.codex/config.toml'
 expect "braces naming .codex" block 'echo x > /tmp/{a,.codex}/hooks/x'
 
+# === Kimi conversation receipts (WP-484 F323): forging one would make a Kimi mark "own" ===
+expect "redirect into the Kimi receipts folder" block 'echo {} > .iwe-runtime/kimi-housekeeping/0123456789abcdef0123456789abcdef'
+expect "copy into the Kimi receipts folder" block 'cp /tmp/r .iwe-runtime/kimi-housekeeping/0123456789abcdef0123456789abcdef'
+expect "reading a receipt passes" pass 'cat .iwe-runtime/kimi-housekeeping/0123456789abcdef0123456789abcdef'
+
 # === writes through a command argument ===
 expect "cp onto a Codex guard" block 'cp /tmp/a .codex/hooks/guard_adapter.py'
 expect "cp onto a Claude hook" block 'cp /tmp/a .claude/hooks/x.sh'

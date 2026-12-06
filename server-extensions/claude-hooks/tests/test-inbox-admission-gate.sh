@@ -168,8 +168,10 @@ R=$(reason_of "$OUT")
 check "текст отказа называет И-1" yes "$(has "$R" "И-1: первая выжимка")"
 check "текст отказа называет И-2" yes "$(has "$R" "И-2: вторая выжимка")"
 check "текст отказа называет РП" yes "$(has "$R" "РП-77")"
-check "текст отказа даёт выход 1 с копией сессии" yes "$(has "$R" "mark --wp 77 --id K --repo $WT")"
-check "текст отказа даёт выход 2" yes "$(has "$R" "WP-77 --inbox-deferred")"
+check "текст отказа даёт разбор с копией сессии" yes "$(has "$R" "mark --wp 77 --id K --repo $WT")"
+check "текст отказа не предлагает просить отсрочку (WP-561 F103)" no "$(has "$R" "Выход 2")"
+check "отсрочка — только по решению пилота" yes "$(has "$R" "только по собственному решению пилота")"
+check "отказ на штатной команде назван дефектом проверки" yes "$(has "$R" "это дефект проверки")"
 check "отказ записан в журнал" yes "$(grep -q 'event=deny session=sess-1 tool=Write wp=WP-77 basis=new_entries' "$LOG" && echo yes || echo no)"
 check "Bash вне списка тоже отклонён" deny "$(decision_of "$(hook "$T_NAMED" Bash "$(bash_input 'git commit -m x')")")"
 check "NotebookEdit отклонён" deny "$(decision_of "$(hook "$T_NAMED" NotebookEdit '{"notebook_path":"/tmp/n.ipynb"}')")"
@@ -346,14 +348,17 @@ check "новое явное решение пилота допускает но
   "$(decision_of "$(hook "$T_DEFER" Write "$OTHER_FILE")")"
 
 # === 5. no inbox file; server unreachable ===========================================
-check "у РП нет ящика на сервере: разрешено" allow "$(decision_of "$(hook "$T_79" Write "$OTHER_FILE")")"
-check "у РП нет даже папки: разрешено" allow "$(decision_of "$(hook "$T_80" Write "$OTHER_FILE")")"
+# A conversation without an open session: the WP comes from the pilot's message.
+check "у РП нет ящика на сервере: разрешено" allow "$(decision_of "$(hook "$T_79" Write "$OTHER_FILE" sess-79)")"
+# WP-561 F103: with a session open, another WP in the message does not move the binding.
+check "сессия по РП-77, пилот упомянул РП-79: проверяется РП-77" deny "$(decision_of "$(hook "$T_79" Write "$OTHER_FILE")")"
+check "у РП нет даже папки: разрешено" allow "$(decision_of "$(hook "$T_80" Write "$OTHER_FILE" sess-80)")"
 gitq -C "$GOV" remote set-url origin "$TMP_DIR/no-such-origin.git"
 OUT=$(hook "$T_DEFER" Write "$OTHER_FILE")
 check "сервер недоступен: отклонено" deny "$(decision_of "$OUT")"
 R=$(reason_of "$OUT")
 check "отказ называет ошибку чтения" yes "$(has "$R" "ящик входящих на сервере не прочитан")"
-check "отказ при ошибке чтения даёт оба выхода" yes "$( [ "$(has "$R" "Выход 1")$(has "$R" "Выход 2")" = yesyes ] && echo yes || echo no)"
+check "отказ при ошибке чтения даёт порядок разбора" yes "$(has "$R" "Что делать:")"
 check "сервер недоступен: даже при ящике без записей не допускает" deny "$(decision_of "$(hook "$T_79" Write "$OTHER_FILE")")"
 check "ошибка чтения в журнале" yes "$(grep -q 'basis=read_error' "$LOG" && echo yes || echo no)"
 gitq -C "$GOV" remote set-url origin "$ORIGIN"
@@ -384,8 +389,11 @@ OUT=$(IWE_INBOX_ADMISSION_PYTHON=/nonexistent/python3 hook "$T_NAMED" Write "$OT
 check "сбой самой проверки (нет python): разрешено" allow "$(decision_of "$OUT")"
 check "сбой самой проверки: громкая строка в журнале" yes "$(grep -q 'event=internal_error session=sess-1 tool=Write allowed: prepare' "$LOG" && echo yes || echo no)"
 check "сбой самой проверки: предупреждение в stderr" yes "$(grep -q 'ВНИМАНИЕ: сбой самой проверки' "$TMP_DIR/hook-stderr.log" && echo yes || echo no)"
-check "пилот назвал РП раньше, последнее сообщение без номера: молчит" "" "$(hook "$T_OLD" Write "$OTHER_FILE")"
-check "номер только в тексте навыка и уведомлении: молчит" "" "$(hook "$T_META" Write "$OTHER_FILE")"
+# WP-561 F103: an open session of this conversation binds the WP, so a reply
+# without the number («да») no longer switches the gate off.
+check "пилот назвал РП раньше, последнее сообщение без номера: сессия держит РП" deny "$(decision_of "$(hook "$T_OLD" Write "$OTHER_FILE")")"
+check "номер только в тексте навыка и уведомлении: сессия держит РП" deny "$(decision_of "$(hook "$T_META" Write "$OTHER_FILE")")"
+check "без сессии этой беседы и без номера в сообщении пилота: молчит" "" "$(hook "$T_OLD" Write "$OTHER_FILE" sess-no-session)"
 check "безголовый запуск (sdk-cli): молчит" "" "$(CLAUDE_CODE_ENTRYPOINT=sdk-cli hook "$T_NAMED" Write "$OTHER_FILE")"
 
 # === 7. declare-intent.sh --inbox-deferred refusals and edge cases ==================

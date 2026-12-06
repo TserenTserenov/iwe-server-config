@@ -111,6 +111,21 @@ NORMALIZED_COMMAND=$(printf '%s' "$COMMAND" | tr '\n' ';' | tr -s '[:space:]' ' 
 GIT_GLOBAL_FLAGS_RE='(-C [^ ]+|-c [^ ]+|--(git-dir|work-tree|namespace|exec-path)(=[^ ]+| [^ ]+)|--(literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks|no-lazy-fetch|no-replace-objects|no-pager|paginate|bare)|-P)'
 echo "$NORMALIZED_COMMAND" | grep -qE "(^|[;&|(]) *(([A-Za-z_][A-Za-z0-9_]*=[^ ]+ *)*)(command |builtin |exec )?git( $GIT_GLOBAL_FLAGS_RE)* (commit|push)( |$)" || exit 0
 
+# WP-561 F103 (05.12, Fable review): a commit that runs on one of our servers
+# over ssh belongs to that server and its own session guard; this Mac's gate
+# demanded a local session for it (an agent opened a needless one, 05.12 РП-561).
+# The exemption is one exact shape, matched whole, not a parse (two rounds of
+# Fable review found parser gaps: newlines, `#`, options after the host):
+#   ssh [-o BatchMode|ConnectTimeout|ServerAlive*=<word>] [-T|-q|-n] tsekh-1 '<remote command>'
+# The remote command is ONE single-quoted word with no quote inside, so the
+# local shell passes it to ssh verbatim and runs nothing of it; nothing may
+# follow it. Any other host, option or shape is no exemption.
+SSH_NOT_IN_REMOTE=$'\'\n\r'   # a quote ends the word; a newline starts a local command
+SSH_EXEMPT_RE="^ssh( -o (BatchMode|ConnectTimeout|ServerAliveInterval|ServerAliveCountMax)=[A-Za-z0-9]+| -[Tqn])* tsekh-1 '[^${SSH_NOT_IN_REMOTE}]*'\$"
+if [[ "$COMMAND" =~ $SSH_EXEMPT_RE ]]; then
+  exit 0
+fi
+
 # The agent name goes into the semaphore globs below: `*` or `[...]` would match
 # other agents' semaphores (a claude-code one with `wp:`) and let the commit
 # through (WP-7 Ф274). Checked after commit detection, so it blocks nothing else.

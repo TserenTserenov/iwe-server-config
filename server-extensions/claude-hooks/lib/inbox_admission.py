@@ -6,18 +6,21 @@ peer session). The hook is the only caller. It runs in interactive Claude Code
 sessions (hooks of .claude/settings.json); Codex and Kimi do not read that
 file, so they are NOT covered by this gate.
 
-Both commands print one JSON object and exit 0. Any other exit code is an
+Every command prints one JSON object and exits 0. Any other exit code is an
 internal failure, which the hook turns into a logged allow (the gate must never
 lock the pilot out because of its own bug).
 
-  prepare --view FILE
+  prepare
       stdin: the PreToolUse input. A call that is allowed before admission
       whatever the WP is (reads, the triage commands, see bash_allowed) gives
-      {"action": "allow"} without touching the transcript. Otherwise the latest
-      message the pilot typed is written to FILE (JSONL, at most one record),
-      so lib/ritual-detect.sh can run its shared WP detection over the pilot's
-      own words only, and the answer is
+      {"action": "allow"} without touching the transcript. Otherwise
       {"action": "check", "target_wp": "WP-N" or "", "blocked": "<the call>"}.
+
+  binding --session ID --transcript FILE --sessions-dir DIR
+      Which WP the conversation works on (WP-561 F103): its open session
+      semaphore, else the pilot's latest own message:
+      {"wp": "WP-N" or "", "verdict": "none|reminder|full" or "", "source": "..."}.
+      Also read by ritual-hard-gate.sh.
 
   admit --wp WP-N ...
       Checks admission for the named WP against the server inbox, the working
@@ -551,7 +554,7 @@ def cmd_prepare(opts):
     # or classifier failure falls into this gate's own policy (internal error ->
     # allow, logged), unlike ritual-hard-gate.sh, which denies on a failed
     # classification.
-    from write_call import WRITE, classify_bash, journal_path
+    from write_call import WRITE, classify_bash, journal_path, temp_path
 
     data = json.load(sys.stdin)
     tool = data.get("tool_name") or ""
@@ -577,6 +580,8 @@ def cmd_prepare(opts):
         path = tool_input.get("file_path") or ""
         if journal_path(path, data.get("cwd") or ""):
             return {"action": "allow"}  # the conversation journal (WP-561 F92)
+        if temp_path(path, data.get("cwd") or ""):
+            return {"action": "allow"}  # a scratch file is not a change (WP-561 F103)
         target_wp = card_target_wp(path, data.get("cwd") or "")
         blocked = tool + " " + (path or "(путь не указан)")
     else:
@@ -585,10 +590,6 @@ def cmd_prepare(opts):
             + " "
             + (tool_input.get("notebook_path") or tool_input.get("file_path") or "")
         )
-    record = latest_pilot_record(data["transcript_path"])
-    with open(opts.view, "w", encoding="utf-8") as out:
-        if record is not None:
-            out.write(json.dumps(record, ensure_ascii=False) + "\n")
     return {"action": "check", "target_wp": target_wp, "blocked": blocked.strip()}
 
 
@@ -784,23 +785,96 @@ def _field(lines, name):
     return ""
 
 
-def working_copies(sessions_dir, session):
-    """Governance copies named by this conversation's open session semaphores."""
-    copies = []
+def conversation_semaphores(sessions_dir, session):
+    """Line lists of the open session semaphores of this conversation."""
+    found = []
     for path in sorted(glob.glob(os.path.join(sessions_dir, "*.open"))):
         try:
             with open(path, encoding="utf-8") as f:
                 lines = f.read().splitlines()
         except (OSError, UnicodeError):
             continue
-        if "harness_session_id: " + session not in lines:
-            continue
+        if "harness_session_id: " + session in lines:
+            found.append(lines)
+    return found
+
+
+def working_copies(sessions_dir, session):
+    """Governance copies named by this conversation's open session semaphores."""
+    copies = []
+    for lines in conversation_semaphores(sessions_dir, session):
         copy = _field(lines, "governance_worktree") or _field(
             lines, "isolated_worktree"
         )
         if copy and copy not in copies:
             copies.append(copy)
     return copies
+
+
+# Same forms as ritual-detect.sh: РП-561, РП561, РП №561; not «РП 561».
+WP_MENTION_RE = re.compile(
+    r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-‐‑–—] ?)?(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def last_pilot_text(transcript):
+    """Text of the pilot's latest own message, or ""."""
+    try:
+        record = latest_pilot_record(transcript)
+    except OSError:
+        return ""
+    return rs.message_text(record) if record else ""
+
+
+def last_pilot_wp(transcript):
+    """"WP-N" named in the pilot's latest own message, or ""."""
+    match = WP_MENTION_RE.search(last_pilot_text(transcript))
+    return f"WP-{int(match.group(1))}" if match else ""
+
+
+def binding(sessions_dir, session, transcript):
+    """Which WP this conversation works on, for the inbox and Ritual gates.
+
+    WP-561 F103 (Fable review 05.12): both gates used to read the number only
+    from the pilot's latest message, so a plain «да» switched them off for the
+    rest of the conversation. An open session semaphore of the conversation
+    is the binding. A WP the pilot merely names does not move it (pilot
+    decision 05.12); his message only picks among this conversation's own
+    sessions, or names the WP while no session is open yet. Moving to another
+    WP is opening its session, which session-guard.sh decides (next phase).
+    `verdict` is the opening summary session-guard.sh wrote ("" for an older
+    semaphore or none).
+    """
+    named = last_pilot_wp(transcript)
+    sessions = conversation_wps(sessions_dir, session)
+    if sessions:
+        chosen = ([s for s in sessions if s[1] == named] or sessions)[-1]
+        return {"wp": chosen[1], "verdict": chosen[2], "source": "session"}
+    return {"wp": named, "verdict": "", "source": "pilot_message" if named else "none"}
+
+
+def conversation_wps(sessions_dir, session):
+    """[(opened_at, "WP-N", verdict)] of this conversation's open sessions, oldest first."""
+    sessions = []
+    for lines in conversation_semaphores(sessions_dir, session):
+        wp = _field(lines, "wp")
+        if re.fullmatch(r"WP-\d+", wp):
+            sessions.append((_field(lines, "opened_at"), wp, _field(lines, "ritual_verdict")))
+    return sorted(sessions)
+
+
+def ritual_shown_for(transcript, wp):
+    """An agent message carrying the Ritual block that names this WP."""
+    for record in rs.read_transcript(transcript):
+        if rs.role_of(record) != "assistant":
+            continue
+        text = rs.message_text(record)
+        if text and rs.ritual_block_present(text) and any(
+            f"WP-{int(m.group(1))}" == wp for m in WP_MENTION_RE.finditer(text)
+        ):
+            return True
+    return False
 
 
 def decision_parser(gov):
@@ -940,30 +1014,35 @@ def quote_in_transcript(runtime_dir, session, transcript, quote, wp, fingerprint
 
 
 def _ways_out(num, root, copies, session):
+    """How to get admitted. WP-561 F103 (pilot decision 05.12): the agent triages
+    the mailbox first and never asks the pilot for the deferral phrase; the
+    deferral stays available only when the pilot decides it himself."""
     inbox_script = os.path.join(root, "scripts", "wp-inbox.sh")
+    guard = os.path.join(root, "scripts", "session-guard.sh")
     declare = os.path.join(root, "scripts", "declare-intent.sh")
     if copies:
         mark = f'bash {inbox_script} mark --wp {num} --id K --repo {copies[0]} --by "session={session}; <что решено>"'
-        first = (
-            "Выход 1: с согласия пилота разберите каждую запись (перенести выжимку и указатель "
-            "в «Осталось» карточки или «учтено») и пометьте её в рабочей копии этой сессии: "
-            + mark
-            + "."
+        triage = (
+            "Что делать: покажите пилоту разбор записей одним сообщением вместе со сверкой карточки "
+            "(перенести выжимку и указатель в «Осталось» карточки или «учтено»), после его ответа "
+            "пометьте каждую запись в рабочей копии этой сессии: " + mark + "."
         )
     else:
-        first = (
-            "Выход 1: с согласия пилота разберите каждую запись (перенести в «Осталось» карточки "
-            "или «учтено») и пометьте её в рабочей копии этой сессии. Отметка сессии этой беседы "
-            f"не найдена: сначала откройте сессию (session-guard.sh open --wp WP-{num}), затем "
-            f'bash {inbox_script} mark --wp {num} --id K --repo <копия из отметки сессии> --by "session={session}; <что решено>".'
+        triage = (
+            "Что делать: отметка сессии этой беседы не найдена — сначала откройте сессию одной "
+            f'командой из любой папки: bash {guard} open --wp WP-{num} --agent claude-code --task "<задача>"; '
+            "затем покажите пилоту разбор записей вместе со сверкой карточки и после его ответа "
+            f'пометьте записи: bash {inbox_script} mark --wp {num} --id K --repo <копия из отметки сессии> --by "session={session}; <что решено>".'
         )
-    second = (
-        f"Выход 2: пилот пишет отдельной строкой «Разбор ящика РП-{num} отложить». "
-        "Запишите эту строку дословно: "
-        f'bash {declare} WP-{num} --inbox-deferred "<цитата пилота>". Цитата сверяется с его '
-        "последним сообщением в этой беседе; новая запись на сервере требует нового решения."
+    defect = (
+        "Если отказ пришёл на штатную команду открытия или разбора — это дефект проверки: "
+        "сообщите пилоту и запишите его в журнал беседы, не просите у пилота отсрочку."
     )
-    return first, second
+    deferral = (
+        f"Отсрочка — только по собственному решению пилота (его строка «Разбор ящика РП-{num} отложить», "
+        f'не ваша просьба): bash {declare} WP-{num} --inbox-deferred "<цитата пилота>".'
+    )
+    return [triage, defect, deferral]
 
 
 def entries_message(opts, num, entries, copies, note):
@@ -988,7 +1067,6 @@ def entries_message(opts, num, entries, copies, note):
 
 
 def read_error_message(opts, num, reason, copies):
-    first, second = _ways_out(num, opts.root, copies, opts.session)
     return "\n".join(
         [
             (
@@ -1000,9 +1078,8 @@ def read_error_message(opts, num, reason, copies):
                 f"Проверьте связь с сервером (разрешено: git -C {opts.gov_repo} fetch origin) и повторите. До допуска "
                 f"разрешены только чтение и сам разбор: {ALLOWLIST_TEXT}."
             ),
-            "Когда сервер прочитается, выходов два.",
-            first,
-            second,
+            "Когда сервер прочитается:",
+            *_ways_out(num, opts.root, copies, opts.session),
         ]
     )
 
@@ -1050,8 +1127,7 @@ def cmd_admit(opts):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="command")
-    prepare = sub.add_parser("prepare")
-    prepare.add_argument("--view", required=True)
+    sub.add_parser("prepare")
     admit = sub.add_parser("admit")
     for name in (
         "--wp",
@@ -1064,9 +1140,19 @@ def main(argv):
         "--blocked",
     ):
         admit.add_argument(name, required=True)
+    bind = sub.add_parser("binding")
+    for name in ("--session", "--transcript", "--sessions-dir"):
+        bind.add_argument(name, required=True)
+    shown = sub.add_parser("ritual-shown")
+    shown.add_argument("--transcript", required=True)
+    shown.add_argument("--wp", required=True)
     opts = parser.parse_args(argv)
     if opts.command == "prepare":
         result = cmd_prepare(opts)
+    elif opts.command == "binding":
+        result = binding(opts.sessions_dir, opts.session, opts.transcript)
+    elif opts.command == "ritual-shown":
+        result = {"shown": ritual_shown_for(opts.transcript, opts.wp)}
     elif opts.command == "admit":
         opts.inbox_script = os.path.join(opts.root, "scripts", "wp-inbox.sh")
         result = cmd_admit(opts)
