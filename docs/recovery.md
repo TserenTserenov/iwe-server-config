@@ -210,3 +210,11 @@ echo "TELEGRAM_TEAM_CHAT_ID=-1001234567890" >> /etc/iwe/env
 ```
 
 Бот должен быть добавлен в командный канал как администратор (право «Публикация сообщений»).
+
+## События LMS через туннель (bridge-2-lms-poller, WP-542 Ф11)
+
+Служба `bridge-2-lms-poller` читает события LMS через туннель `wg-lms` и шлёт их в event-gateway. При восстановлении сервера нужны:
+1. рабочая копия `~/IWE/DS-IT-systems/bridge-2-events-poller` на коммите из `instances/tsekh-1/default.nix` (`tsekh.bridge2LmsPoller.commit`), без локальных правок — иначе служба не стартует;
+2. файл `~/.secrets/bridge-2-lms-poller.env` (права 600): `LEARNING_DATABASE_URL` (прямой адрес, не пул — служба держит блокировку единственной копии), `PERSONA_DATABASE_URL`, `EVENT_GATEWAY_URL`, `BATCH_SIZE`, `POLL_INTERVAL_SEC`, `SOURCE_NAME=bridge-2-lms-poller`; значения — из службы `bridge-2-lms-poller` на Railway;
+3. файл туннеля `~/.secrets/lms-wg.env` (`AISYSTANT_PG_URL`).
+Код выхода 75 — другая копия держит блокировку (служба не перезапускается). Обновление кода: перевести рабочую копию на новый коммит и поменять `commit` в инстансе одним изменением.
