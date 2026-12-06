@@ -910,8 +910,13 @@ def locally_accounted(copy, num, entries, parser):
     )
 
 
-def deferral_status(runtime_dir, session, wp, fingerprint, transcript):
-    """(admitted, note): the deferral record of this conversation for this WP."""
+def deferral_status(runtime_dir, session, wp, fingerprints, transcript):
+    """(admitted, note): the deferral record of this conversation for this WP.
+
+    fingerprints: callable -> the inbox fingerprints that still cover every
+    blocking entry (the whole inbox, plus, inside a session, the inbox cut at
+    earlier numbers: an entry that arrived after the deferral does not void
+    it, pilot 06.12). Called only when a deferral record exists."""
     path = os.path.join(runtime_dir, "intent-declarations", session + ".json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -926,7 +931,8 @@ def deferral_status(runtime_dir, session, wp, fingerprint, transcript):
         or deferral.get("wp") != wp
     ):
         return False, ""
-    if not fingerprint or deferral.get("fingerprint") != fingerprint:
+    fingerprint = deferral.get("fingerprint")
+    if not fingerprint or fingerprint not in fingerprints():
         return False, (
             "Отсрочка разбора из записи беседы выдана для прежнего состава ящика: "
             "после неё на сервер пришли новые записи, она больше не действует."
@@ -1084,6 +1090,52 @@ def read_error_message(opts, num, reason, copies):
     )
 
 
+def session_inbox_baseline(sessions_dir, session, wp):
+    """Highest mailbox entry number when this conversation last opened a session
+    for wp (semaphore field inbox_last_id), or None without such a session."""
+    found = [
+        (_field(lines, "opened_at"), _field(lines, "inbox_last_id"))
+        for lines in conversation_semaphores(sessions_dir, session)
+        if _field(lines, "wp") == wp
+    ]
+    if not found:
+        return None
+    # The newest opening decides; without a readable number there it blocks
+    # as before instead of falling back to an older, lower one (Fable 06.12).
+    value = max(found)[1]
+    return int(value) if re.fullmatch(r"[0-9]+", value) else None
+
+
+def covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived):
+    """Fingerprints of the inbox that include every blocking entry: the whole
+    inbox, and the inbox cut below each arrival (wp-inbox.sh digest --max-id).
+    A cut that cannot be computed is left out: the deferral then does not apply."""
+    found = [fingerprint] if fingerprint else []
+    if baseline is None or not arrived:
+        return found
+    cuts = [baseline] + sorted(int(e["id"]) for e in arrived)[:-1]
+    for cut in cuts:
+        code, out = run(
+            ["bash", opts.inbox_script, "digest", "--wp", num, "--repo", opts.gov_repo,
+             "--rev", sha, "--max-id", str(cut)],
+            20,
+        )
+        value = out.decode("ascii", "replace").strip() if code == 0 else ""
+        if value:
+            found.append(value)
+    return found
+
+
+def arrival_notice(num, entries):
+    lines = [
+        f"Во время работы в ящик РП-{num} пришли новые записи (после открытия сессии). "
+        "Работу они не останавливают (решение пилота 06.12): сообщи о них пилоту "
+        "одной строкой в ближайшем ответе, решение — за ним."
+    ]
+    lines.extend("  И-{}: {}".format(e["id"], _short(e["summary"], 140)) for e in entries)
+    return "\n".join(lines)
+
+
 def evaluate(opts, num):
     sha = server_head(opts.gov_repo)
     fingerprint, entries = server_entries(
@@ -1091,20 +1143,32 @@ def evaluate(opts, num):
     )
     if not entries:
         return {"decision": "allow", "basis": "no_new_entries"}
+    # Pilot decision 06.12 (WP-561 F103): the mailbox is triaged at the opening
+    # of a session; an entry that arrives while the session works does not stop
+    # it, the agent only reports it to the pilot. The guard records the highest
+    # entry number at open (inbox_last_id); later numbers are arrivals.
+    baseline = session_inbox_baseline(opts.sessions_dir, opts.session, opts.wp)
+    arrived = [e for e in entries if baseline is not None and int(e["id"]) > baseline]
+    blocking = [e for e in entries if e not in arrived]
+    notice = arrival_notice(num, arrived) if arrived else ""
+    if not blocking:
+        return {"decision": "allow", "basis": "arrived_during_session", "notice": notice}
     copies = working_copies(opts.sessions_dir, opts.session)
     parser = decision_parser(opts.gov_repo)
     for copy in copies:
-        if locally_accounted(copy, num, entries, parser):
-            return {"decision": "allow", "basis": "marked_in_session_copy"}
+        if locally_accounted(copy, num, blocking, parser):
+            return {"decision": "allow", "basis": "marked_in_session_copy", "notice": notice}
     admitted, note = deferral_status(
-        opts.runtime_dir, opts.session, opts.wp, fingerprint, opts.transcript
+        opts.runtime_dir, opts.session, opts.wp,
+        lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived),
+        opts.transcript,
     )
     if admitted:
-        return {"decision": "allow", "basis": "deferred_by_pilot"}
+        return {"decision": "allow", "basis": "deferred_by_pilot", "notice": notice}
     return {
         "decision": "deny",
         "basis": "new_entries",
-        "message": entries_message(opts, num, entries, copies, note),
+        "message": entries_message(opts, num, blocking, copies, note),
     }
 
 

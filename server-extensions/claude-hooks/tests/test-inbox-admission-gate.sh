@@ -152,6 +152,9 @@ hook() {
 decision_of() {  # <hook stdout> -> deny | allow | broken
   if [ -z "$1" ]; then echo allow
   elif printf '%s' "$1" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then echo deny
+  # context-only output (an arrival notice) is an allow without a decision
+  elif printf '%s' "$1" | jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse"
+      and (.additionalContext | type == "string" and length > 0) and (has("permissionDecision") | not)' >/dev/null 2>&1; then echo allow
   else echo broken
   fi
 }
@@ -173,6 +176,55 @@ check "текст отказа не предлагает просить отср
 check "отсрочка — только по решению пилота" yes "$(has "$R" "только по собственному решению пилота")"
 check "отказ на штатной команде назван дефектом проверки" yes "$(has "$R" "это дефект проверки")"
 check "отказ записан в журнал" yes "$(grep -q 'event=deny session=sess-1 tool=Write wp=WP-77 basis=new_entries' "$LOG" && echo yes || echo no)"
+
+# --- WP-561 F103 (pilot decision 06.12): entries that arrive after the session
+# opened do not block; the agent gets them once as context to report ---------
+plant_arrival_session() {  # <session id> <inbox_last_id> [opened_at] [file suffix]
+  cat > "$IWE_ROOT/.iwe-runtime/sessions/claude-code-$1${4:-}.open" <<EOF
+agent: claude-code
+session_id: $1${4:-}
+wp: WP-77
+opened_at: ${3:-2026-12-06T08:00:00Z}
+harness_session_id: $1
+governance_worktree: $WT
+inbox_last_id: $2
+EOF
+}
+plant_arrival_session sess-arr 0
+OUT=$(hook "$T_NAMED" Write "$OTHER_FILE" sess-arr)
+check "обе записи пришли после открытия: работа не остановлена" allow "$(decision_of "$OUT")"
+check "пришедшие записи переданы агенту" yes "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' | grep -q 'И-2' && echo yes || echo no)"
+OUT=$(hook "$T_NAMED" Write "$OTHER_FILE" sess-arr)
+check "сообщение о тех же записях не повторяется" "" "$OUT"
+plant_arrival_session sess-arr1 1
+OUT=$(hook "$T_NAMED" Write "$OTHER_FILE" sess-arr1)
+check "запись, бывшая при открытии, по-прежнему останавливает" deny "$(decision_of "$OUT")"
+check "в отказе только записи, бывшие при открытии" "yes no" "$(has "$(reason_of "$OUT")" "И-1: первая выжимка") $(has "$(reason_of "$OUT")" "И-2: вторая выжимка")"
+# The pilot deferred the triage while only И-1 was there; И-2 arrived later.
+plant_deferral() {  # <session> <fingerprint>
+  mkdir -p "$IWE_RUNTIME_DIR/intent-declarations"
+  jq -n --arg s "$1" --arg f "$2" \
+    '{session_id: $s, intent: "WP-77", inbox_deferral: {wp: "WP-77", session_id: $s, fingerprint: $f, quote: "Разбор ящика отложить"}}' \
+    > "$IWE_RUNTIME_DIR/intent-declarations/$1.json"
+}
+FP_FIRST=$(inbox digest --wp 77 --repo "$GOV" --rev origin/main --max-id 1)
+check "отпечаток по номерам ≤1 отличается от полного" yes \
+  "$([ -n "$FP_FIRST" ] && [ "$FP_FIRST" != "$(inbox digest --wp 77 --repo "$GOV" --rev origin/main)" ] && echo yes || echo no)"
+plant_deferral sess-arr1 "$FP_FIRST"
+OUT=$(hook "$T_DEFER" Write "$OTHER_FILE" sess-arr1)
+check "отсрочка до прихода И-2 продолжает действовать" allow "$(decision_of "$OUT")"
+check "о пришедшей И-2 агенту сообщено" yes "$(has "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty')" "И-2")"
+plant_deferral sess-nobase "$FP_FIRST"
+OUT=$(hook "$T_DEFER" Write "$OTHER_FILE" sess-nobase)
+check "без отметки сессии та же отсрочка после новой записи не действует" deny "$(decision_of "$OUT")"
+# The newest opening decides: without a number there it blocks as before.
+plant_arrival_session sess-two 0 2026-12-06T08:00:00Z -a
+plant_arrival_session sess-two "" 2026-12-06T09:00:00Z -b
+check "у свежей отметки нет номера: старая не подменяет" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE" sess-two)")"
+plant_arrival_session sess-sup "²"
+check "номер не из цифр: запрет без сбоя проверки" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE" sess-sup)")"
+rm -f "$IWE_ROOT/.iwe-runtime/sessions/claude-code-sess-"*.open \
+  "$IWE_RUNTIME_DIR/intent-declarations/sess-arr1.json" "$IWE_RUNTIME_DIR/intent-declarations/sess-nobase.json"
 check "Bash вне списка тоже отклонён" deny "$(decision_of "$(hook "$T_NAMED" Bash "$(bash_input 'git commit -m x')")")"
 check "NotebookEdit отклонён" deny "$(decision_of "$(hook "$T_NAMED" NotebookEdit '{"notebook_path":"/tmp/n.ipynb"}')")"
 

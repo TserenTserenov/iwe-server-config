@@ -462,6 +462,45 @@ sg CLAUDE_CODE_SESSION_ID=caller-7 -- heal live-4 --apply --reason r >/dev/null 
 sg CLAUDE_CODE_SESSION_ID=caller-7 -- heal live-5 --apply --reason r >/dev/null || fail "second of two pairs in one message was refused"
 [ ! -e "$SESSION_DIR/claude-code-live-4.open" ] && [ ! -e "$SESSION_DIR/claude-code-live-5.open" ] || fail "two-pair message did not heal both"
 
+# 14a1. WP-484 F301, inbox I-73 (06.12): marks that share one slug (Kimi/Codex use the WP id)
+#       are healed by session id, as the dry run tells the pilot; several «heal <session id>
+#       <code>» lines in one message pair up. Before the fix only slugs were known words, the
+#       other session ids were free text, their codes stayed unpaired and every line was refused.
+write_semaphore live-8 "$$" "$HOST"; sed -i.bak 's/^slug: live-8$/slug: WP-900/' "$SESSION_DIR/claude-code-live-8.open"
+write_semaphore live-9 "$$" "$HOST"; sed -i.bak 's/^slug: live-9$/slug: WP-900/' "$SESSION_DIR/claude-code-live-9.open"
+write_semaphore live-10 "$$" "$HOST"; sed -i.bak 's/^slug: live-10$/slug: WP-900/' "$SESSION_DIR/claude-code-live-10.open"
+rm -f "$SESSION_DIR"/*.open.bak
+OUT=$(sg -- heal live-8); CODE8=$(code_from "$OUT" live-8)
+OUT=$(sg -- heal live-9); CODE9=$(code_from "$OUT" live-9)
+OUT=$(sg -- heal live-10); CODE10=$(code_from "$OUT" live-10)
+[ -n "$CODE8" ] && [ -n "$CODE9" ] && [ -n "$CODE10" ] || fail "dry run by session id gave no code: $OUT"
+write_witness caller-12 -20 "посмотри, что зависло"
+write_witness caller-12 -5 "heal live-8 $CODE8
+heal live-9 $CODE9
+heal live-10 $CODE10"
+for target in live-8 live-9 live-10; do
+  OUT=$(sg CLAUDE_CODE_SESSION_ID=caller-12 -- heal "$target" --apply --reason r) \
+    || fail "line for $target in a batch of session ids was refused: $OUT"
+  [ ! -e "$SESSION_DIR/claude-code-$target.open" ] || fail "batch line did not heal $target"
+done
+# Negative twin: the same batch form with the codes swapped heals nothing.
+write_semaphore live-11 "$$" "$HOST"; sed -i.bak 's/^slug: live-11$/slug: WP-901/' "$SESSION_DIR/claude-code-live-11.open"
+write_semaphore live-12 "$$" "$HOST"; sed -i.bak 's/^slug: live-12$/slug: WP-901/' "$SESSION_DIR/claude-code-live-12.open"
+rm -f "$SESSION_DIR"/*.open.bak
+CODE11=$(code_from "$(sg -- heal live-11)" live-11); CODE12=$(code_from "$(sg -- heal live-12)" live-12)
+write_witness caller-13 -20 "посмотри, что зависло"
+write_witness caller-13 -5 "heal live-11 $CODE12
+heal live-12 $CODE11"
+if OUT=$(sg CLAUDE_CODE_SESSION_ID=caller-13 -- heal live-11 --apply --reason r); then fail "swapped codes in a session-id batch healed"; fi
+grep -q 'не действующий код' <<<"$OUT" || fail "swapped-code refusal unclear: $OUT"
+[ -f "$SESSION_DIR/claude-code-live-11.open" ] || fail "semaphore moved on a swapped code"
+# A session id between the target and its code: refused, with the reason named.
+write_witness caller-14 -20 "посмотри, что зависло"
+write_witness caller-14 -2 "heal live-11 live-12 $CODE11"
+if OUT=$(sg CLAUDE_CODE_SESSION_ID=caller-14 -- heal live-11 --apply --reason r); then fail "code after another mark name healed the target"; fi
+grep -q 'код стоит после другого имени отметки' <<<"$OUT" || fail "unpaired-target refusal gives no reason: $OUT"
+[ -f "$SESSION_DIR/claude-code-live-11.open" ] || fail "semaphore moved on an unpaired code"
+
 # 14b. Ambiguous pairing is refused with a clear reason: two slugs, one code; a pair plus an extra code.
 write_semaphore live-6 "$$" "$HOST"; OUT=$(sg -- heal live-6); CODE6=$(code_from "$OUT" live-6)
 write_semaphore live-7 "$$" "$HOST"

@@ -14,7 +14,9 @@
 #                      stdout: «И-N записана в …» (new) or «И-N уже записана (доставка ID) в …» (duplicate).
 #   wp-inbox.sh list   --wp WP-N [--all]       «новое» entries (with --all also «учтено»)
 #   wp-inbox.sh count  --wp WP-N               number of «новое» entries
-#   wp-inbox.sh digest --wp WP-N               fingerprint of «новое» entries (empty if none)
+#   wp-inbox.sh digest --wp WP-N [--max-id K]  fingerprint of «новое» entries (empty if none);
+#                                              with --max-id only entries numbered ≤ K (the inbox
+#                                              gate: a deferral survives entries that arrive later)
 #   wp-inbox.sh mark   --wp WP-N --id K --by "<who/what processed it>"   «новое» → «учтено», idempotent
 #   wp-inbox.sh pending                        every WP with «новое» entries, oldest first: «WP-N<TAB>count<TAB>oldest date»
 #   wp-inbox.sh check-text [--wp WP-N]         mailbox text on stdin; prints the «новое» headers
@@ -60,7 +62,7 @@ cmd="${1:-}"
 [[ -n "$cmd" ]] || die "команда не указана (add|list|count|digest|mark|pending)"
 shift
 
-to="" wp="" from="" pointer="" summary="" id="" by="" rev="" all=0 delivery_id=""
+to="" wp="" from="" pointer="" summary="" id="" by="" rev="" all=0 delivery_id="" max_id="" max_id_set=0
 repo="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -75,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --repo) repo="${2:-}"; shift 2 ;;
     --rev) rev="${2:-}"; shift 2 ;;
     --all) all=1; shift ;;
+    --max-id) max_id="${2:-}"; max_id_set=1; shift 2 ;;
     *) die "неизвестный флаг: $1" ;;
   esac
 done
@@ -110,6 +113,11 @@ box_text() {
 # byte and drops every entry after it; the patterns are literal UTF-8 bytes.
 filter_status() {
   LC_ALL=C awk -v want="$1" '/^## И-[0-9]+ · / { p = ($0 ~ (" · " want "$")) } p'
+}
+
+# Keep only entries numbered ≤ $1 (whole entries: header and body).
+filter_max_id() {
+  LC_ALL=C awk -v max="$1" '/^## И-[0-9]+ · / { n = $0; sub(/^## И-/, "", n); sub(/ .*/, "", n); p = (n + 0 <= max + 0) } p'
 }
 
 # Entries with status $2 of WP number $1 as one stream.
@@ -255,6 +263,10 @@ case "$cmd" in
     ;;
   digest)
     out=$(entries_with_status "$n" "новое")
+    if [[ "$max_id_set" == 1 ]]; then
+      [[ "$max_id" =~ ^[0-9]+$ ]] || die "--max-id требует число"
+      out=$(printf '%s\n' "$out" | filter_max_id "$max_id")
+    fi
     [[ -z "$out" ]] || printf '%s\n' "$out" | sha256_stdin
     ;;
   mark)

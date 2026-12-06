@@ -24,10 +24,14 @@
 #   2. every server «новое» entry is «учтено» in a working copy of this
 #      conversation (governance_worktree of its open session semaphore);
 #   3. .iwe-runtime/intent-declarations/<conversation>.json carries an
-#      inbox_deferral for this conversation + WP + the current server
-#      fingerprint (`declare-intent.sh WP-N --inbox-deferred "<quote>"`) and
-#      the quote is found in one of the pilot's own messages of the transcript.
-#      A new entry on the server changes the fingerprint and voids it.
+#      inbox_deferral for this conversation + WP + a server fingerprint that
+#      still covers every blocking entry (`declare-intent.sh WP-N
+#      --inbox-deferred "<quote>"`) and the quote is found in one of the
+#      pilot's own messages of the transcript. A new entry that blocks voids it.
+# Entries numbered above `inbox_last_id` of this conversation's newest session
+# semaphore for the WP (recorded by session-guard.sh open) arrived during the
+# session: they never block (pilot decision 06.12, WP-561 F103); the agent gets
+# them once as additionalContext to report to the pilot.
 # A read error of the server inbox does not admit (deny with the reason).
 # Allowed before admission (never denied here): Read/Grep/Glob, the Bash
 # allowlist of lib/inbox_admission.py (reads and the triage commands; a chain
@@ -44,7 +48,8 @@
 #
 # Contract (Claude Code PreToolUse): stdin JSON {session_id, transcript_path,
 # tool_name, tool_input, cwd, ...}; deny = hookSpecificOutput JSON on stdout
-# (built with jq -n --arg), allow = no output, exit 0.
+# (built with jq -n --arg), allow = no output or, with arrived entries, an
+# additionalContext JSON without a decision; exit 0.
 
 set -uo pipefail
 export PATH="/run/current-system/sw/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
@@ -136,7 +141,27 @@ RESULT=$("${PY}" "${LIB_DIR}/inbox_admission.py" admit --wp "${NAMED_WP}" --sess
   --runtime-dir "${RUNTIME_DIR}" --sessions-dir "${SESSIONS_DIR}" --blocked "${BLOCKED}" \
   </dev/null 2>"${ERR}") || helper_failed admit "$?"
 case "$(printf '%s' "${RESULT}" | jq -r '.decision // empty' 2>/dev/null)" in
-  allow) exit 0 ;;
+  allow)
+    # Pilot decision 06.12 (WP-561 F103): entries that arrived after the session
+    # opened do not stop work; the agent gets them once as context to report.
+    NOTICE=$(printf '%s' "${RESULT}" | jq -r '.notice // empty' 2>/dev/null)
+    if [ -n "${NOTICE}" ]; then
+      NOTICE_MARK="${RUNTIME_DIR}/inbox-admission/notified-${SESSION_ID}-${NAMED_WP}"
+      NOTICE_SUM=$(printf '%s' "${NOTICE}" | "${PY}" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])' 2>/dev/null)
+      # Without a sum every call reports again: a repeat is better than silence.
+      if [ -z "${NOTICE_SUM}" ] || [ "$(cat "${NOTICE_MARK}" 2>/dev/null)" != "${NOTICE_SUM}" ]; then
+        OUT_JSON=$(jq -n --arg ctx "${NOTICE}" \
+          '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $ctx}}') \
+          || allow_internal "jq не собрал сообщение о пришедших записях"
+        printf '%s\n' "${OUT_JSON}"
+        gate_log arrival_notice "wp=${NAMED_WP}"
+        # Marked only after the notice went out, so a failure re-reports.
+        [ -z "${NOTICE_SUM}" ] || { mkdir -p "${RUNTIME_DIR}/inbox-admission" \
+          && printf '%s' "${NOTICE_SUM}" > "${NOTICE_MARK}"; } 2>/dev/null \
+          || gate_log internal_error "notice mark not written: ${NOTICE_MARK}"
+      fi
+    fi
+    exit 0 ;;
   deny) ;;
   *) allow_internal "admit: ответ не разобран" ;;
 esac

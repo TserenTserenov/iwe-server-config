@@ -33,6 +33,14 @@ git -C "$TEST_ROOT" add .gitignore
 git -C "$TEST_ROOT" commit -qm "ignore nested repos"
 git -C "$TEST_ROOT" push -q origin HEAD:main
 
+# WP-561 F103: a mailbox on the governance origin; the open records its highest
+# entry number even when the session itself works in the root copy (Fable 06.12).
+printf '# Ящик\n\n## И-2 · 2026-12-06 · из РП-1 · учтено\nВыжимка: старая\n\n## И-3 · 2026-12-06 · из РП-2 · новое\nВыжимка: новая\n' \
+  > "$TEST_ROOT/DS-strategy/inbox/WP-518/INBOX.md"
+git -C "$TEST_ROOT/DS-strategy" add inbox/WP-518/INBOX.md
+git -C "$TEST_ROOT/DS-strategy" commit -qm mailbox
+git -C "$TEST_ROOT/DS-strategy" push -q origin HEAD:main
+
 git init -q "$TEST_ROOT/MC-sessions"  # the guard reports into the sandbox, not the inherited live root
 export IWE_ROOT="$TEST_ROOT"
 export IWE_GOVERNANCE_REPO="DS-strategy"
@@ -43,10 +51,21 @@ export IWE_FROZEN_CANONICAL_PATH=""
 # inheriting one; the three opens differ by slug, so one conversation id is enough.
 export CLAUDE_CODE_SESSION_ID="fixture-root-default-conversation"
 
-semaphore_close_path() {  # <slug> -> close_path recorded in that slug's semaphore
+semaphore_field() {  # <slug> <field> -> that field of the slug's semaphore
   local sem
   sem=$(grep -l "^slug: $1\$" "$TEST_ROOT"/.iwe-runtime/sessions/fixture-*.open)
-  grep '^close_path: ' "$sem" | cut -d' ' -f2-
+  { grep "^$2: " "$sem" || true; } | cut -d' ' -f2-
+}
+semaphore_close_path() { semaphore_field "$1" close_path; }
+
+expect_field() {  # <label> <slug> <field> <expected>
+  local got
+  got=$(semaphore_field "$2" "$3")
+  if [ "$got" != "$4" ]; then
+    echo "FAIL: $1 -- $3 is '$got', expected '$4'" >&2
+    exit 1
+  fi
+  echo "OK: $1 -> $3 $got"
 }
 
 expect_path() {  # <label> <slug> <expected>
@@ -65,6 +84,8 @@ OUT_A=$(cd "$TEST_ROOT" && bash "$GUARD" open --isolate --force --force-wp-elsew
 printf '%s' "$OUT_A" | grep -q "выставлен close_path quick-close" \
   || { echo "FAIL: A -- the open did not announce the default" >&2; exit 1; }
 expect_path "root copy without --close-path" root-default quick-close
+expect_field "root copy reads the governance mailbox" root-default inbox_last_id 3
+expect_field "root copy counts governance «новое»" root-default inbox_new 1
 
 # B: root copy with an explicit path keeps it (publish-only is refused since
 # WP-561 F61 1B, so the explicit path here is no-code-changes).
@@ -76,3 +97,11 @@ expect_path "root copy with --close-path no-code-changes" root-explicit no-code-
 (cd "$TEST_ROOT/DS-strategy" && bash "$GUARD" open --isolate --wp WP-518 \
   --task fixture --slug gov-default --agent fixture >/dev/null 2>&1)
 expect_path "governance copy without --close-path" gov-default unknown
+expect_field "governance copy reads its mailbox" gov-default inbox_last_id 3
+
+# D: the governance origin is unreachable -> no number is recorded, so the
+# inbox gate keeps blocking instead of treating old entries as arrivals.
+git -C "$TEST_ROOT/DS-strategy" remote set-url origin "$TEST_ROOT/missing.origin.git"
+(cd "$TEST_ROOT" && bash "$GUARD" open --isolate --force --force-wp-elsewhere --wp WP-518 \
+  --task fixture --slug root-nofetch --agent fixture >/dev/null 2>&1)
+expect_field "unfetched governance repo records no number" root-nofetch inbox_last_id ""
