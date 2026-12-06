@@ -550,6 +550,75 @@ check "переменная не из списка перед командой: 
 check "форма открытия из навыка Кими (cd, IWE_SESSION_ID=…, --task с пробелами) принята" \
   "$(reserve_refused "(cd $REPO && IWE_SESSION_ID=abc-1 bash $KIMI_GUARD open --isolate --wp WP-484 --task 'пир-сессия: тест' --agent kimi --kimi-call ${HEX%?}1)")" "no"
 
+echo "13. закрытие без рефлексии снимает только свою или завершённую отметку (Ф323 п.2)"
+# The one card shape --force-no-reflection accepts: Quick Close stopped at the reflection
+# witness after the work was pushed.
+write_blocked_card() {  # <slug> <owner conversation>
+  cat > "$REPO/inbox/agent/tasks/RUN-quick-close-$1.md" <<EOF
+---
+process_id: quick-close
+run_id: quick-close-$1
+requested_slug: $1
+owner_session_id: $2
+status: cancelled
+current_step: blocked-witness-unavailable
+all_pushed: true
+results:
+  gather-session-facts:
+    wp: "484"
+---
+EOF
+}
+open_sem convo-nr-own nr-own --owner-pid "$LIVE_PID"
+write_blocked_card nr-own convo-nr-own
+check "своя отметка: проходит" "$(close_sem convo-nr-own nr-own --force-no-reflection "$WORD")" "0"
+check "своя отметка снята" "$(state_of nr-own)" "closed"
+open_sem convo-nr-live nr-live --owner-pid "$LIVE_PID"
+write_blocked_card nr-live convo-nr-live
+check "чужая живая: отказ с кодом 3" "$(close_sem convo-other nr-live --force-no-reflection "$WORD")" "3"
+check "отметка осталась" "$(state_of nr-live)" "open"
+check "отказ называет путь с подтверждением пилота" "$(seen 'pilot-receipt')" "yes"
+check "вместе с --pilot-release решает подтверждение пилота: просит код" \
+  "$(close_sem convo-other nr-live --force-no-reflection "$WORD" --pilot-release "$WORD")" "3"
+check "  строка «снять nr-live <код>» выдана" "$([ -n "$(code_in_refusal)" ] && echo yes || echo no)" "yes"
+check "отметка осталась" "$(state_of nr-live)" "open"
+sleep 600 & NR_DEAD_PID=$!
+open_sem convo-nr-dead nr-dead --owner-pid "$NR_DEAD_PID"
+write_blocked_card nr-dead convo-nr-dead
+kill "$NR_DEAD_PID"; wait "$NR_DEAD_PID" 2>/dev/null || true
+check "завершённый владелец, аренда истекла: проходит" \
+  "$(IWE_SESSION_LEASE_SEC=0 close_sem convo-other nr-dead --force-no-reflection "$WORD")" "0"
+check "отметка завершённого владельца снята" "$(state_of nr-dead)" "closed"
+
+echo "14. отменённое обязательство закрыть снимает только свою или завершённую отметку (Ф323 п.2)"
+# Stub of the obligation CLI: cancel-status reports a cancel for the conversations listed.
+CANCELLED_LIST="$TEST_ROOT/cancelled-sessions"
+: > "$CANCELLED_LIST"
+cat > "$REPO/scripts/close_obligation.py" <<EOF
+#!/usr/bin/env python3
+import json, sys
+sid = sys.argv[sys.argv.index("--session-id") + 1]
+listed = open("$CANCELLED_LIST", encoding="utf-8").read().split()
+print(json.dumps({"cancelled": True, "action": "cancel-close", "actor": "pilot"} if sid in listed else {"cancelled": False}))
+EOF
+open_sem convo-ob-own ob-own --owner-pid "$LIVE_PID"
+open_sem convo-ob-live ob-live --owner-pid "$LIVE_PID"
+printf 'convo-ob-own\nconvo-ob-live\n' > "$CANCELLED_LIST"
+check "своя отметка: проходит" "$(close_sem convo-ob-own ob-own)" "0"
+check "своя отметка снята" "$(state_of ob-own)" "closed"
+check "чужая живая: отмена не засчитана, обычный отказ" "$(close_sem convo-other ob-live)" "7"
+check "отказ объясняет, что отметка чужая" "$(seen 'отметка чужого разговора')" "yes"
+check "отметка осталась" "$(state_of ob-live)" "open"
+check "с --pilot-release решает подтверждение пилота: просит код" "$(close_sem convo-other ob-live --pilot-release "$WORD")" "3"
+check "  строка «снять ob-live <код>» выдана" "$([ -n "$(code_in_refusal)" ] && echo yes || echo no)" "yes"
+sleep 600 & OB_DEAD_PID=$!
+open_sem convo-ob-dead ob-dead --owner-pid "$OB_DEAD_PID"
+printf 'convo-ob-dead\n' >> "$CANCELLED_LIST"
+kill "$OB_DEAD_PID"; wait "$OB_DEAD_PID" 2>/dev/null || true
+check "завершённый владелец, аренда истекла: проходит" "$(IWE_SESSION_LEASE_SEC=0 close_sem convo-other ob-dead)" "0"
+check "отметка завершённого владельца снята" "$(state_of ob-dead)" "closed"
+rm -f "$REPO/scripts/close_obligation.py"
+
 echo
 echo "session-guard-pilot-release-owner-smoke: прошло $PASS, провалено $FAIL"
 [ "$FAIL" -eq 0 ]

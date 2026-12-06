@@ -31,9 +31,11 @@
 # Entries numbered above the opening baseline of this conversation's newest
 # session semaphore for the WP (`inbox_last_id`, recorded by session-guard.sh
 # open; for older semaphores read from the mailbox history) arrived during the
-# session (pilot decision 06.12, WP-561 F103): an ordinary one waits silently
-# for the next session or the pilot's request, an urgent one («срочно» in its
-# header, `wp-inbox.sh add --critical`) blocks until it is triaged.
+# session (pilot decision 06.12, WP-561 F103): an ordinary one does not block;
+# the agent gets it once as additionalContext to judge against the current
+# work (relevant -> one line to the pilot, else silence) and it waits for the
+# next session's triage either way; an urgent one («срочно» in its header,
+# `wp-inbox.sh add --critical`) blocks until it is triaged.
 # A read error of the server inbox denies before a session exists; inside an
 # open session whose mailbox was clear it allows, and after an hour without a
 # good read the agent gets one additionalContext notice for the pilot.
@@ -146,11 +148,16 @@ RESULT=$("${PY}" "${LIB_DIR}/inbox_admission.py" admit --wp "${NAMED_WP}" --sess
   </dev/null 2>"${ERR}") || helper_failed admit "$?"
 case "$(printf '%s' "${RESULT}" | jq -r '.decision // empty' 2>/dev/null)" in
   allow)
-    # Pilot decision 06.12 (WP-561 F103): a long server read outage inside a
-    # session does not stop work; the agent gets it once as context to report.
+    # Pilot decision 06.12 (WP-561 F103): ordinary arrivals and a long server
+    # read outage inside a session do not stop work; the agent gets them once
+    # as context (arrivals to judge against the current work, outage to report).
     NOTICE=$(printf '%s' "${RESULT}" | jq -r '.notice // empty' 2>/dev/null)
     if [ -n "${NOTICE}" ]; then
-      NOTICE_MARK="${RUNTIME_DIR}/inbox-admission/notified-${SESSION_ID}-${NAMED_WP}"
+      # One mark per kind, so an outage notice does not make an arrival repeat.
+      NOTICE_KIND=arrival
+      [ "$(printf '%s' "${RESULT}" | jq -r '.basis // empty' 2>/dev/null)" = read_error_in_session ] \
+        && NOTICE_KIND=outage
+      NOTICE_MARK="${RUNTIME_DIR}/inbox-admission/notified-${SESSION_ID}-${NAMED_WP}-${NOTICE_KIND}"
       NOTICE_SUM=$(printf '%s' "${NOTICE}" | "${PY}" -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])' 2>/dev/null)
       # Without a sum every call reports again: a repeat is better than silence.
       if [ -z "${NOTICE_SUM}" ] || [ "$(cat "${NOTICE_MARK}" 2>/dev/null)" != "${NOTICE_SUM}" ]; then
