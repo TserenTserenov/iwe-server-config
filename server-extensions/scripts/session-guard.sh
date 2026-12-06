@@ -890,11 +890,12 @@ emit_session_closed() {
   local ledger_script="$IWE_ROOT/$GOV_REPO/scripts/ledger-append.sh"
   [ -f "$ledger_script" ] || return 0
 
-  local personality orz_file session_id session_host event_day
+  local personality orz_file session_id session_host harness_id event_day
   personality=$(grep '^personality: ' "$semaphore" 2>/dev/null | cut -d' ' -f2- || true)
   orz_file=$(grep '^orz_file: ' "$semaphore" 2>/dev/null | cut -d' ' -f2- || true)
   session_id=$(grep '^session_id: ' "$semaphore" 2>/dev/null | cut -d' ' -f2- || true)
   session_host=$(grep '^host: ' "$semaphore" 2>/dev/null | cut -d' ' -f2- || true)
+  harness_id=$(grep '^harness_session_id: ' "$semaphore" 2>/dev/null | head -1 | cut -d' ' -f2- || true)
 
   # Event date from the session file, NOT from "today" -- the same rule and the
   # same reason as session-ledger-append.sh:112-116 (cold review 05.09): a close
@@ -945,7 +946,8 @@ emit_session_closed() {
   event_err=$(mktemp 2>/dev/null) || event_err=""
   event=$(CHANNEL_ENV="$channel" WP_ENV="$wp" SLUG_ENV="$slug" AGENT_ENV="$agent" \
     PERSONALITY_ENV="${personality:-unassigned}" ORZ_ENV="${orz_file:-}" \
-    SID_ENV="${session_id:-}" HOST_ENV="${session_host:-}" DURATION_ENV="$duration_json" KNOWN_ENV="$known" \
+    SID_ENV="${session_id:-}" HOST_ENV="${session_host:-}" HID_ENV="${harness_id:-}" \
+    DURATION_ENV="$duration_json" KNOWN_ENV="$known" \
     OBSERVED_ENV="$observed" REASON_ENV="$reason" python3 -c '
 import json, os
 duration = os.environ["DURATION_ENV"]
@@ -953,6 +955,7 @@ event = {
     "wp": os.environ["WP_ENV"] or "unknown",
     "slug": os.environ["SLUG_ENV"],
     "session_id": os.environ["SID_ENV"],
+    "harness_session_id": os.environ["HID_ENV"],
     "host": os.environ["HOST_ENV"],
     "agent": os.environ["AGENT_ENV"] or "unknown",
     "personality": os.environ["PERSONALITY_ENV"],
@@ -5471,6 +5474,8 @@ CANONICAL_OWNER=""
 EXPECT_SESSION_ID_SET=""
 PROVE_OWNER_DEAD=0  # close --housekeeping: close only when the guard itself proves the owner dead (WP-530 F160 step 3)
 ONLY_OWN_HARNESS=0  # close --housekeeping: close only a marker this conversation opened (release 0.42, issue #1506)
+KIMI_CALL=""
+KIMI_GUARD_SESSION_ID=""
 EXPECT_SESSION_ID=""  # close --housekeeping: close only the open with this session_id (compare-and-close)
 FORCE_FLAG=0
 FORCE_WP_ELSEWHERE_FLAG=0
@@ -5532,6 +5537,7 @@ while [[ $# -gt 0 ]]; do
     # WP-7 Ф265: lets a scheduled runner reclaim a dead owner's barrier without
     # racing a fresh open -- the compare happens under the transition lock.
     --only-own-harness) ONLY_OWN_HARNESS=1; shift ;;
+    --kimi-call) KIMI_CALL="${2:?--kimi-call требует номер запроса}"; shift 2 ;;
     --prove-owner-dead) PROVE_OWNER_DEAD=1; shift ;;
     --expect-session-id)
       # An empty value must not read as "option absent" and silently skip the compare.
@@ -5849,6 +5855,21 @@ fi
 if [ "$ONLY_OWN_HARNESS" = 1 ] && { [ "$CMD" != close ] || [ -z "$HOUSEKEEPING" ]; }; then
   fail "--only-own-harness применяется только к close --housekeeping" 1
 fi
+
+if [ -n "$KIMI_CALL" ]; then
+  case "$AGENT:$CMD:$HOUSEKEEPING:$ONLY_OWN_HARNESS" in
+    kimi:open:day-open:0|kimi:open:day-close:0|kimi:close:day-open:1|kimi:close:day-close:1) ;;
+    *) fail "--kimi-call применяется к открытию и снятию своей отметки дня в Кими" 1 ;;
+  esac
+fi
+
+_consume_kimi_call() {
+  [ -n "$KIMI_CALL" ] || return 0
+  local kimi_python
+  kimi_python=$(bash "$GUARD_LIB_DIR/find-python3.sh" --stdlib-only) || fail "не найден Python для отметки Кими" 3
+  KIMI_GUARD_SESSION_ID=$("$kimi_python" "$IWE_ROOT/.codex/hooks/kimi_housekeeping.py" "$IWE_ROOT" \
+    "$KIMI_CALL" "$CMD" "$HOUSEKEEPING") || fail "не подтверждён номер текущего разговора Кими" 3
+}
 if [ "$PROVE_OWNER_DEAD" = 1 ] && { [ "$CMD" != close ] || [ -z "$HOUSEKEEPING" ]; }; then
   fail "--prove-owner-dead применяется только к close --housekeeping" 1
 fi
@@ -6306,6 +6327,7 @@ if [ "$CMD" = "open" ]; then
     acquire_scheduled_admission_lock
     _refuse_second_canonical_owner
     acquire_session_transition_lock "$HK_FILE"
+    _consume_kimi_call
     if [ -e "$HK_FILE" ] || [ -L "$HK_FILE" ]; then
       HK_EXISTING_ID=$(_locked_open_identity "$HK_FILE" "$AGENT" "" || true)
       [ -n "$HK_EXISTING_ID" ] \
@@ -6330,6 +6352,7 @@ if [ "$CMD" = "open" ]; then
     # adding update-delivery, not introduced by it). `|| true`: a housekeeping
     # open outside any harness (cron, bare shell) legitimately has no such id.
     HK_HARNESS_SESSION_ID=$(_runtime_harness_session_id "$AGENT" || true)
+    [ -z "$KIMI_GUARD_SESSION_ID" ] || HK_HARNESS_SESSION_ID="$KIMI_GUARD_SESSION_ID"
     SEM_TEMP=$(mktemp "$SESSION_DIR/.housekeeping-open.XXXXXX") \
       || fail "open --housekeeping: temporary semaphore не создан" 1
     chmod 600 "$SEM_TEMP" || fail "open --housekeeping: temporary permissions не установлены" 1
@@ -7520,6 +7543,11 @@ EOF
     timeout 5 bash "$JOURNAL_GAPS_SCRIPT" "$WP" --exclude-session-id "$SESSION_ID" >&2 || true
   fi
   echo "Session OPEN: $SEM_FILE (WP: $WP, agent: $AGENT, slug: ${SLUG:-$WP})"
+  # WP-561 F102 (pilot decision 05.12): the session number shown in the Ritual
+  # is the guard session id. Print the ready-made Ritual line so the agent
+  # copies it instead of assembling it; the same id, journal and conversation
+  # go into the session_opened event below.
+  echo "Строка Ритуала: > **Сессия:** ${SESSION_ID} · журнал ${ORZ_BASENAME} · беседа ${OPEN_HARNESS_SESSION_ID:-нет}"
   # session_opened ledger event (WP-561 Ф6-а, TACT-01 contract DP.SC.201;
   # designed peer-session 2026-09-03-13-wp561-sync-next-steps). Best-effort,
   # never blocks open -- same discipline as session_closed_direct below.
@@ -7540,8 +7568,12 @@ EOF
 import json, sys
 print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3],
                    "task": sys.argv[4], "sync_gate_marker_present": sys.argv[5] == "true",
-                   "session_id": sys.argv[6]}))
-' "$WP" "${SLUG:-$WP}" "$AGENT" "${TASK:-}" "$_sync_marker_present" "$SESSION_ID" 2>/dev/null) || _open_event=""
+                   "session_id": sys.argv[6],
+                   # WP-561 F102 session passport: the same keys as session_closed.
+                   "harness_session_id": sys.argv[7], "host": sys.argv[8],
+                   "session_file": sys.argv[9]}))
+' "$WP" "${SLUG:-$WP}" "$AGENT" "${TASK:-}" "$_sync_marker_present" "$SESSION_ID" \
+  "${OPEN_HARNESS_SESSION_ID:-}" "$(uname -n)" "${ORZ_BASENAME:-}" 2>/dev/null) || _open_event=""
     if [ -n "$_open_event" ]; then
       # session_id makes the event keyable, so the traced retry cannot double it.
       ledger_append_traced "${SLUG:-$WP}" session_opened yes day "$(now_date)" session_opened "$_open_event" session-guard --dedup-by-event-key
@@ -10210,6 +10242,76 @@ if not isinstance(run_id, str) or name != "RUN-" + run_id + ".md":
     raise SystemExit(1)
 material = b"file\0" + os.path.realpath(path).encode("utf-8") + b"\0" + raw
 print(hashlib.sha256(material).hexdigest())
+PY
+}
+
+_latest_failed_close_attempt() {  # <owner> <WP-N> <slug> <session opened_at> [cards ...]; diagnostics only
+  python3 - "$@" <<'PY' 2>/dev/null
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+import yaml
+
+owner, wp, slug, opened_at, *paths = sys.argv[1:]
+if not owner:
+    raise SystemExit(0)
+
+def timestamp(value):
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value):
+        return value
+    return ""
+
+opened_at = timestamp(opened_at)
+latest = None
+for name in paths:
+    path = Path(name)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 1024 * 1024:
+                continue
+            raw = stream.read(1024 * 1024 + 1)
+        frontmatter = re.match(rb"^---\n(.*?)\n---(?:\n|$)", raw, re.S)
+        if not frontmatter or len(raw) != info.st_size:
+            continue
+        card = yaml.safe_load(frontmatter.group(1))
+        if (card["process_id"], card["owner_session_id"], card["requested_slug"]) != ("quick-close", owner, slug):
+            continue
+        run_id = card["run_id"]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id) or path.name != f"RUN-{run_id}.md":
+            continue
+        results = card.get("results") or {}
+        card_wp = ((results.get("gather-session-facts") or {}).get("wp")
+                   or (results.get("wp-context-update") or {}).get("wp"))
+        if str(card_wp).upper().removeprefix("WP-") != wp.upper().removeprefix("WP-"):
+            continue
+        status = card["status"]
+        started = timestamp(card.get("created_at"))
+        if not started or started < opened_at:
+            continue
+        # A retry without a stage timestamp is already current as of its creation.
+        updated = max(started, timestamp(card.get("stage_entered_at")), timestamp(card.get("completed_at")))
+        key = (started, updated, status != "failed", run_id)
+        if latest is None or key > latest[0]:
+            latest = (key, card)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError):
+        continue
+
+if latest and latest[1]["status"] == "failed":
+    card = latest[1]
+    run_id = card["run_id"]
+    step = card.get("current_step")
+    if not isinstance(step, str) or not re.fullmatch(r"[a-z0-9-]+", step):
+        step = "не указан"
+    verdict = (card.get("results", {}).get("verify-r23") or {})
+    if step == "verify-r23" and isinstance(verdict, dict) and verdict.get("verdict") == "fail":
+        print(f"попытка {run_id} завершилась на шаге {step}: семантическая проверка не пройдена")
+    else:
+        print(f"попытка {run_id} завершилась ошибкой на шаге {step}; подробности в её журнале")
 PY
 }
 
@@ -14039,6 +14141,7 @@ if [ "$CMD" = "close" ]; then
     HK_FILE="$SESSION_DIR/${AGENT}-housekeeping-${HOUSEKEEPING}.open"
     acquire_scheduled_admission_lock
     acquire_session_transition_lock "$HK_FILE"
+    _consume_kimi_call
     [ -e "$HK_FILE" ] && [ ! -L "$HK_FILE" ] \
       || fail "close --housekeeping: нет безопасной active session '${HOUSEKEEPING}' для $AGENT" 3
     HK_LOCKED_ID=$(_locked_open_identity "$HK_FILE" "$AGENT" "" 1 || true)
@@ -14052,6 +14155,7 @@ if [ "$CMD" = "close" ]; then
     # side means "not provably ours" and is refused with code 3, nothing changed.
     if [ "$ONLY_OWN_HARNESS" = 1 ]; then
       HK_OWN_HARNESS=$(_runtime_harness_session_id "$AGENT" || true)
+      [ -z "$KIMI_GUARD_SESSION_ID" ] || HK_OWN_HARNESS="$KIMI_GUARD_SESSION_ID"
       [ -n "$HK_OWN_HARNESS" ] && grep -qxF "harness_session_id: $HK_OWN_HARNESS" "$HK_FILE" \
         || fail "close --housekeeping: отметку '${HOUSEKEEPING}' открыл другой разговор; не трогаю" 3
     fi
@@ -14858,6 +14962,13 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
   fi
 
   if [ -z "$RUNNER_OK" ]; then
+    if [ ${#RUNNER_CARDS[@]} -gt 0 ]; then
+      FAILED_CLOSE_ATTEMPT=$(_latest_failed_close_attempt "${HARNESS_SESSION_ID:-$SESSION_ID}" "$WP" "$SLUG" \
+        "$(_card_field "$SEM_FILE" opened_at)" "${RUNNER_CARDS[@]}" || true)
+      if [ -n "$FAILED_CLOSE_ATTEMPT" ]; then
+        fail "Quick Close не завершён для slug '$SLUG': $FAILED_CLOSE_ATTEMPT. Устрани причину и повтори Quick Close с тем же --slug." 7
+      fi
+    fi
     # WP-537 (19.08, пир-сессия с Codex): различить в тексте отказа «карточка
     # отменена, но не на автоматически безопасном шаге» от «карточки вообще
     # нет» -- иначе оператор читает один и тот же текст и для «раннер не
@@ -19023,6 +19134,9 @@ $HEAL_QUARANTINES" 1
   HEAL_SID=$(_semaphore_last_field "$HEAL_SEM" session_id)
   HEAL_HID=$(_semaphore_last_field "$HEAL_SEM" harness_session_id)
   HEAL_HOST=$(_semaphore_last_field "$HEAL_SEM" host)
+  # WP-561 F102 session passport for the session_healed event.
+  HEAL_WP=$(_semaphore_last_field "$HEAL_SEM" wp)
+  HEAL_ORZ=$(_semaphore_last_field "$HEAL_SEM" orz_file)
   HEAL_PID=$(_semaphore_last_field "$HEAL_SEM" pid)
   if [ -n "$HEAL_HOST" ] && [ "$HEAL_HOST" != "$(uname -n)" ]; then
     fail "heal: семафор $HEAL_BASE принадлежит хосту $HEAL_HOST, а это $(uname -n). Чужой хост не лечу: процесс владельца и рабочие копии видны только там. Выполни на $HEAL_HOST: session-guard.sh heal $HEAL_SLUG" 1
@@ -19225,8 +19339,12 @@ $HEAL_QUARANTINES" 1
     HEAL_EVENT=$(python3 -c '
 import json, sys
 print(json.dumps({"slug": sys.argv[1], "semaphore": sys.argv[2], "actor": sys.argv[3], "reason": sys.argv[4],
-                  "basis": sys.argv[5], "unsaved_discarded": sys.argv[6] == "1", "left": sys.argv[7]}, ensure_ascii=False))
-' "$HEAL_SLUG" "$HEAL_BASE" "$HEAL_ACTOR" "$UNFREEZE_REASON" "$HEAL_BASIS" "$HEAL_DISCARD_UNPUBLISHED" "${HEAL_LEFT}${HEAL_LEFT_CARDS}" 2>/dev/null) || HEAL_EVENT=""
+                  "basis": sys.argv[5], "unsaved_discarded": sys.argv[6] == "1", "left": sys.argv[7],
+                  # WP-561 F102 session passport: the same keys as session_opened/closed.
+                  "wp": sys.argv[8], "session_id": sys.argv[9], "harness_session_id": sys.argv[10],
+                  "host": sys.argv[11], "session_file": sys.argv[12]}, ensure_ascii=False))
+' "$HEAL_SLUG" "$HEAL_BASE" "$HEAL_ACTOR" "$UNFREEZE_REASON" "$HEAL_BASIS" "$HEAL_DISCARD_UNPUBLISHED" "${HEAL_LEFT}${HEAL_LEFT_CARDS}" \
+  "${HEAL_WP:-}" "${HEAL_SID:-}" "${HEAL_HID:-}" "${HEAL_HOST:-}" "${HEAL_ORZ:-}" 2>/dev/null) || HEAL_EVENT=""
     { [ -n "$HEAL_EVENT" ] && bash "$IWE_ROOT/$GOV_REPO/scripts/ledger-append.sh" day "$(now_date)" session_healed "$HEAL_EVENT" session-guard >/dev/null 2>&1; } \
       || echo "  ⚠️  ledger session_healed не записан (best-effort, лечение выполнено)" >&2
   fi

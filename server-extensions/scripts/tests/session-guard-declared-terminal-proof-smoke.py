@@ -65,8 +65,12 @@ def function_source(name):
 
 
 SELECTION_START = SOURCE.index("  HARNESS_SESSION_ID=$(grep", SOURCE.index("  RUNNER_CARD_DIRS=("))
+# The selection ends where the final refusal block starts: it first explains a failed
+# Quick Close attempt (WP-484 I-69), then the WP-537 refusal text follows.
 SELECTION_END = SOURCE.index(
-    '  if [ -z "$RUNNER_OK" ]; then\n    # WP-537 (19.08', SELECTION_START,
+    '  if [ -z "$RUNNER_OK" ]; then\n    if [ ${#RUNNER_CARDS[@]} -gt 0 ]; then\n'
+    '      FAILED_CLOSE_ATTEMPT=$(_latest_failed_close_attempt',
+    SELECTION_START,
 )
 SELECTION = SOURCE[SELECTION_START:SELECTION_END]
 
