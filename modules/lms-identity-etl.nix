@@ -48,7 +48,8 @@ in
       description = "LMS accounts -> persona.ory_identity (through wg-lms)";
       wants = [ "network-online.target" "wireguard-wg-lms.service" ];
       after = [ "network-online.target" "wireguard-wg-lms.service" ];
-      path = [ pkgs.bash pkgs.coreutils pkgs.git pkgs.curl pkgs.jq pkgs.python3 ];
+      # iwe-notify checks the sender with awk; without it every message is quarantined.
+      path = [ pkgs.bash pkgs.coreutils pkgs.gawk pkgs.git pkgs.curl pkgs.jq pkgs.python3 ];
       environment = {
         PYTHONUNBUFFERED = "1";
         PYTHONDONTWRITEBYTECODE = "1";
