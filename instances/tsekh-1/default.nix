@@ -242,6 +242,8 @@ in
     settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
+  # Договоры переносятся сразу после загрузки, не дожидаясь своего 15-минутного таймера.
+  systemd.services.lms-identity-etl.unitConfig.OnSuccess = "payment-registry-sync-contract.service";
 
   tsekh.calendarSecrets = {
     enable = true;

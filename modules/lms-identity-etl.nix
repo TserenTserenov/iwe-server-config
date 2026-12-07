@@ -64,7 +64,8 @@ in
         StateDirectory = "lms-identity-etl";
         EnvironmentFile = [ cfg.settingsFile cfg.tunnelEnvFile ];
         ExecStart = start;
-        # A hung Kratos or database call must not outlive the next tick.
+        # Longer than the Kratos retry budget of one address, so a failing address
+        # cannot starve the accounts after it. A running tick absorbs the next ones.
         TimeoutStartSec = "1h";
         NoNewPrivileges = true;
         PrivateTmp = true;
@@ -74,7 +75,8 @@ in
     systemd.timers.lms-identity-etl = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "00/4:20";
+        # A new subscriber waits for this tick to get access. A quiet run takes seconds.
+        OnCalendar = "*:0/5";
         Persistent = true;
       };
     };
