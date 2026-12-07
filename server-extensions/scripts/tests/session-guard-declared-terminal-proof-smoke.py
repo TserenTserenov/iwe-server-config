@@ -232,7 +232,8 @@ class DeclaredTerminalProofTests(unittest.TestCase):
         path.write_text("---\n" + yaml.safe_dump(doc, sort_keys=False) + "---\n")
         return path
 
-    def select(self, close_path, cards=(), harness="", *, force_no_reflection="", card_dirs=None):
+    def select_result(self, close_path, cards=(), harness="", *, force_no_reflection="",
+                      card_dirs=None, owner_class="own"):
         sem = self.root / "fixture.open"
         sem.write_text("close_path: " + close_path + "\nsession_id: owner-A\n" + (
             "harness_session_id: " + harness + "\n" if harness else ""
@@ -248,13 +249,21 @@ class DeclaredTerminalProofTests(unittest.TestCase):
         # _pilot_word_channel, _kimi_own_mark_hint: the refusal hint inside the selection calls
         # them (WP-484 F323); undefined, the first would fail with 127 and silently pick the
         # --pilot-receipt hint.
+        # _close_exit_foreign_why, _close_exit_refusal (WP-484 F323 item 2): the owner check on
+        # --force-no-reflection is the guard's own code. Only the classifier under it is a
+        # fixture: who owns a mark is proven end to end in session-guard-pilot-release-owner-smoke.sh.
         helpers = ["_card_field", "_quick_close_card_wp", "_unique_record_field",
                    "_terminal_card_snapshot_sha", "consume_owner_slug_markers", "_pilot_word_channel",
-                   "_kimi_own_mark_hint"]
+                   "_kimi_own_mark_hint", "_close_exit_foreign_why", "_close_exit_refusal"]
         script = "\n".join(function_source(name) for name in helpers)
         script += '\nfail() { printf "%s\\n" "$1" >&2; exit "$2"; }\n'
-        result = self.shell(script + setup + SELECTION
-                            + '\nprintf "%s\\n" "$RUNNER_OK" "$TERMINAL_PROOF_MODE"\n')
+        script += ("_pilot_release_owner_class() { printf '%s\\n' "
+                   + " ".join(shlex.quote(line) for line in owner_class.split("\n")) + "; }\n")
+        return self.shell(script + setup + SELECTION
+                          + '\nprintf "%s\\n" "$RUNNER_OK" "$TERMINAL_PROOF_MODE"\n')
+
+    def select(self, *args, **kwargs):
+        result = self.select_result(*args, **kwargs)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
 
@@ -352,9 +361,38 @@ class DeclaredTerminalProofTests(unittest.TestCase):
         valid = self.card(status="waiting", step="blocked-witness-unavailable", results=results)
         invalid = self.card(run_suffix="-wrong-wp", wp="WP-7", status="waiting",
                             step="blocked-witness-unavailable", results=results)
-        self.assertEqual(self.select("quick-close", [invalid, valid], "owner-A",
-                                     force_no_reflection="fixture approval"),
-                         [str(valid), "blocked-witness"])
+        for owner_class in ("own", "dead"):
+            with self.subTest(owner_class=owner_class):
+                self.assertEqual(self.select("quick-close", [invalid, valid], "owner-A",
+                                             force_no_reflection="fixture approval",
+                                             owner_class=owner_class),
+                                 [str(valid), "blocked-witness"])
+
+    def test_no_reflection_exit_refuses_a_mark_not_proven_own_or_dead(self):
+        results = {"commit-push": {"all_pushed": True}}
+        valid = self.card(status="waiting", step="blocked-witness-unavailable", results=results)
+        sem = self.root / "fixture.open"
+        for owner_class, why in (("alive\nfixture owner is alive", "fixture owner is alive"),
+                                 ("unproven\nfixture owner cannot be checked", "fixture owner cannot be checked"),
+                                 ("unproven", "владелец не установлен"),
+                                 ("", "владелец не установлен")):
+            with self.subTest(owner_class=owner_class):
+                result = self.select_result("quick-close", [valid], "owner-A",
+                                            force_no_reflection="fixture approval",
+                                            owner_class=owner_class)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(why, result.stderr)
+                self.assertIn("--pilot-release", result.stderr)
+                self.assertNotIn("terminal proof принят", result.stderr)
+                self.assertNotIn("command not found", result.stderr)
+                self.assertTrue(sem.is_file())
+                self.assertTrue(valid.is_file())
+
+    def test_selection_without_no_reflection_never_asks_who_owns_the_mark(self):
+        card = self.card()
+        self.assertEqual(self.select("quick-close", [card], "owner-A", owner_class="alive\nfixture"),
+                         [str(card), "completed"])
 
     def test_marker_selection_skips_invalid_checkout_copy(self):
         earlier = self.root / "earlier"

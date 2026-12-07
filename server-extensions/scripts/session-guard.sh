@@ -3667,6 +3667,23 @@ _pilot_release_owner_class() {  # <semaphore> <agent>; prints own|dead|alive|unp
   esac
 }
 
+# WP-484 F323 item 2: --force-no-reflection and a cancelled close obligation accepted any mark
+# whose card or obligation matched, so one conversation could close another's live session
+# without the pilot's confirmation. Both exits now pass only for the caller's own mark or one
+# whose owner is proven dead (the same rule as a general pilot word); any other mark is sent to
+# --pilot-release / --pilot-receipt, which carry the pilot's own confirmation.
+_close_exit_foreign_why() {  # rc 0 for an own or dead-owner mark; else prints why it is foreign, rc 1
+  local out
+  out=$(_pilot_release_owner_class "$SEM_FILE" "$AGENT")
+  case "$(printf '%s\n' "$out" | sed -n 1p)" in own|dead) return 0 ;; esac
+  printf '%s\n' "$out" | sed -n 2p
+  return 1
+}
+
+_close_exit_refusal() {  # <exit description> <why foreign>
+  printf '%s' "close: $1 снимает только отметку этого разговора или отметку завершённого владельца (WP-484 Ф323), а эта отметка чужая (${2:-владелец не установлен}). Отметка: агент ${AGENT}, ${WP:-РП не указан}, слаг ${SLUG}, открыта $(grep '^opened_at: ' "$SEM_FILE" | head -1 | cut -d' ' -f2- || true). Выход: тот же вызов close с --pilot-release (пилот подтверждает кодом в беседе Claude) или с --pilot-receipt (кнопки в Telegram); либо закрыть из того разговора, который открыл отметку."
+}
+
 # One challenge per mark, keyed by its locked session id. Issuing again replaces the code;
 # a correct answer, an expired code or exhausted attempts remove it. The file is claimed by
 # rename first, so two concurrent answers cannot both consume one code.
@@ -15070,12 +15087,22 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
     if [ -z "$RUNNER_OK" ]; then
       fail "force-no-reflection: не нашёл RUN-quick-close-${SLUG}*.md с current_step blocked-witness-unavailable и (all_pushed=true или commit_needed=false) — этот флаг обходит только этот класс отказа (wp-archive-run+cancelled теперь принимается автоматически без флага, см. выше), не любой сбой раннера." 7
     fi
-    FORCE_EVENT=$(python3 -c '
+    NO_REFLECTION_FOREIGN=0
+    NO_REFLECTION_WHY=$(_close_exit_foreign_why) || NO_REFLECTION_FOREIGN=1
+    if [ "$NO_REFLECTION_FOREIGN" -eq 1 ] && [ -z "${PILOT_RELEASE:-}" ]; then
+      fail "$(_close_exit_refusal "закрытие без рефлексии (--force-no-reflection)" "$NO_REFLECTION_WHY")" 3
+    fi
+    if [ "$NO_REFLECTION_FOREIGN" -eq 0 ]; then
+      FORCE_EVENT=$(python3 -c '
 import json, sys
 print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], "card": sys.argv[4], "reason": sys.argv[5]}))
 ' "$WP" "$SLUG" "$AGENT" "$FORCED_CARD" "$FORCE_NO_REFLECTION")
-    DEFERRED_NO_REFLECTION_EVENT="$FORCE_EVENT"
-    echo "force-no-reflection: terminal proof принят ($FORCED_CARD); ledger будет записан после terminal transition" >&2
+      DEFERRED_NO_REFLECTION_EVENT="$FORCE_EVENT"
+      echo "force-no-reflection: terminal proof принят ($FORCED_CARD); ledger будет записан после terminal transition" >&2
+    else
+      echo "Session CLOSE: закрытие без рефлексии к чужой отметке не применяю (WP-484 Ф323: ${NO_REFLECTION_WHY}); решает подтверждение пилота" >&2
+      RUNNER_OK=""; TERMINAL_PROOF_MODE=""; FORCED_CARD=""
+    fi
   fi
 
   # WP-537 (18.08, пир-сессия с Codex, находка 3 от 16.08/17.08, живьём трижды):
@@ -15106,9 +15133,21 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
     # недостижим.
     CANCEL_LOOKUP_ID="$HARNESS_SESSION_ID"
     [ -n "$CANCEL_LOOKUP_ID" ] || CANCEL_LOOKUP_ID=$(_unique_record_field "${SEM_FILE:-}" session_id || true)
+    CANCEL_FOREIGN_WHY=""
     if [ -n "$CANCEL_LOOKUP_ID" ] && [ -f "$OBLIGATION_CLI" ]; then
       CANCEL_STATUS=$(python3 "$OBLIGATION_CLI" cancel-status --session-id "$CANCEL_LOOKUP_ID" 2>/dev/null) || CANCEL_STATUS=""
+      CANCEL_FOR_MARK=0
       if [ -n "$CANCEL_STATUS" ] && [ "$(printf '%s' "$CANCEL_STATUS" | jq -r '.cancelled // false' 2>/dev/null)" = "true" ]; then
+        # WP-484 F323: a cancelled obligation of a foreign live conversation is not counted;
+        # the later branches (and finally --pilot-release / --pilot-receipt) still decide.
+        if CANCEL_FOREIGN_WHY=$(_close_exit_foreign_why); then
+          CANCEL_FOR_MARK=1
+        else
+          CANCEL_FOREIGN_WHY="${CANCEL_FOREIGN_WHY:-владелец не установлен}"
+          echo "Session CLOSE: отменённое обязательство чужой беседы не засчитываю (WP-484 Ф323: ${CANCEL_FOREIGN_WHY})" >&2
+        fi
+      fi
+      if [ "$CANCEL_FOR_MARK" -eq 1 ]; then
         RUNNER_OK="cancel-obligation:$CANCEL_LOOKUP_ID"
         TERMINAL_PROOF_MODE="sentinel"
         # Нет реальной карточки раннера -- пусть downstream-очистка (ниже, по
@@ -15130,8 +15169,10 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
     # fail() (P2). Без CANCEL_LOOKUP_ID показывать псевдо-команду с
     # плейсхолдером вместо ID нечестно (агент-исполнитель может выполнить её
     # буквально) -- отдельная ветка без готовой к копипасту команды.
-    if [ -n "$CANCEL_LOOKUP_ID" ]; then
-      CANCEL_HINT="попроси пилота об явной отмене: python3 close_obligation.py cancel --session-id '$CANCEL_LOOKUP_ID' --action cancel-close. Сессия неинтерактивная/плановая (launchd) -- для таких close-обязательство обычно не заводится вовсе, отмена вернёт \"нечего отменять\": используй session-guard.sh heal <slug> (сухой прогон покажет шаги; карточку раннера, обязательство и семафор снимает одной командой)"
+    if [ -n "$CANCEL_FOREIGN_WHY" ]; then
+      CANCEL_HINT="обязательство закрыть этой отметки отменено, но отметка чужого разговора (${CANCEL_FOREIGN_WHY}), а такую отмену охранник не засчитывает (WP-484 Ф323): снять её можно только с подтверждением пилота или из того разговора, который её открыл"
+    elif [ -n "$CANCEL_LOOKUP_ID" ]; then
+      CANCEL_HINT="попроси пилота об явной отмене (выполнять в той беседе, что открыла отметку: из другой беседы отмена отклоняется, WP-484 Ф323): python3 close_obligation.py cancel --session-id '$CANCEL_LOOKUP_ID' --action cancel-close. Сессия неинтерактивная/плановая (launchd) -- для таких close-обязательство обычно не заводится вовсе, отмена вернёт \"нечего отменять\": используй session-guard.sh heal <slug> (сухой прогон покажет шаги; карточку раннера, обязательство и семафор снимает одной командой)"
     else
       CANCEL_HINT="явная отмена через close_obligation.py недоступна -- у этой сессии не определился ни harness_session_id, ни session_id семафора. Используй session-guard.sh heal <slug> (сухой прогон покажет шаги и нужное слово пилота)"
     fi
@@ -15351,7 +15392,9 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
     TERMINAL_PROOF_MODE="sentinel"
     FORCED_CARD="pilot-release:$SLUG"
     echo "Session CLOSE: Quick Close не пройден, закрываю по явному слову пилота (WP-484 Ф301): ${PR_FOUND_WORD:-$PILOT_RELEASE}" >&2
-    echo "Session CLOSE: обязательство закрытия беседы этот путь не снимает; если Stop-хук потребует Quick Close, по тому же слову пилота: python3 $IWE_ROOT/$GOV_REPO/scripts/close_obligation.py cancel --session-id '${HARNESS_SESSION_ID:-<id беседы>}' --action cancel-close" >&2
+    # The obligation CLI cancels only for the conversation that owns it (WP-484 F323).
+    [ "$PR_AUDIT_OWNER" != own ] \
+      || echo "Session CLOSE: обязательство закрытия беседы этот путь не снимает; если Stop-хук потребует Quick Close, по тому же слову пилота: python3 $IWE_ROOT/$GOV_REPO/scripts/close_obligation.py cancel --session-id '${HARNESS_SESSION_ID:-<id беседы>}' --action cancel-close" >&2
   fi
 
   if [ -z "$RUNNER_OK" ]; then
@@ -19722,7 +19765,10 @@ $HEAL_QUARANTINES" 1
   for HEAL_ID in "$HEAL_HID" "$HEAL_SID"; do
     [ -n "$HEAL_ID" ] || continue
     [ -n "$(_heal_obligation_mode "$HEAL_ID")" ] || continue
-    python3 "$HEAL_OBLIGATION_CLI" cancel --session-id "$HEAL_ID" --action cancel-close \
+    # heal has already proven the pilot's word for this foreign session; the obligation CLI
+    # refuses a cancel coming from another conversation (WP-484 F323), so call it without one.
+    env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID \
+      python3 "$HEAL_OBLIGATION_CLI" cancel --session-id "$HEAL_ID" --action cancel-close \
       --actor "session-guard-heal:$HEAL_ACTOR" --reason "heal $HEAL_SLUG: $UNFREEZE_REASON" >&2 \
       || HEAL_LEFT="${HEAL_LEFT}close-обязательство $HEAL_ID не отменено (см. ошибку выше). "$'\n'
     [ -z "$(_heal_obligation_mode "$HEAL_ID")" ] \
