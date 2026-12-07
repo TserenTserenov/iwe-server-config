@@ -23,6 +23,7 @@ in
     ../../modules/tailscale.nix
     ../../modules/wg-lms.nix  # WP-542 Ф11 — туннель к базе LMS
     ../../modules/bridge-2-lms-poller.nix  # WP-542 Ф11 — события LMS через туннель (вместо Railway)
+    ../../modules/lms-identity-etl.nix  # WP-542 Ф11 — учётные записи LMS → persona (вместо Мака)
     # ../../modules/postgres-preprod.nix  # Ф3
     ../../modules/systemd-timers.nix
     ../../modules/claude-agents.nix
@@ -224,6 +225,26 @@ in
     repoPath      = "${values.iweHome}/DS-IT-systems/bridge-2-events-poller";
     commit        = "c5bf63c7e02726441852a130ff4940f7f6c56879";
     settingsFile  = "/home/tseren/.secrets/bridge-2-lms-poller.env";
+    tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
+  };
+
+  # Выключено, пока не сделано по порядку:
+  # 1) миграция 329 (neon-migrations) и пароль роли, проверки из хвоста миграции;
+  # 2) файл настроек с правами 600: DATABASE_URL_PERSONA_POOLED, KRATOS_ADMIN_URL,
+  #    KRATOS_ADMIN_USER, KRATOS_ADMIN_PASS;
+  # 3) копия neon-migrations на проверенном коммите, он же вписан в commit;
+  # 4) пробный прогон вручную: те же два файла окружения и ETL_DRY_RUN=1; разобрать
+  #    account_id_needs_manual_reassignment и email_mismatch_needs_review;
+  # 5) выгрузить com.iwe.lms-identity-etl на Маке (писатель один);
+  # 6) перевести запись lms-identity-etl в calendar/process-catalog.yaml на этот сервер,
+  #    иначе молчащий таймер никто не заметит.
+  tsekh.lmsIdentityEtl = {
+    enable        = false;
+    user          = "tseren";
+    iweHome       = values.iweHome;
+    repoPath      = "${values.iweHome}/DS-IT-systems/neon-migrations";
+    commit        = "";
+    settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
 
