@@ -228,22 +228,17 @@ in
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
 
-  # Выключено, пока не сделано по порядку:
-  # 1) миграция 329 (neon-migrations) и пароль роли, проверки из хвоста миграции;
-  # 2) файл настроек с правами 600: DATABASE_URL_PERSONA_POOLED, KRATOS_ADMIN_URL,
-  #    KRATOS_ADMIN_USER, KRATOS_ADMIN_PASS;
-  # 3) копия neon-migrations на проверенном коммите, он же вписан в commit;
-  # 4) пробный прогон вручную: те же два файла окружения и ETL_DRY_RUN=1; разобрать
-  #    account_id_needs_manual_reassignment и email_mismatch_needs_review;
-  # 5) выгрузить com.iwe.lms-identity-etl на Маке (писатель один);
-  # 6) перевести запись lms-identity-etl в calendar/process-catalog.yaml на этот сервер,
-  #    иначе молчащий таймер никто не заметит.
+  # Учётные записи LMS → persona (WP-542 Ф11), включено 07.12. Роль в базе — миграция 329
+  # neon-migrations; файл настроек с правами 600: DATABASE_URL_PERSONA_POOLED,
+  # KRATOS_ADMIN_URL, KRATOS_ADMIN_USER, KRATOS_ADMIN_PASS. Копия отдельная: общая в
+  # DS-IT-systems обновляется сама. Новая версия: проверить, взять в этой копии
+  # (git fetch, checkout --detach), вписать в commit. Задача на Маке выгружена.
   tsekh.lmsIdentityEtl = {
-    enable        = false;
+    enable        = true;
     user          = "tseren";
     iweHome       = values.iweHome;
-    repoPath      = "${values.iweHome}/DS-IT-systems/neon-migrations";
-    commit        = "";
+    repoPath      = "/home/tseren/pinned/neon-migrations-lms-etl";
+    commit        = "04850b702db8241a2bcfb366c6c1c9ce79b32029";
     settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
