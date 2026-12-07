@@ -497,4 +497,55 @@ esac
   || fail_test "T7: FORCED_CARD was fabricated ($FORCED_CARD) for a semaphore with no archive/obligation terminal proof"
 echo "PASS: T7 -- a semaphore with no archive/obligation terminal proof does not fabricate FORCED_CARD on resume"
 
+# --- Test 9: the claim as note-commit really writes it, "<repo> <sha> - -"
+#     (WP-484 F324, 07.12.2026: T4 used the two-field form, so the manual exit
+#     refused every real session). The attested source claim is excluded from
+#     the ordinary proof; any other unproven claim still blocks the close.
+read -r E2E9 GOV9 SESS9 <<<"$(setup_e2e_sandbox e2e9)"
+export IWE_ROOT="$E2E9" IWE_GOVERNANCE_REPO="DS-strategy" IWE_AGENT="fixture" \
+       IWE_SESSIONS_ROOT="$SESS9" IWE_FROZEN_CANONICAL_PATH="" \
+       CLAUDE_CODE_SESSION_ID="fourfield-e2e" IWE_TEST_LEDGER_LOG="$E2E9/ledger.log"
+: > "$IWE_TEST_LEDGER_LOG"
+
+# Stops a fresh session with an unpublished source commit at PREPARED, optionally
+# with one more unpublished claim that is not part of the source set.
+prepare_four_field_session() {  # <slug> [foreign-sha] -> prints "<sem> <source-sha>"
+  local slug="$1" foreign="${2:-}" out wt sem src
+  out=$(cd "$GOV9" && bash "$GUARD" open --wp WP-561 --task fixture --slug "$slug" --agent fixture --isolate --force --close-path peer-session)
+  wt=$(printf '%s\n' "$out" | grep -o '"worktree_path": "[^"]*"' | cut -d'"' -f4)
+  [ -n "$wt" ] && [ -d "$wt" ] || fail_test "T9 setup ($slug): open --isolate gave no worktree"
+  sem=$(grep -lx "slug: $slug" "$E2E9"/.iwe-runtime/sessions/fixture-*.open)
+  src=$(record_orz_and_commit "$sem" "$SESS9" "$wt")
+  echo "commit: DS-strategy $src - -" >> "$sem"
+  [ -z "$foreign" ] || echo "commit: DS-strategy $foreign - -" >> "$sem"
+  if IWE_SESSION_GUARD_FAULT_POINT=after-prepared bash "$GUARD" close --wp WP-561 --slug "$slug" --agent fixture >/dev/null 2>"$E2E9/$slug.err"; then
+    fail_test "T9 setup ($slug): close did not stop at the after-prepared fault point"
+  fi
+  [ "$(_close_delivery_state "$sem" "$(_unique_record_field "$sem" close_delivery_session_id)")" = "prepared" ] \
+    || { cat "$E2E9/$slug.err" >&2; fail_test "T9 setup ($slug): session is not PREPARED after the fault"; }
+  printf '%s %s\n' "$sem" "$src"
+}
+
+git -C "$GOV9" checkout -q -b never-published
+git -C "$GOV9" commit -q --allow-empty -m "foreign unpublished work"
+FOREIGN9=$(git -C "$GOV9" rev-parse HEAD)
+git -C "$GOV9" checkout -q main
+
+read -r SEM9A SRC9A <<<"$(prepare_four_field_session four-field-foreign "$FOREIGN9")"
+if bash "$GUARD" close --wp WP-561 --slug four-field-foreign --agent fixture --abandon-prepared \
+     --i-understand-loss-risk --source-commit "$SRC9A" >/dev/null 2>"$E2E9/refuse.err"; then
+  fail_test "T9: an unproven claim outside the attested source set did not block the manual close"
+fi
+grep -q "$FOREIGN9" "$E2E9/refuse.err" \
+  || { cat "$E2E9/refuse.err" >&2; fail_test "T9: the refusal does not name the foreign claim"; }
+[ -f "$SEM9A" ] || fail_test "T9: a refused close removed the semaphore"
+
+read -r SEM9B SRC9B <<<"$(prepare_four_field_session four-field-own)"
+bash "$GUARD" close --wp WP-561 --slug four-field-own --agent fixture --abandon-prepared \
+  --i-understand-loss-risk --source-commit "$SRC9B" >/dev/null 2>"$E2E9/accept.err" \
+  || { cat "$E2E9/accept.err" >&2; fail_test "T9: the manual close refused its own four-field source claim"; }
+grep -q '^close_publish_proof: manual-abandon-attestation/v1$' "$SEM9B.closed" \
+  || fail_test "T9: the closed semaphore does not carry the manual attestation"
+echo "PASS: T9 -- four-field source claims are attested, a foreign unproven claim still blocks"
+
 echo "ALL PASS: session-guard-abandon-prepared-smoke.sh"

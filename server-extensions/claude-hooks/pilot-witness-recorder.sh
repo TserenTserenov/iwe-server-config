@@ -71,9 +71,22 @@ chmod 700 "$WITNESS_DIR" 2>/dev/null || true
 WITNESS_FILE="$WITNESS_DIR/$SESSION_ID_SAFE.jsonl"
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
+# WP-561 F104: consent to switch to another WP is decided here, at the moment the
+# pilot sends the message, because "yes" can only be read together with the reply it
+# answers. A parser failure means "no consent" and never costs the record itself.
+SWITCH=null
+SWITCH_PARSER="$(dirname "$0")/../../scripts/lib/wp_switch_consent.py"
+if [ -r "$SWITCH_PARSER" ]; then
+  PARSED=$(printf '%s' "$INPUT" | python3 -I "$SWITCH_PARSER" record 2>/dev/null) || PARSED=''
+  if [ -n "$PARSED" ] && printf '%s' "$PARSED" | jq -e . >/dev/null 2>&1; then
+    SWITCH=$PARSED
+  fi
+fi
+
 jq -cn --arg ts "$TS" --arg session_id "$SESSION_ID" --arg text "$PROMPT" \
-  --argjson input_keys "$INPUT_KEYS" --arg verdict "$WAKEUP_VERDICT" \
+  --argjson input_keys "$INPUT_KEYS" --arg verdict "$WAKEUP_VERDICT" --argjson switch "$SWITCH" \
   '{ts: $ts, session_id: $session_id, text: $text, input_keys: $input_keys}
+   + (if $switch == null then {} else {switch: $switch} end)
    + (if $verdict == "suspected" then {suspected_wakeup: true} else {} end)' >> "$WITNESS_FILE" 2>/dev/null
 chmod 600 "$WITNESS_FILE" 2>/dev/null || true
 

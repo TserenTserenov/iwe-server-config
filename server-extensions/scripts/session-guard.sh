@@ -2404,6 +2404,56 @@ _runtime_harness_session_id() {  # <agent>; guard UUID and harness UUID are dist
   printf '%s\n' "$native"
 }
 
+# WP-561 F104 (pilot 05.12): switching to another WP inside one conversation needs the
+# pilot's consent, read from the pilot-witness journal. Warns by default; refuses only
+# for Claude once the pilot creates .iwe-runtime/wp-switch-enforce. A broken check warns
+# and lets the open through: it guards against an accidental switch, nothing stronger.
+OPEN_SWITCH_FROM=""
+OPEN_SWITCH_CONSENT_TS=""
+_open_wp_switch_check() {  # <harness_id>; admission lock held
+  local harness="$1" lib result verdict number
+  OPEN_SWITCH_FROM=""
+  OPEN_SWITCH_CONSENT_TS=""
+  [[ "$WP" =~ ^WP-[1-9][0-9]*$ ]] || return 0
+  # No conversation id (Kimi, scripted callers) or a scheduled run: nothing to compare.
+  [ -n "$harness" ] && [ -z "$SCHEDULED_OWNER" ] || return 0
+  lib="$(dirname "${BASH_SOURCE[0]}")/lib/wp_switch_consent.py"
+  [ -r "$lib" ] || lib="$IWE_ROOT/scripts/lib/wp_switch_consent.py"
+  [ -r "$lib" ] || return 0
+  if ! result=$(python3 -I "$lib" check --sessions-dir "$SESSION_DIR" \
+      --journal "$IWE_ROOT/.iwe-runtime/pilot-witness/${harness}.jsonl" \
+      --agent "$AGENT" --harness "$harness" --wp "$WP") \
+      || ! verdict=$(printf '%s' "$result" | jq -r '.verdict'); then
+    echo "WARNING: проверка перехода между РП не отработала, открытие продолжается без неё" >&2
+    return 0
+  fi
+  OPEN_SWITCH_CONSENT_TS=$(printf '%s' "$result" | jq -r '.consent_ts // empty')
+  case "$verdict" in
+    consented|missing) OPEN_SWITCH_FROM=$(printf '%s' "$result" | jq -r '.from') ;;
+    *) return 0 ;;
+  esac
+  jq -cn --arg ts "$(now_iso)" --arg agent "$AGENT" --arg harness "$harness" \
+    --arg from "$OPEN_SWITCH_FROM" --arg to "$WP" --arg verdict "$verdict" \
+    '{ts: $ts, agent: $agent, harness_session_id: $harness, from: $from, to: $to, verdict: $verdict}' \
+    >> "$IWE_ROOT/.iwe-runtime/wp-switch-observations.jsonl" \
+    || echo "WARNING: наблюдение о переходе между РП не записано" >&2
+  [ "$verdict" = "missing" ] || return 0
+  number="${WP#WP-}"
+  echo "WARNING: переход с ${OPEN_SWITCH_FROM} на ${WP} без согласия пилота в этой беседе." >&2
+  echo "         Спросите пилота одним вопросом «Перейти на РП-${number}?» и до ответа по новому РП не работайте." >&2
+  case "$AGENT" in
+    claude|claude-code)
+      if [ -e "$IWE_ROOT/.iwe-runtime/wp-switch-enforce" ]; then
+        fail "open: переход на ${WP} не согласован пилотом. После его «да» (или поручения с номером РП) повторите открытие" 1
+      fi
+      echo "         Проверка пока только предупреждает, открытие продолжается." >&2
+      ;;
+    *)
+      echo "         Для агента ${AGENT} записи реплик пилота неполны, поэтому это только предупреждение." >&2
+      ;;
+  esac
+}
+
 _open_native_identity_available() {  # admission lock held; no adoption of another guard ID
   python3 - "$SESSION_DIR" "$AGENT" "$1" "$2" "$WP" "${SLUG:-$WP}" "${IWE_SESSION_ID:-}" <<'PY_NATIVE'
 import datetime
@@ -3357,8 +3407,8 @@ HEAL_WORD_WINDOW_SEC=7200
 #   - among messages with the same second, the later line of the log is newer.
 #   - the latest message inside the window that names the target decides: an
 #     older word does not outvote a newer ambiguous or rejected one.
-# Only the Claude hook writes witness logs: for Codex/Kimi the pilot's word cannot
-# be proven. Returns 0 proven (HEAL_WORD_TS, HEAL_WORD_TEXT, HEAL_WORD_FILE set),
+# Only a Claude witness log proves a word: the Codex hook writes the same journal
+# without filtering machine inserts, and Kimi writes none. Returns 0 proven (HEAL_WORD_TS, HEAL_WORD_TEXT, HEAL_WORD_FILE set),
 # 1 not found (HEAL_WORD_WHY may name a rejected message), 2 the caller's
 # conversation identity is unknown, 3 unprovable for this agent, 4 the word is the
 # only record, 6 the pairing is ambiguous (HEAL_WORD_WHY says where).
@@ -3367,8 +3417,8 @@ HEAL_WORD_TEXT=""
 HEAL_WORD_FILE=""
 HEAL_WORD_WHY=""
 # WP-484 Ф323 (05.12): can this caller's conversation carry a pilot's word at all?
-# Only the Claude hook keeps the pilot-witness log, so a word typed into a Kimi or
-# Codex conversation is never readable here. Shared by _heal_pilot_word_proven and
+# Only the Claude hook's pilot-witness log is trusted here (see above), so a word typed
+# into a Kimi or Codex conversation is never accepted. Shared by _heal_pilot_word_proven and
 # `close --pilot-release`, which refuses such callers BEFORE issuing a code (live case
 # 05.12, WP-170: Kimi asked the pilot for a line the guard could not read, three times
 # that day). rc 0 readable, 2 the caller has no conversation identity, 3 the caller is
@@ -6776,6 +6826,7 @@ if [ "$CMD" = "open" ]; then
       *) fail "open: quarantine/admission state неоднозначен; fail closed" 1 ;;
     esac
   fi
+  _open_wp_switch_check "$OPEN_HARNESS_SESSION_ID"
 
   # Warn (never block) when another ACTIVE semaphore for the same WP already
   # exists in a DIFFERENT checkout of the same upstream repo — the class of
@@ -7669,6 +7720,9 @@ $isolate_status_code $isolate_status_path"
     [ -n "$OPEN_WP_LAST_SESSION" ] && echo "wp_last_session: $OPEN_WP_LAST_SESSION"
     [ -n "$OPEN_INBOX_NEW" ] && echo "inbox_new: $OPEN_INBOX_NEW"
     [ -n "$OPEN_INBOX_LAST_ID" ] && echo "inbox_last_id: $OPEN_INBOX_LAST_ID"
+    # WP-561 F104: a consent is spent by the mark that used it.
+    if [ -n "$OPEN_SWITCH_FROM" ]; then echo "switch_from: $OPEN_SWITCH_FROM"; fi
+    if [ -n "$OPEN_SWITCH_CONSENT_TS" ]; then echo "switch_consent_ts: $OPEN_SWITCH_CONSENT_TS"; fi
     [ -n "$SCHEDULED_OWNER" ] && echo "scheduled_owner: $SCHEDULED_OWNER"
     [ -n "$SCHEDULED_RUN_ID" ] && echo "scheduled_run_id: $SCHEDULED_RUN_ID"
     # Recorded here so `close` (a separate invocation, possibly a different
@@ -13618,8 +13672,12 @@ _close_delivery_and_transition() {
         # set, never an entire repository or an unbounded foreign scope.
         verified_json=$(_unique_record_field "$SEM_FILE" close_delivery_source_commits || true)
         local excluded_source_claims
-        excluded_source_claims=$(jq -cn --arg repo "$GOV_REPO" --argjson commits "$verified_json" \
-          '$commits | map($repo + " " + .)') \
+        # A claim line is "<repo> <sha>" or "<repo> <sha> <hint> <hint>": match on the
+        # first two fields, hand over the stored line, which is what gets compared.
+        excluded_source_claims=$(sed -n 's/^commit: //p' "$SEM_FILE" \
+          | jq -Rnc --arg repo "$GOV_REPO" --argjson commits "$verified_json" \
+            '[inputs | . as $claim | split(" ")
+              | select(.[0] == $repo and (.[1] | IN($commits[]))) | $claim]') \
           || fail "close --abandon-prepared: source commit claims повреждены" 7
         _claimed_commits_have_publish_proof "$SEM_FILE" "$excluded_source_claims" \
           || fail "close --abandon-prepared: дополнительная note-commit заявка не имеет независимого publish proof" 7
