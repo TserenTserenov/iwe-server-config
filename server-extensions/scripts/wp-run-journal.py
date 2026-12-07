@@ -11,11 +11,13 @@ Design sources (DS-my-strategy, inbox/WP-626/):
   F4/state-contract-v0-draft.md    event types, phase statuses, recovery
   F6/revision-2-fixes.md           rights by substance, lease, hash chain,
                                    pilot answers only from the answer box
-  F2/role-and-rights-draft.md      rights table P1-P19
+  F2/role-and-rights-draft.md      rights table P1-P21 (P20, P21 added 07.12 after the F9 repeat run)
 
 Usage:
   wp-run-journal.py create  --run-dir D --wp N --description-ref REF
                             [--preset lead|ask] [--rights-json FILE] [--budget-json JSON]
+                            (rights: the contracts.yaml of the WP raises the table by itself;
+                            --rights-json may only raise further)
                             (refuses unless scripts/check-wp-readiness.py of the repository
                             that holds the run folder is the origin/main version and, called with
                             --for-launch (admission and the pilot's launch word required), ends
@@ -90,9 +92,17 @@ DEFAULT_RIGHTS = {
     "P11": "confirm", "P12": "auto", "P13": "confirm", "P14": "pilot-only",
     "P15": "pilot-only", "P16": "pilot-only", "P17": "pilot-only",
     "P18": "pilot-only", "P19": "auto",
+    # Added after the F9 repeat smoke run (pilot 07.12.2026, report section 4 items 1-2):
+    # P20 accept a phase with a contract criterion left unmet; P21 how to finish a phase
+    # when a source is unreachable or the contract reads two ways.
+    "P20": "pilot-only", "P21": "pilot-only",
 }
 # Revision 2 section 2: risk is derived from the rule, never set by the Manager.
-HIGH_RISK_RULES = {"P8", "P11", "P13", "P14", "P15", "P16", "P17", "P18"}
+HIGH_RISK_RULES = {"P8", "P11", "P13", "P14", "P15", "P16", "P17", "P18", "P20", "P21"}
+# Checker verdicts that let a phase move on; "pass-unmet" names the criteria left unmet
+# by the pilot's own decision and is accepted only with the pilot's "yes" under P20.
+PASSING_VERDICTS = ("pass", "pass-with-remarks", "pass-unmet")
+VERDICTS = PASSING_VERDICTS + ("fail",)
 
 REQUIRED = {
     "run-created": ["wp", "description_ref", "host"],
@@ -135,6 +145,9 @@ TRANSITIONS = {
     ("accepted-unconfirmed", "accepted"), ("accepted-unconfirmed", "ready"),
 }
 BACKWARD_REASONS = {"rollback", "ceiling", "stuck", "new-attempt", "recovery"}
+# not_launched is the Manager's word that no executor ran; the program cannot check it, so it
+# bounds the abuse instead (Codex review 07.12): once per phase, soon after the assignment.
+NOT_LAUNCHED_WINDOW = timedelta(minutes=15)
 # An executor may still be working on a phase in these statuses (v0: one at a time).
 IN_FLIGHT = {"assigned", "unknown"}
 STOP_REJECTS_IN_A_ROW = 3
@@ -263,6 +276,10 @@ class State:
         self.rollbacks: dict[str, set] = {}
         self.chains: dict[str, list] = {}
         self.unconfirmed: dict[str, str] = {}
+        # phase -> attempts withdrawn as assigned -> ready (new-attempt, not_launched) before any
+        # submission; the Manager's claim, kept in the journal for the M4 check.
+        self.not_launched: dict[str, int] = {}
+        self.assigned_at: dict[str, str] = {}  # phase -> ts of its latest phase-assigned
         # approval request id -> what used it; one pilot "yes" approves one action
         # (a multi-phase rollback of the same decision may reuse it).
         self.consumed: dict[str, str] = {}
@@ -329,6 +346,7 @@ class State:
             for phase in set(self.status) - set(p["graph"]["phases"]):
                 self.status[phase] = "cancelled"
         elif etype == "phase-assigned":
+            self.assigned_at[p["phase"]] = event["ts"]
             self.attempts[p["phase"]] = p["attempt"]
             self.executors[(p["phase"], p["attempt"])] = str(p["executor"])
             if "contract_version" in p:
@@ -339,6 +357,9 @@ class State:
         elif etype == "verification-recorded" and p.get("scope") != "run":
             self.verdicts[(p["phase"], p["attempt"])] = p["verdict"]
         elif etype == "phase-transitioned":
+            if self.status.get(p["phase"]) == "assigned" and p["to"] == "ready" \
+                    and p.get("reason") == "new-attempt" and p.get("not_launched") is True:
+                self.not_launched[p["phase"]] = self.not_launched.get(p["phase"], 0) + 1
             self.status[p["phase"]] = p["to"]
             if p["to"] == "accepted-unconfirmed":
                 self.unconfirmed[p["phase"]] = p["unconfirmed"]
@@ -482,11 +503,28 @@ def assignment_gaps(p: dict) -> list[str]:
     return gaps
 
 
-def check_assignment(state: State, p: dict) -> None:
+def fingerprint_inputs(repo: Path, inputs: list) -> None:
+    """Fill each input's sha256 from the file itself: the Manager names paths, the program
+    computes fingerprints (F9 repeat run: a fingerprint typed by the Manager was invented)."""
+    root = repo.resolve()
+    for entry in inputs:
+        if not (isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"].strip()):
+            raise Invalid("phase-assigned: each input is an object with a path relative to the repository")
+        path = (root / entry["path"]).resolve()
+        if root not in path.parents or not path.is_file():
+            raise Invalid(f"phase-assigned: input {entry['path']!r} is not a file in {root}")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if entry.setdefault("sha256", actual) != actual:
+            raise Invalid(f"phase-assigned: input {entry['path']!r} has sha256 {actual}, "
+                          f"not {entry['sha256']!r}; leave sha256 out and the program fills it")
+
+
+def check_assignment(state: State, p: dict, repo: Path) -> None:
     phase = p["phase"]
     gaps = assignment_gaps(p)
     if gaps:
         raise Invalid(f"phase-assigned: needs clarification, empty: {'; '.join(gaps)}")
+    fingerprint_inputs(repo, p["inputs"])
     if state.status.get(phase) != "ready":
         raise Invalid(f"phase-assigned: {phase} is {state.status.get(phase)}, not ready")
     busy = sorted(name for name, status in state.status.items() if status in IN_FLIGHT)
@@ -496,7 +534,8 @@ def check_assignment(state: State, p: dict) -> None:
     attempt = state.attempts.get(phase, 0) + 1
     if p.setdefault("attempt", attempt) != attempt:
         raise Invalid(f"phase-assigned: attempt must be {attempt}")
-    if attempt >= 3:
+    # Attempts withdrawn before any executor was launched do not count towards P6.
+    if attempt - state.not_launched.get(phase, 0) >= 3:
         need_approval(state, "phase-assigned", p, f"attempt {attempt} of {phase} (P6)")
         return
     limit = state.plans[0]["graph"]["phases"].get(phase, {}).get("budget_min")
@@ -520,11 +559,58 @@ def check_submission_contract(state: State, p: dict) -> None:
                       f"assigned {assigned!r} for attempt {p['attempt']} of {p['phase']}")
 
 
+def check_deps_ready(state: State, phase: str, p: dict) -> None:
+    """waiting -> ready: every dependency accepted, or (F2 section 3) one directly dependent
+    phase with a reversible result may start on a dependency accepted but not yet confirmed."""
+    pending = [dep for dep in state.deps(phase) if state.status.get(dep) != "accepted"]
+    if not pending:
+        return
+    not_unconfirmed = [dep for dep in pending if state.status.get(dep) != "accepted-unconfirmed"]
+    if not_unconfirmed:
+        raise Refused(f"{phase} not ready: dependencies {not_unconfirmed} are not accepted")
+    if p.get("on_unconfirmed") is not True:
+        raise Refused(f"{phase} not ready: {pending} are accepted but unconfirmed; a phase with a reversible "
+                      "result may start on them with on_unconfirmed: true (F2 section 3, rolled back by P9)")
+    for dep in pending:
+        started = sorted(other for other, spec in state.plan["phases"].items()
+                         if other != phase and dep in spec.get("deps", [])
+                         and state.status.get(other) not in ("waiting", "cancelled"))
+        if started:
+            raise Refused(f"{phase} not ready: {started} already works on unconfirmed {dep}; "
+                          "only one directly dependent phase may (F2 section 3)")
+
+
+def check_not_launched(state: State, p: dict, current: str | None) -> None:
+    """A withdrawn attempt is spared from P6 once per phase and only shortly after it was assigned."""
+    phase = p["phase"]
+    if p["not_launched"] is not True or current != "assigned" or p["to"] != "ready" \
+            or p["reason"] != "new-attempt":
+        raise Invalid("not_launched: true applies only to assigned -> ready with reason new-attempt")
+    if state.not_launched.get(phase, 0):
+        raise Refused(f"{phase} already had an attempt withdrawn as not launched; withdraw without the flag (P6 counts it)")
+    age = now() - datetime.fromisoformat(state.assigned_at[phase].replace("Z", "+00:00"))
+    if age < timedelta(0):
+        raise Refused(f"{phase} was assigned in the future by this clock; withdraw without not_launched (P6 counts it)")
+    if age > NOT_LAUNCHED_WINDOW:
+        raise Refused(f"{phase} was assigned more than {NOT_LAUNCHED_WINDOW} ago; an executor may have run, "
+                      "withdraw without not_launched (P6 counts it)")
+
+
+def require_verdict_approval(state: State, p: dict, verdict: str | None) -> None:
+    """The pilot's 'yes' that a non-clean passing verdict needs before acceptance."""
+    if verdict == "pass-with-remarks":
+        need_approval(state, "phase-transitioned", p, "accepting with remarks (P5)")
+    elif verdict == "pass-unmet":
+        need_approval(state, "phase-transitioned", p, "accepting with a contract criterion unmet (P20)")
+
+
 def check_transition(state: State, p: dict) -> None:
     phase, target = p["phase"], p["to"]
     current = state.status.get(phase)
     if current is None:
         raise Invalid(f"phase-transitioned: unknown phase {phase}")
+    if "not_launched" in p:  # checked before any early return: the flag is refused wherever it does not apply
+        check_not_launched(state, p, current)
     if target == "cancelled":
         need_approval(state, "phase-transitioned", p, "cancelling a phase (P11)")
         return
@@ -534,23 +620,26 @@ def check_transition(state: State, p: dict) -> None:
     if backward and p["reason"] not in BACKWARD_REASONS:
         raise Invalid(f"phase-transitioned: backward move needs reason in {sorted(BACKWARD_REASONS)}")
     if current == "waiting":
-        pending = [dep for dep in state.deps(phase) if state.status.get(dep) != "accepted"]
-        if pending:
-            raise Refused(f"{phase} not ready: dependencies {pending} are not accepted")
+        check_deps_ready(state, phase, p)
+    if target == "accepted" or (target == "accepted-unconfirmed" and current == "checking"):
+        on_unconfirmed = [dep for dep in state.deps(phase) if state.status.get(dep) != "accepted"]
+        if on_unconfirmed:
+            raise Refused(f"{phase} rests on unconfirmed {on_unconfirmed}: it is accepted only after they are (F2 section 3)")
+    verdict = state.verdicts.get((phase, state.attempts.get(phase, 0)))
     if target in ("accepted", "accepted-unconfirmed") and current == "checking" \
             and state.plan["phases"].get(phase, {}).get("class") == "Ц":
         raise Refused(f"{phase} is a class Ц phase: it is accepted only through awaiting-decision")
     if target in ("accepted", "accepted-unconfirmed") and current == "checking":
-        verdict = state.verdicts.get((phase, state.attempts.get(phase, 0)))
-        if verdict == "pass-with-remarks":
-            need_approval(state, "phase-transitioned", p, "accepting with remarks (P5)")
-        elif verdict != "pass":
+        if verdict not in PASSING_VERDICTS:
             raise Refused(f"{phase} has no passing verdict for its current attempt (P4)")
+        if verdict == "pass-unmet" and target == "accepted-unconfirmed":
+            raise Refused(f"{phase} leaves a contract criterion unmet: only the pilot accepts it (P20), "
+                          "there is no work on it unconfirmed")
+        require_verdict_approval(state, p, verdict)
     if target == "accepted-unconfirmed" and not p.get("unconfirmed"):
         raise Invalid("accepted-unconfirmed needs the unconfirmed decision id")
     if target == "awaiting-decision":
-        verdict = state.verdicts.get((phase, state.attempts.get(phase, 0)))
-        if state.plan["phases"].get(phase, {}).get("class") != "Ц" or verdict not in ("pass", "pass-with-remarks"):
+        if state.plan["phases"].get(phase, {}).get("class") != "Ц" or verdict not in PASSING_VERDICTS:
             raise Refused("only a class Ц phase whose decision card passed checking may await a decision")
     if current == "awaiting-decision" and target == "accepted":
         # Only a decision made on the current attempt settles its card (a new attempt is a new card).
@@ -560,8 +649,7 @@ def check_transition(state: State, p: dict) -> None:
         if not settled:
             raise Refused(f"{phase} waits for a goal/risk decision confirmed by the pilot")
         # The decision answers the question on the card, not the checker's remarks (F8: recovery skipped P5).
-        if state.verdicts.get((phase, state.attempts.get(phase, 0))) == "pass-with-remarks":
-            need_approval(state, "phase-transitioned", p, "accepting with remarks (P5)")
+        require_verdict_approval(state, p, verdict)
     if current == "accepted-unconfirmed" and target == "accepted":
         decision = state.decisions.get(state.unconfirmed.get(phase, ""), {})
         if decision.get("status") != "confirmed":
@@ -619,6 +707,12 @@ def check_decision(state: State, p: dict) -> None:
 def check_verification(state: State, p: dict) -> None:
     if p.get("scope") == "run":
         return
+    if p["verdict"] not in VERDICTS:
+        raise Invalid(f"verification-recorded: verdict must be one of {', '.join(VERDICTS)}")
+    unmet = p.get("unmet")
+    if p["verdict"] == "pass-unmet" and not (
+            isinstance(unmet, list) and unmet and all(isinstance(c, str) and c.strip() for c in unmet)):
+        raise Invalid("verification-recorded: pass-unmet needs unmet: the contract criteria left unmet")
     phase, attempt = p["phase"], p["attempt"]
     if state.status.get(phase) != "checking" or attempt != state.attempts.get(phase):
         raise Invalid(f"verification-recorded: {phase} attempt {attempt} is not the one being checked")
@@ -662,7 +756,7 @@ def validate(run_dir: Path, state: State, etype: str, p: dict) -> None:
     if etype == "plan-revised":
         check_plan(state, p)
     elif etype == "phase-assigned":
-        check_assignment(state, p)
+        check_assignment(state, p, run_dir.resolve().parents[3])
     elif etype == "artifact-submitted":
         if state.status.get(p["phase"]) not in ("assigned", "unknown"):
             raise Invalid(f"artifact-submitted: {p['phase']} is not assigned")
@@ -812,16 +906,54 @@ def check_launch_allowed(run_dir: Path, args) -> None:
         raise Invalid(f"WP-{wp} is not ready for the Manager (exit {res.returncode}):\n{shown}")
 
 
+def contract_rights(repo: Path, wp: str) -> dict[str, str]:
+    """Rights the WP's contracts raise: the top-level rights plus those of the phases in run_scope
+    (all phases when there is none), strongest wins. The journal holds one table per run, so a
+    phase's raise applies to the whole run: stricter, never weaker (F9 repeat run, item 3)."""
+    path = repo / "inbox" / f"WP-{wp}" / "contracts.yaml"
+    if not path.is_file():
+        return {}
+    import yaml  # only create needs it; the rest of the program stays stdlib-only
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as error:
+        raise Invalid(f"rights: {path} is not valid YAML: {error}") from error
+    phases = doc.get("phases") or {}
+    scope = doc.get("run_scope") or list(phases)
+    found: dict[str, str] = {}
+    for rights in [doc.get("rights")] + [(phases.get(name) or {}).get("rights") for name in scope]:
+        for rule, right in (rights or {}).items():
+            if rule not in DEFAULT_RIGHTS or right not in RIGHT_ORDER:
+                raise Invalid(f"rights: {path} names unknown rule or right {rule}: {right}")
+            if RIGHT_ORDER[right] > RIGHT_ORDER[found.get(rule, "auto")]:
+                found[rule] = right
+    return found
+
+
+def run_raises(repo: Path, wp: str, rights_json: str | None) -> dict[str, str]:
+    """The contract's rights, raised further by --rights-json; a flag that lowers one is refused."""
+    raises = contract_rights(repo, wp)
+    extra = json.loads(Path(rights_json).read_text()) if rights_json else {}
+    unknown = set(extra) - set(DEFAULT_RIGHTS)
+    if unknown or any(r not in RIGHT_ORDER for r in extra.values()):
+        raise Invalid(f"rights: unknown rules or rights {sorted(unknown) or extra}")
+    lowered = sorted(rule for rule, right in extra.items()
+                     if rule in raises and RIGHT_ORDER[right] < RIGHT_ORDER[raises[rule]])
+    if lowered:
+        raise Invalid(f"rights: --rights-json lowers {lowered} below the contract; rights only go up")
+    for rule, right in extra.items():
+        if RIGHT_ORDER[right] > RIGHT_ORDER[raises.get(rule, "auto")]:
+            raises[rule] = right
+    return raises
+
+
 def cmd_create(args) -> int:
     run_dir = Path(args.run_dir)
     check_launch_allowed(run_dir, args)
     with run_lock(run_dir):
         if read_lines(run_dir):
             raise Invalid("run already exists")
-        raises = json.loads(Path(args.rights_json).read_text()) if args.rights_json else {}
-        unknown = set(raises) - set(DEFAULT_RIGHTS)
-        if unknown or any(r not in RIGHT_ORDER for r in raises.values()):
-            raise Invalid(f"rights: unknown rules or rights {sorted(unknown) or raises}")
+        raises = run_raises(run_dir.resolve().parents[3], str(args.wp), args.rights_json)
         seed = os.urandom(16).hex()
         atomic_write(run_dir / "protected" / "seed", seed)
         events: list[dict] = []
@@ -872,6 +1004,12 @@ def append_checked(run_dir: Path, epoch: int, etype: str, payload: dict,
                         {"attempted_type": etype, "attempted": payload, "why": str(refusal)},
                         "program", epoch, caused_by)
             raise
+        if etype == "run-completed":
+            # The sampling seed goes on record when the run closes, so the M5 report can cite it
+            # from the journal (F9 repeat run, item 8); the Manager never supplies it.
+            if "seed" in payload:
+                raise Invalid("run-completed: the program records the seed itself")
+            payload["seed"] = (run_dir / "protected" / "seed").read_text(encoding="utf-8").strip()
         dry_apply(events, etype, payload)
         event = write_event(run_dir, events, etype, payload, actor, epoch, caused_by)
         if etype == "run-completed":  # a stopped run keeps its session restricted until the pilot decides

@@ -111,10 +111,28 @@ decision_of() {  # decision_of <hook stdout> -> block | pass
   fi
 }
 
-# === 1. Ритуала нет: никогда не блокирует, событие пишется один раз ===
-P1="$TMP_DIR/absent"; make_project "$P1"
+# make_mark <project> <session_id> [ritual_verdict]: session mark of this conversation
+make_mark() {
+  mkdir -p "$1/.iwe-runtime/sessions"
+  local mark="$1/.iwe-runtime/sessions/claude-code-$2.open"
+  printf 'agent: claude-code\nharness_session_id: %s\n' "$2" > "$mark"
+  [ -z "${3:-}" ] || printf 'ritual_verdict: %s\n' "$3" >> "$mark"
+}
+
+# status_of <project> <session_id> -> last recorded status, "none" if never recorded
+status_of() {
+  cat "$1/.claude/state/ritual-checked-$2" 2>/dev/null || echo none
+}
+
+calls_of() {  # calls_of <project> -> number of ledger writes
+  [ -f "$1/ledger.calls" ] && grep -c . "$1/ledger.calls" || echo 0
+}
+
+# === 1. Ритуал требовался и не показан: не блокирует, событие пишется один раз ===
+P1="$TMP_DIR/absent"; make_project "$P1"; make_mark "$P1" sess-absent full
 make_transcript "$P1/transcript.jsonl" absent 30
 OUT1=$(run_hook "$P1" "$P1/transcript.jsonl" sess-absent)
+check "absent: записан статус absent" absent "$(status_of "$P1" sess-absent)"
 check "absent: Stop не блокирует" pass "$(decision_of "$OUT1")"
 check "absent: маркер проверки поставлен (ledger записан)" yes \
   "$([ -f "$P1/.claude/state/ritual-checked-sess-absent" ] && echo yes || echo no)"
@@ -140,7 +158,7 @@ check "trivial: ledger не трогается" no "$([ -e "$P3/ledger.calls" ] 
 check "trivial: маркеров нет" 0 "$(find "$P3/.claude/state" -type f | wc -l | tr -d ' ')"
 
 # === 4. ledger недоступен: не блокирует, пропуск события виден в stderr ===
-P4="$TMP_DIR/noledger"; make_project "$P4" no-ledger
+P4="$TMP_DIR/noledger"; make_project "$P4" no-ledger; make_mark "$P4" sess-noledger full
 make_transcript "$P4/transcript.jsonl" absent 30
 OUT6=$(run_hook "$P4" "$P4/transcript.jsonl" sess-noledger)
 check "no-ledger: не блокирует" pass "$(decision_of "$OUT6")"
@@ -150,13 +168,79 @@ check "no-ledger: пропуск записи назван в stderr" yes \
 # === 5. просроченный маркер проверки убирается уборкой ===
 P5="$TMP_DIR/cleanup"; make_project "$P5"
 make_transcript "$P5/transcript.jsonl" ritual 30
-touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null || date -d '2 days ago' +%Y%m%d%H%M)" \
-  "$P5/.claude/state/ritual-checked-stale"
+age() {  # age <days> <file>: set the file's modification time that many days back
+  touch -t "$(date -v-"$1"d +%Y%m%d%H%M 2>/dev/null || date -d "$1 days ago" +%Y%m%d%H%M)" "$2"
+}
+age 40 "$P5/.claude/state/ritual-checked-stale"
+age 2 "$P5/.claude/state/ritual-confirmed-stale"
+age 2 "$P5/.claude/state/ritual-checked-recent"
 run_hook "$P5" "$P5/transcript.jsonl" sess-cleanup >/dev/null
 check "cleanup: старый маркер проверки удалён" no \
   "$([ -f "$P5/.claude/state/ritual-checked-stale" ] && echo yes || echo no)"
+check "cleanup: двухдневный маркер согласия удалён" no \
+  "$([ -f "$P5/.claude/state/ritual-confirmed-stale" ] && echo yes || echo no)"
+check "cleanup: двухдневный маркер проверки жив" yes \
+  "$([ -f "$P5/.claude/state/ritual-checked-recent" ] && echo yes || echo no)"
 check "cleanup: свежий маркер проверки остался" yes \
   "$([ -f "$P5/.claude/state/ritual-checked-sess-cleanup" ] && echo yes || echo no)"
+
+# === 6. РП-484 Ф351: отметки ещё нет -> «нет» не пишется; показанный позже виден ===
+P6="$TMP_DIR/late"; make_project "$P6"
+make_transcript "$P6/transcript.jsonl" absent 30
+run_hook "$P6" "$P6/transcript.jsonl" sess-late >/dev/null
+check "late: без отметки сессии ничего не пишется" 0 "$(calls_of "$P6")"
+make_transcript "$P6/transcript.jsonl" ritual 30
+run_hook "$P6" "$P6/transcript.jsonl" sess-late >/dev/null
+check "late: показанный позже Ритуал записан" text_and_pause "$(status_of "$P6" sess-late)"
+
+# === 7. охранник решил «не нужен»: not_required, один раз ===
+P7="$TMP_DIR/notrequired"; make_project "$P7"; make_mark "$P7" sess-none none
+make_transcript "$P7/transcript.jsonl" absent 30
+run_hook "$P7" "$P7/transcript.jsonl" sess-none >/dev/null
+run_hook "$P7" "$P7/transcript.jsonl" sess-none >/dev/null
+check "not_required: статус" not_required "$(status_of "$P7" sess-none)"
+check "not_required: одна запись на два Stop" 1 "$(calls_of "$P7")"
+
+# === 8. сначала нет, потом показан: две записи, после находки тишина ===
+P8="$TMP_DIR/recover"; make_project "$P8"; make_mark "$P8" sess-rec reminder
+make_transcript "$P8/transcript.jsonl" absent 30
+run_hook "$P8" "$P8/transcript.jsonl" sess-rec >/dev/null
+make_transcript "$P8/transcript.jsonl" ritual 30
+run_hook "$P8" "$P8/transcript.jsonl" sess-rec >/dev/null
+run_hook "$P8" "$P8/transcript.jsonl" sess-rec >/dev/null
+check "recover: итоговый статус" text_and_pause "$(status_of "$P8" sess-rec)"
+check "recover: две записи" 2 "$(calls_of "$P8")"
+
+# === 9. отметка без решения охранника (старая версия) -> absent ===
+P9="$TMP_DIR/unrecorded"; make_project "$P9"; make_mark "$P9" sess-old
+make_transcript "$P9/transcript.jsonl" absent 30
+run_hook "$P9" "$P9/transcript.jsonl" sess-old >/dev/null
+check "unrecorded: absent" absent "$(status_of "$P9" sess-old)"
+
+# === 10. пустой маркер прежней версии = уже проверено ===
+P10="$TMP_DIR/legacy"; make_project "$P10"; make_mark "$P10" sess-legacy full
+: > "$P10/.claude/state/ritual-checked-sess-legacy"
+make_transcript "$P10/transcript.jsonl" absent 30
+run_hook "$P10" "$P10/transcript.jsonl" sess-legacy >/dev/null
+check "legacy: повторной записи нет" 0 "$(calls_of "$P10")"
+
+# === 11. беседа старше суток: чужая уборка не заставляет записать то же второй раз ===
+P11="$TMP_DIR/longlived"; make_project "$P11"
+make_mark "$P11" sess-long full; make_mark "$P11" sess-other full
+make_transcript "$P11/transcript.jsonl" absent 30
+run_hook "$P11" "$P11/transcript.jsonl" sess-long >/dev/null
+age 2 "$P11/.claude/state/ritual-checked-sess-long"
+run_hook "$P11" "$P11/transcript.jsonl" sess-other >/dev/null
+run_hook "$P11" "$P11/transcript.jsonl" sess-long >/dev/null
+check "longlived: две беседы, две записи" 2 "$(calls_of "$P11")"
+
+# === 12. решение «нужен» читается из отметки в любом состоянии ===
+P12="$TMP_DIR/states"; make_project "$P12"; make_mark "$P12" sess-st none
+printf 'harness_session_id: sess-st\nritual_verdict: full\n' \
+  > "$P12/.iwe-runtime/sessions/claude-code-x.open.closed-local"
+make_transcript "$P12/transcript.jsonl" absent 30
+run_hook "$P12" "$P12/transcript.jsonl" sess-st >/dev/null
+check "states: требование из closed-local учтено" absent "$(status_of "$P12" sess-st)"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

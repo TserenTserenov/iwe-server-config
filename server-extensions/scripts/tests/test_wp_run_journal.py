@@ -5,6 +5,7 @@ Each test drives the CLI on a throwaway run folder and asserts the exit code
 and what the journal holds afterwards (written event, refusal event, or nothing).
 Run: python3 scripts/tests/test_wp_run_journal.py
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -17,8 +18,8 @@ TOOL = os.environ.get("WP_RUN_JOURNAL") or os.path.realpath(
     os.path.join(os.path.dirname(__file__), "..", "wp-run-journal.py"))
 T0 = "2026-12-01T10:00:00Z"
 # What every phase-assigned must carry besides phase and executor (F4 contract, F8).
-CONTRACT = {"inputs": [{"path": "inbox/WP-999/in.md", "sha256": "ab12"}],
-            "contract_version": "v1", "ceiling": 60}
+INPUT = "inbox/WP-999/in.md"  # created by Run; the program fills its sha256 itself
+CONTRACT = {"inputs": [{"path": INPUT}], "contract_version": "v1", "ceiling": 60}
 
 
 def git(root: Path, *cmd: str) -> None:
@@ -52,7 +53,10 @@ class Run:
         self.holder = "mgr-1"
         self.host = "tsekh-1"
         self.epoch = None
+        self.root = root
         self.readiness = readiness_stub(root)
+        (root / INPUT).parent.mkdir(parents=True, exist_ok=True)
+        (root / INPUT).write_text("phase input\n")
 
     def cli(self, *args):
         env = {**os.environ, "WP_RUN_JOURNAL_NOW": self.clock, "IWE_WP_MANAGER_STATE": str(self.state_dir),
@@ -117,7 +121,7 @@ class Run:
     def move(self, phase, to, reason="next", **extra):
         return self.append("phase-transitioned", {"phase": phase, "to": to, "reason": reason, **extra})
 
-    def run_to_checking(self, phase, verdict="pass"):
+    def run_to_checking(self, phase, verdict="pass", **verification):
         assert self.move(phase, "ready")[0] == 0
         assert self.append("phase-assigned", {"phase": phase, "executor": "sonnet", **CONTRACT})[0] == 0
         attempt = max(e["payload"]["attempt"] for e in self.events()
@@ -125,8 +129,8 @@ class Run:
         assert self.append("artifact-submitted", {"phase": phase, "attempt": attempt,
                                                   "submission_ref": "s", "submission_sha": "x", "contract_version": "v1"})[0] == 0
         assert self.move(phase, "checking")[0] == 0
-        assert self.append("verification-recorded", {"phase": phase, "attempt": attempt,
-                                                     "verifier": "codex", "verdict": verdict})[0] == 0
+        assert self.append("verification-recorded", {"phase": phase, "attempt": attempt, "verifier": "codex",
+                                                     "verdict": verdict, **verification})[0] == 0
 
 
 TWO = {"A": {"deps": [], "budget_min": 60}, "B": {"deps": ["A"], "budget_min": 60}}
@@ -900,6 +904,188 @@ class JournalTest(unittest.TestCase):
             self.assertEqual(self.run.move(phase, "rejected")[0], 0)
         state = json.loads(self.run.cli("state")[1])
         self.assertTrue(state["stop_due"])
+
+
+class F9RepeatRunTest(JournalTest):
+    """The eight proposals of the F9 repeat smoke run report (pilot 07.12.2026: «все 8 принимаю»)."""
+
+    def assigned_inputs(self, phase):
+        return [e["payload"]["inputs"] for e in self.run.events()
+                if e["type"] == "phase-assigned" and e["payload"]["phase"] == phase][-1]
+
+    def test_unmet_criterion_is_accepted_only_by_the_pilot(self):
+        """Item 1: P20 — accepting with a contract criterion unmet is pilot-only, no unconfirmed work."""
+        self.run.approved_plan(TWO)
+        self.assertEqual(self.run.move("A", "ready")[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.append("artifact-submitted", {
+            "phase": "A", "attempt": 1, "submission_ref": "s", "submission_sha": "x", "contract_version": "v1"})[0], 0)
+        self.assertEqual(self.run.move("A", "checking")[0], 0)
+        code, _, err = self.run.append("verification-recorded", {
+            "phase": "A", "attempt": 1, "verifier": "codex", "verdict": "pass-unmet"})
+        self.assertEqual(code, 2)
+        self.assertIn("needs unmet", err)
+        self.assertEqual(self.run.append("verification-recorded", {
+            "phase": "A", "attempt": 1, "verifier": "codex", "verdict": "pass-unmet",
+            "unmet": ["(b) journal reconciliation"]})[0], 0)
+        code, _, err = self.run.move("A", "accepted-unconfirmed", unconfirmed="D-a")
+        self.assertEqual(code, 3)
+        self.assertIn("P20", err)
+        code, _, err = self.run.move("A", "accepted")
+        self.assertEqual(code, 3)
+        self.assertIn("P20", err)
+        self.run.ask("R-20", action={"type": "phase-transitioned", "phase": "A", "to": "accepted"})
+        self.run.pilot_says("R-20")
+        self.assertEqual(self.run.move("A", "accepted", approval_request_id="R-20")[0], 0)
+        self.assertEqual(self.run.events()[-1]["payload"]["to"], "accepted")
+
+    def test_unknown_verdict_is_rejected(self):
+        self.run.approved_plan(TWO)
+        self.assertEqual(self.run.move("A", "ready")[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.append("artifact-submitted", {
+            "phase": "A", "attempt": 1, "submission_ref": "s", "submission_sha": "x", "contract_version": "v1"})[0], 0)
+        self.assertEqual(self.run.move("A", "checking")[0], 0)
+        code, _, err = self.run.append("verification-recorded", {
+            "phase": "A", "attempt": 1, "verifier": "codex", "verdict": "fail-classification"})
+        self.assertEqual(code, 2)
+        self.assertIn("verdict must be one of", err)
+
+    def test_finishing_way_decision_is_pilot_only(self):
+        """Item 2: P21 — how to finish a phase when a source is unreachable is the pilot's."""
+        self.run.approved_plan(TWO)
+        decision = {"decision_id": "D-21", "phase": "A", "kind": "goal-risk", "rule": "P21",
+                    "status": "decided", "question": "q", "choice": "2", "basis": "card"}
+        code, _, err = self.run.append("decision-recorded", decision)
+        self.assertEqual(code, 3)
+        self.assertIn("P21 is pilot-only", err)
+
+    def test_create_takes_rights_from_the_contract(self):
+        """Item 3: the contract raises rights without a flag; a flag may not lower them."""
+        root = Path(self.tmp.name) / "contract-rights"
+        root.mkdir()
+        run = Run(root)
+        (root / "inbox" / "WP-999" / "contracts.yaml").write_text(
+            "run_scope: [A]\nrights: {P8: pilot-only}\n"
+            "phases:\n  A: {rights: {P13: pilot-only}}\n  Z: {rights: {P11: pilot-only}}\n")
+        lowering = root / "lower.json"
+        lowering.write_text('{"P8": "confirm"}')
+        code, _, err = run.create_cmd("--rights-json", str(lowering))
+        self.assertEqual(code, 2)
+        self.assertIn("lowers ['P8']", err)
+        run.create()
+        raises = [e for e in run.events() if e["type"] == "run-created"][0]["payload"]["raises"]
+        self.assertEqual(raises, {"P8": "pilot-only", "P13": "pilot-only"})  # Z is outside run_scope
+
+    def test_program_fills_and_checks_input_fingerprints(self):
+        """Item 4: the Manager names inputs, the program computes their sha256."""
+        self.run.approved_plan(TWO)
+        self.assertEqual(self.run.move("A", "ready")[0], 0)
+        for inputs, why in (([{"path": INPUT, "sha256": "ab12"}], "has sha256"),
+                            ([{"path": "inbox/WP-999/missing.md"}], "is not a file"),
+                            ([{"path": "../outside.md"}], "is not a file"),
+                            ([INPUT], "each input is an object")):
+            code, _, err = self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet",
+                                                              **CONTRACT, "inputs": inputs})
+            self.assertEqual(code, 2, inputs)
+            self.assertIn(why, err)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        expected = hashlib.sha256((self.run.root / INPUT).read_bytes()).hexdigest()
+        self.assertEqual(self.assigned_inputs("A"), [{"path": INPUT, "sha256": expected}])
+
+    def test_attempt_withdrawn_before_launch_does_not_count_for_p6(self):
+        """Item 5: a burned attempt (no executor launched) does not push the next one to P6."""
+        self.run.approved_plan(TWO)
+        self.assertEqual(self.run.move("A", "ready")[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.move("A", "ready", reason="new-attempt", not_launched=True)[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.append("artifact-submitted", {
+            "phase": "A", "attempt": 2, "submission_ref": "s", "submission_sha": "x", "contract_version": "v1"})[0], 0)
+        self.assertEqual(self.run.move("A", "checking")[0], 0)
+        self.assertEqual(self.run.append("verification-recorded", {
+            "phase": "A", "attempt": 2, "verifier": "codex", "verdict": "fail"})[0], 0)
+        self.assertEqual(self.run.move("A", "rejected")[0], 0)
+        self.assertEqual(self.run.move("A", "ready", reason="new-attempt")[0], 0)
+        code, _, err = self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})
+        self.assertEqual(code, 0, err)  # attempt 3, but only the second one executed
+        self.assertEqual(self.run.events()[-1]["payload"]["attempt"], 3)
+
+    def test_not_launched_cannot_be_repeated_or_claimed_late(self):
+        """Codex review 07.12: the flag is the Manager's word, so it is spared once and only early."""
+        self.run.approved_plan(TWO)
+        self.assertEqual(self.run.move("A", "ready")[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.run.clock = "2026-12-01T10:20:00Z"  # 20 minutes after the assignment
+        code, _, err = self.run.move("A", "ready", reason="new-attempt", not_launched=True)
+        self.assertEqual(code, 3)
+        self.assertIn("more than 0:15:00 ago", err)
+        self.assertEqual(self.run.move("A", "ready", reason="new-attempt")[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.move("A", "ready", reason="new-attempt", not_launched=True)[0], 0)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        code, _, err = self.run.move("A", "ready", reason="new-attempt", not_launched=True)
+        self.assertEqual(code, 3)
+        self.assertIn("already had an attempt withdrawn", err)
+        self.assertEqual(self.run.move("A", "ready", reason="new-attempt")[0], 0)
+        code, _, err = self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})
+        self.assertEqual(code, 3)  # attempt 4, one spared: the third counted one needs the pilot
+        self.assertIn("P6", err)
+
+    def test_not_launched_is_refused_off_its_transition_and_with_a_clock_behind(self):
+        """Codex recheck 07.12: the flag on cancelled slipped past an early return; a past clock widened the window."""
+        self.run.approved_plan(TWO)
+        self.assertEqual(self.run.move("A", "ready")[0], 0)
+        code, _, err = self.run.move("A", "cancelled", not_launched=True)
+        self.assertEqual(code, 2)
+        self.assertIn("applies only to assigned -> ready", err)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "A", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.move("A", "ready", reason="new-attempt", not_launched="yes")[0], 2)
+        self.run.clock = "2026-12-01T09:00:00Z"  # an hour before the assignment
+        code, _, err = self.run.move("A", "ready", reason="new-attempt", not_launched=True)
+        self.assertEqual(code, 3)
+        self.assertIn("in the future", err)
+
+    def accept_unconfirmed(self, phase):
+        self.run.run_to_checking(phase)
+        self.assertEqual(self.run.append("decision-recorded", {
+            "decision_id": f"D-{phase}", "phase": phase, "kind": "goal-risk", "rule": "P5",
+            "status": "proposed", "question": "q", "choice": "accept", "basis": "card"})[0], 0)
+        self.assertEqual(self.run.move(phase, "accepted-unconfirmed", unconfirmed=f"D-{phase}")[0], 0)
+
+    def test_one_reversible_phase_may_start_on_an_unconfirmed_dependency(self):
+        """Item 6: F2 section 3 — one directly dependent phase, marked on_unconfirmed, accepted only later."""
+        self.run.approved_plan({"A": {"deps": []}, "B": {"deps": ["A"]}, "C": {"deps": ["A"]}})
+        self.accept_unconfirmed("A")
+        code, _, err = self.run.move("B", "ready")
+        self.assertEqual(code, 3)
+        self.assertIn("on_unconfirmed", err)
+        self.assertEqual(self.run.move("B", "ready", on_unconfirmed=True)[0], 0)
+        code, _, err = self.run.move("C", "ready", on_unconfirmed=True)
+        self.assertEqual(code, 3)
+        self.assertIn("only one directly dependent phase", err)
+        self.assertEqual(self.run.append("phase-assigned", {"phase": "B", "executor": "sonnet", **CONTRACT})[0], 0)
+        self.assertEqual(self.run.append("artifact-submitted", {
+            "phase": "B", "attempt": 1, "submission_ref": "s", "submission_sha": "x", "contract_version": "v1"})[0], 0)
+        self.assertEqual(self.run.move("B", "checking")[0], 0)
+        self.assertEqual(self.run.append("verification-recorded", {
+            "phase": "B", "attempt": 1, "verifier": "codex", "verdict": "pass"})[0], 0)
+        code, _, err = self.run.move("B", "accepted")
+        self.assertEqual(code, 3)
+        self.assertIn("rests on unconfirmed ['A']", err)
+
+    def test_run_completed_records_the_seed(self):
+        """Item 8: the journal itself carries the sampling seed once the run closes."""
+        self.run.approved_plan({"A": {"deps": []}})
+        self.run.run_to_checking("A")
+        self.assertEqual(self.run.move("A", "accepted")[0], 0)
+        code, _, err = self.run.append("run-completed", {"report_ref": "r.md", "seed": "mine"})
+        self.assertEqual(code, 2)
+        self.assertIn("records the seed itself", err)
+        self.assertEqual(self.run.append("run-completed", {"report_ref": "r.md"})[0], 0)
+        seed = self.run.events()[-1]["payload"]["seed"]
+        self.assertEqual(seed, json.loads(self.run.cli("sample")[1])["seed"])
+        self.assertEqual(len(seed), 32)
 
 
 if __name__ == "__main__":

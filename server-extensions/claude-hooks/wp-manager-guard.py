@@ -68,6 +68,8 @@ DELETION = re.compile(
 GH_MERGE = re.compile(r"\bgh\s+pr\s+merge\b|\bgh\s+api\b.*\bmerges?\b|\bgh\s+repo\s+delete\b")
 MAIN_GATEWAYS = re.compile(r"isolate-push\.sh|ds-publish\.sh|publish-commit|atomic-publish\.py|hot_publish_cas\.py")
 PUSH_BAD_OPTS = {"-f", "-d", "--delete", "--mirror", "--all", "--tags", "--prune"}
+# Output/input redirections with their targets: 2>&1, &>log, >>log, >/dev/null, <in.
+REDIRECTION = re.compile(r"\d*>>?&\d+|&>>?\s*[^\s;&|]+|\d*>>?\s*[^\s;&|]+|\d*<\s*[^\s;&|]+")
 FORBIDDEN_MANAGER_TOOL = re.compile(r"^(?:Schedule.*|Cron.*|SendMessage|RemoteTrigger)$")
 FORBIDDEN_MANAGER_MCP = re.compile(
     r"^mcp__.*(?:send_telegram_message|notifications_release_send|send_message|reply|forward|create_draft"
@@ -172,7 +174,9 @@ def check_manager_shell(command: str) -> str | None:
                 "или обратный коммит в ветке прогона.")
     if GH_MERGE.search(command) or MAIN_GATEWAYS.search(command):
         return "В сессии Менеджера РП слияние и публикация в главную ветку запрещены: всё идёт в ветку прогона run/…."
-    for segment in re.split(r"[;&|\n]+", command):
+    # Redirections are not refspecs: "git push origin run/x 2>&1 | tail" was refused because the
+    # split on "&" left "2>" as a branch name (F9 repeat run, item 7).
+    for segment in re.split(r"[;&|\n]+", REDIRECTION.sub(" ", command)):
         if re.search(r"\bgit\s+push\b", segment):
             problem = push_problem(segment.strip())
             if problem:

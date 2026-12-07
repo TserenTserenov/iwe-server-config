@@ -135,6 +135,15 @@ class GuardManagerSession(HookTest):
         self.assertEqual(self.bash("git push --force origin run/x", "mgr"), "deny")
         self.assertEqual(self.bash("git push origin +run/x", "mgr"), "deny")
 
+    def test_push_redirections_are_not_branch_names(self):
+        """F9 repeat run item 7: '2>&1' was split on '&' and read as a refspec."""
+        for cmd in ("git push origin run/r1 2>&1 | tail -2", "git push origin run/r1 > /tmp/log 2>&1",
+                    "git push origin run/r1 &>/tmp/log"):
+            self.assertEqual(self.bash(cmd, "mgr"), "pass", cmd)
+        for cmd in ("git push origin main 2>&1 | tail -2", "git push origin main >/dev/null",
+                    "git push 2>&1", "git push --force origin run/r1 2>&1"):
+            self.assertEqual(self.bash(cmd, "mgr"), "deny", cmd)
+
     def test_publishing_gateways_to_main_are_denied(self):
         self.assertEqual(self.bash("scripts/isolate-push.sh /tmp/wt main", "mgr"), "deny")
 

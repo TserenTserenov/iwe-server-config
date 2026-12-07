@@ -37,10 +37,17 @@
 #                   пользователя (пилоту дали возможность ответить — это
 #                   признак процедурной формы, не факта согласия по
 #                   содержанию, см. peer-session ход 3)
+#   not_required  — блока нет, и охранник при открытии всех отметок этой
+#                   беседы решил «Ритуал не нужен» (ritual_verdict: none)
 #
-# Проверка идёт один раз за сессию (state-файл, ключ session_id — НЕ slug,
-# см. peer-session ход 6 risk D: повторное открытие с тем же slug не должно
-# читаться как «уже проверено»).
+# Ритуал показывают при первом изменении (РП-561 Ф92), поэтому проверка
+# смотрит на каждом Stop, пока блок не найден (РП-484 Ф351: разовая проверка
+# записала «нет» в 4 беседах из 5, где Ритуал потом показали). Пока у беседы
+# нет отметки сессии, отсутствие блока не записывается: изменений ещё не было.
+# Граница: работа вовсе без отметки в этот показатель не попадает.
+# Событие пишется только при смене статуса; state-файл (ключ session_id, не
+# slug) хранит последний записанный. Пустой state-файл старой версии = «уже
+# проверено».
 
 set -euo pipefail
 
@@ -64,7 +71,42 @@ if [ -z "$SESSION_ID" ]; then exit 0; fi
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$HOME/IWE}"
 STATE_DIR="$PROJECT_DIR/.claude/state"
 STATE_FILE="$STATE_DIR/ritual-checked-$SESSION_ID"
-[ -f "$STATE_FILE" ] && exit 0
+RECORDED=""
+if [ -f "$STATE_FILE" ]; then
+  RECORDED=$(cat "$STATE_FILE")
+  # A live conversation keeps its marker fresh, so the sweep below cannot remove it
+  # and make the next Stop record the same status again.
+  touch "$STATE_FILE"
+  case "$RECORDED" in
+    ""|text_only|text_and_pause) exit 0 ;;
+  esac
+fi
+
+# What the session guard asked of this conversation's marks:
+# required | not_required | unrecorded (mark without a verdict) | no_mark.
+ritual_requirement() {
+  local sessions="$PROJECT_DIR/.iwe-runtime/sessions" marks="" verdicts mark
+  # Every state of a mark (.open, .closed, .closed-local, .orphaned-*). find batches
+  # the thousands of files, a single glob would one day exceed the argument limit.
+  if [ -d "$sessions" ]; then
+    marks=$(find "$sessions" -maxdepth 1 -type f -name '*.open*' \
+      -exec grep -lxF "harness_session_id: $SESSION_ID" {} +) || true
+  fi
+  if [ -z "$marks" ]; then
+    echo no_mark
+    return 0
+  fi
+  verdicts=$(printf '%s\n' "$marks" | while IFS= read -r mark; do
+    sed -n 's/^ritual_verdict: \([a-z]*\).*/\1/p' "$mark"
+  done)
+  if printf '%s\n' "$verdicts" | grep -qxE 'full|reminder'; then
+    echo required
+  elif printf '%s\n' "$verdicts" | grep -qx none; then
+    echo not_required
+  else
+    echo unrecorded
+  fi
+}
 
 # shellcheck source=lib/ritual-detect.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/ritual-detect.sh"
@@ -77,6 +119,14 @@ APPLIES=$(printf '%s' "$RESULT" | jq -r '.applies // false' 2>/dev/null || echo 
 
 RITUAL_STATUS=$(printf '%s' "$RESULT" | jq -r '.ritual_status // empty' 2>/dev/null || echo "")
 [ -n "$RITUAL_STATUS" ] || exit 0
+
+if [ "$RITUAL_STATUS" = "absent" ]; then
+  case "$(ritual_requirement)" in
+    no_mark) exit 0 ;;
+    not_required) RITUAL_STATUS=not_required ;;
+  esac
+fi
+[ "$RITUAL_STATUS" != "$RECORDED" ] || exit 0
 
 GOV_REPO_ROOT="$PROJECT_DIR/${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
 LEDGER_APPEND="$GOV_REPO_ROOT/scripts/ledger-append.sh"
@@ -113,13 +163,13 @@ fi
 # теряет событие без повторной попытки на следующем Stop-ходе.
 if [ "$LEDGER_WRITTEN" = "true" ]; then
   mkdir -p "$STATE_DIR"
-  : > "$STATE_FILE"
+  printf '%s\n' "$RITUAL_STATUS" > "$STATE_FILE"
   # Уборка старых маркеров (>24ч) — тот же паттерн, что response-clarity-hook.sh.
   # ritual-confirmed-* принадлежит ritual-pre-gate.sh/ritual-hard-gate.sh
   # (не этому хуку), но уборка живёт здесь централизованно, той же меткой
   # времени — два отдельных find-а по одному state-каталогу не нужны.
-  find "$STATE_DIR" \( -name "ritual-checked-*" -o -name "ritual-confirmed-*" \) \
-    -mmin +1440 -delete 2>/dev/null || true
+  find "$STATE_DIR" -name "ritual-confirmed-*" -mmin +1440 -delete 2>/dev/null || true
+  find "$STATE_DIR" -name "ritual-checked-*" -mtime +30 -delete 2>/dev/null || true
 fi
 
 echo '{}'
