@@ -238,7 +238,7 @@ in
     user          = "tseren";
     iweHome       = values.iweHome;
     repoPath      = "/home/tseren/pinned/neon-migrations-lms-etl";
-    commit        = "3f600d3ab35f8508c17803fb31f05d3c695f59f4";
+    commit        = "4f6fc24d7ea5bffd07e0d219dc53f957d5790caf";
     settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
