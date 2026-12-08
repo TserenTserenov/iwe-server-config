@@ -643,6 +643,11 @@ let
         exit 0
       fi
     else
+      # A job on a one-minute timer would add a digest line a minute while the LMS
+      # is down: one accepted line per failure chain, the urgent one still fires.
+      noted="$state_dir/$unit.noted"
+      if [ "$count" -eq 1 ]; then ${pkgs.coreutils}/bin/rm -f "$noted"; fi
+      if [ "$unit" = "lms-identity-etl.service" ] && [ -e "$noted" ]; then exit 0; fi
       if [ "$last_urgent" -gt 0 ] && [ $((now - last_urgent)) -lt 21600 ]; then
         tail_note="Срочное сообщение по этой задаче уже отправлено, повторное придёт не раньше чем через 6 часов."
       else
@@ -652,6 +657,7 @@ let
         "⚠️ Не выполнилась запланированная задача IWE: %s (сбоев подряд: %s, сервер %s). %s" \
         "$human_name" "$count" "$host" "$tail_note")
       if TELEGRAM_NEEDS_DECISION=0 TELEGRAM_ACTION="пока ничего" gate_ok "$dmsg"; then
+        : > "$noted" || true
         exit 0
       fi
     fi
@@ -739,9 +745,14 @@ let
       echo "health check: bad ABE value=[$abe] after 3 attempts"
       exit 1
     fi
-    if [ "$abe" -gt 20 ]; then
+    # The tick runs every minute: a lasting condition is repeated once in 6 hours.
+    abeAlerted="${iwe}/.iwe-runtime/payment-registry-contract-abe.alerted"
+    if [ "$abe" -le 20 ]; then
+      ${pkgs.coreutils}/bin/rm -f "$abeAlerted"
+    elif [ -z "$(${pkgs.findutils}/bin/find "$abeAlerted" -mmin -360 2>/dev/null)" ]; then
       TELEGRAM_NEEDS_DECISION=1 ${serverNotify} payment-registry-contract-sync \
-        "⚠️ Сверка подписок с LMS на tsekh-1 прошла, но ''${abe} подписок числятся активными с уже истёкшим сроком (порог 20). Похоже, продления не доходят до реестра. Что делать: поручите агенту проверить, доходят ли продления из LMS." || true
+        "⚠️ Сверка подписок с LMS на tsekh-1 прошла, но ''${abe} подписок числятся активными с уже истёкшим сроком (порог 20). Похоже, продления не доходят до реестра. Что делать: поручите агенту проверить, доходят ли продления из LMS." \
+        && ${pkgs.coreutils}/bin/touch "$abeAlerted"
     fi
 
     # Dead-man's switch: пинг только при полном успехе (как в contract-sync.yml).
