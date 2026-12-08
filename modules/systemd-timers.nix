@@ -2017,7 +2017,10 @@ in
         # The second EnvironmentFile carries the gateway shared secret (same file as iwe-llm-health).
         EnvironmentFile = [ "/etc/iwe/env" "-/home/tseren/.iwe/.proxy-env" ];
       };
-      path = commonPath;
+      # ds-publish.sh and the session guard need flock (util-linux), hostname (nettools),
+      # diff/cmp (diffutils), ps (procps) and file; commonPath has none of them. The first
+      # live run (08.12.2026) failed at publication on the missing flock.
+      path = commonPath ++ (with pkgs; [ util-linux nettools diffutils procps file ]);
       environment = commonEnv // {
         ANTHROPIC_BASE_URL = "https://iwe-llm-proxy-production.up.railway.app";
         IWE_WORKSPACE = iwe;
