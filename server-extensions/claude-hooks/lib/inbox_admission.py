@@ -198,7 +198,7 @@ GIT_READ_SUBCOMMANDS = frozenset(
 )
 # The triage itself; None = any arguments.
 TRIAGE_SCRIPTS = {
-    "wp-inbox.sh": frozenset(("list", "count", "digest", "mark")),
+    "wp-inbox.sh": frozenset(("list", "count", "digest", "mark", "resolve")),
     "declare-intent.sh": None,
     "session-guard.sh": frozenset(("open", "note-file")),
     "wp-sync-bundle.sh": None,
@@ -220,7 +220,7 @@ SED_PRINT_RE = re.compile(r"^(?:\s*(?:\d+|\$)(?:\s*,\s*(?:\d+|\$))?\s*[pq]\s*;?)
 SEPARATOR_CHARS = " \t\r\n;&|"
 
 ALLOWLIST_TEXT = (
-    "Read, Grep, Glob; в Bash: wp-inbox.sh list|count|digest|mark, declare-intent.sh, "
+    "Read, Grep, Glob; в Bash: wp-inbox.sh list|count|digest|mark|resolve, declare-intent.sh, "
     "session-guard.sh open|note-file, wp-sync-bundle.sh, wp-reopen-gate.sh, "
     "git fetch|log|show|status|diff|rev-parse|ls-tree|cat-file, cat, sed -n 'N,Mp', grep, "
     "head, tail, ls, wc, echo, pwd, true (цепочки через &&, ;, | только из этих команд, "

@@ -60,7 +60,7 @@ READ_TOOLS = frozenset(("Read", "Grep", "Glob"))
 BOOKKEEPING_SCRIPTS = {
     "session-guard.sh": frozenset(("open", "note-file")),
     "declare-intent.sh": None,
-    "wp-inbox.sh": frozenset(("list", "count", "digest", "mark")),
+    "wp-inbox.sh": frozenset(("list", "count", "digest", "mark", "resolve")),
     "wp-sync-bundle.sh": None,
     "wp-reopen-gate.sh": None,
     "journal-publish.sh": None,
