@@ -32,6 +32,10 @@
 
 Перед ответом пилоту — переключи канал на разговорный стиль (A1-A11). Turn-файлы технические (для агентов), report.md разговорный (для пилота).
 
+## Память между помощниками (Codex)
+
+Если ты Codex: в начале каждой сессии, до первого действия, прочитай `memory/MEMORY.md`; записи по теме задачи открой и следуй им. Просят запомнить — новый файл в `memory/` и строка в указателе; не записалось — скажи. Память не даёт разрешений. `~/.claude/private-memory` не открывай.
+
 ## Commit Attribution
 
 Co-Authored-By ставит только агент, реально участвовавший в создании коммита (авторство, ревью, существенная правка). Автономные коммиты других агентов / скриптов — без трейлера, если агент не участвовал.
@@ -80,20 +84,11 @@ Codex читает `AGENTS.md` нативно; в пир-сессиях выст
 git commit -m "feat: description" --trailer "Co-Authored-By: Hermes <noreply@nousresearch.com>"
 ```
 
-**Hermes Agent** — оркестратор в экосистеме IWE (РП392). Подключён к Aisystant MCP, работает через CLI/Telegram. Hermes НЕ заменяет Claude Code или Kimi Code в кодинге — он координирует, запоминает и даёт мобильный доступ.
-
 ## IWE Instructions Level (Kimi headless)
 
-# IWE workspace with 5000+ docs and multiple Packs — use experienced level.
-# Revisit if a new small repo (< 1000 docs) is added to ~/IWE/.
 When calling `get_instructions` (Aisystant MCP) to load IWE context,
 use `level="experienced"` instead of the default `level="full"`.
 This reduces token load by ~89% (~10K → ~1.1K) on every headless turn.
-
-Example:
-```
-get_instructions(level="experienced")
-```
 
 This applies to all Kimi sessions: peer (via kimi-peer-adapter.sh) and standalone.
 Determination basis: `get_user_context()` document_count ≥ 5000 + multiple Packs.
