@@ -238,12 +238,15 @@ in
     user          = "tseren";
     iweHome       = values.iweHome;
     repoPath      = "/home/tseren/pinned/neon-migrations-lms-etl";
-    commit        = "04850b702db8241a2bcfb366c6c1c9ce79b32029";
+    commit        = "3f600d3ab35f8508c17803fb31f05d3c695f59f4";
     settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
-  # Договоры переносятся сразу после загрузки, не дожидаясь своего 15-минутного таймера.
+  # Договоры переносятся сразу после загрузки, не дожидаясь своего 15-минутного таймера,
+  # и при её сбое тоже: одна ошибочная строка загрузки не должна задерживать всех (WP-542 F11).
   systemd.services.lms-identity-etl.unitConfig.OnSuccess = "payment-registry-sync-contract.service";
+  systemd.services.lms-identity-etl.unitConfig.OnFailure =
+    lib.mkForce "iwe-failure-alert@%n.service payment-registry-sync-contract.service";
 
   tsekh.calendarSecrets = {
     enable = true;

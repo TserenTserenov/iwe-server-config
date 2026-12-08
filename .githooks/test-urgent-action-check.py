@@ -115,7 +115,7 @@ class StagedGateTest(unittest.TestCase):
                 path.write_text(original)
                 result = self.gate()
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("Ran 4 tests", result.stderr)
+                self.assertIn("Ran 6 tests", result.stderr)
 
     def test_missing_staged_test_is_rejected(self):
         test = next(name for name in FILES if "/tests/" in name)

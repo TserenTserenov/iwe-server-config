@@ -76,7 +76,9 @@ in
       wantedBy = [ "timers.target" ];
       timerConfig = {
         # A new subscriber waits for this tick to get access. A quiet run takes seconds.
-        OnCalendar = "*:0/5";
+        OnCalendar = "*:*:00";
+        # The default accuracy of one minute would let the tick slip by a whole period.
+        AccuracySec = "5s";
         Persistent = true;
       };
     };

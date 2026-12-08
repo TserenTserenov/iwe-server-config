@@ -93,6 +93,22 @@ exit "${NOTIFY_RC:-0}"
         self.assertEqual(self.calls().count("iwe-failure-alert"), 1)
         self.assertNotIn("raw-curl", self.calls())
 
+    def test_minute_job_writes_one_accepted_digest_line_per_failure_chain(self):
+        unit = "lms-identity-etl.service"
+        self.assertNotEqual(self.run_alert(unit, OUTCOME="skipped", NOTIFY_RC="2").returncode, 0)
+        self.assertEqual(self.run_alert(unit).returncode, 0)
+        self.assertEqual(self.run_alert(unit).returncode, 0)
+        self.assertEqual(self.calls().count("iwe-failure-alert"), 2)
+        # A pause longer than the chain window starts a new chain with its own line.
+        (self.state / (unit + ".log")).write_text(f"{int(time.time()) - 5000}\n")
+        self.assertEqual(self.run_alert(unit).returncode, 0)
+        self.assertEqual(self.calls().count("iwe-failure-alert"), 3)
+
+    def test_other_jobs_keep_a_digest_line_per_failure(self):
+        self.run_alert()
+        self.run_alert()
+        self.assertEqual(self.calls().count("iwe-failure-alert"), 2)
+
     def test_payment_handler_failure_has_no_second_personal_attempt(self):
         result = self.run_alert("payment-registry-sync-payment.service")
         self.assertEqual(result.returncode, 1)
