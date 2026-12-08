@@ -1995,6 +1995,46 @@ in
     };
 
     # =========================================================
+    # 11b. METHOD-CARD-REFRESH — WP-620 Ф7 (ArchGate variant A, pilot decision 08.12.2026)
+    # =========================================================
+    # Once a day compares every English card of the Method Library with the Russian source
+    # it pins (origin.commit in the card header). Only where the source has changed does it
+    # ask a model (through the platform gateway, same as iwe-llm-health) for local edits of
+    # the card, applies them deterministically and publishes a draft plus an inbox entry of
+    # WP-608 into DS-my-strategy through ds-publish.sh. It never writes to the library
+    # repository; the draft goes to review. State ("already reported") lives in the strategy
+    # repository next to the result. A failed fetch, a missing key or a failed model call
+    # exits non-zero and iwe-failure-alert fires (commonUnitConfig).
+    # Code: root scripts/method-card-refresh.py (+ scripts/lib/method_card_refresh.py).
+    # restartIfChanged = false: activation must not run the job; the timer starts it.
+    systemd.services."iwe-method-card-refresh" = {
+      description = "IWE — realign English library cards with their Russian sources (WP-620 Ф7)";
+      restartIfChanged = false;
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        ExecStart   = "${pythonForIWE}/bin/python3 ${iwe}/scripts/method-card-refresh.py run";
+        TimeoutSec  = 3600;
+        # The second EnvironmentFile carries the gateway shared secret (same file as iwe-llm-health).
+        EnvironmentFile = [ "/etc/iwe/env" "-/home/tseren/.iwe/.proxy-env" ];
+      };
+      path = commonPath;
+      environment = commonEnv // {
+        ANTHROPIC_BASE_URL = "https://iwe-llm-proxy-production.up.railway.app";
+        IWE_WORKSPACE = iwe;
+      };
+    };
+
+    systemd.timers."iwe-method-card-refresh" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE method-card-refresh — daily 01:40 UTC (04:40 Moscow)";
+      timerConfig = {
+        OnCalendar         = "*-*-* 01:40:00 UTC";
+        RandomizedDelaySec = "5min";
+        Persistent         = true;
+      };
+    };
+
+    # =========================================================
     # 12. ENGAGEMENT COLLECTOR — восстановление 2_collected (WP-463 Ф2)
     # =========================================================
     # Заменяет отключённый _dt_sync_engagement бота (aist_bot_newarchitecture,
