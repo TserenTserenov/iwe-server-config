@@ -286,6 +286,17 @@ class EditTests(unittest.TestCase):
 
 
 class TermAndReplyTests(unittest.TestCase):
+    def test_a_changed_date_inside_a_bold_line_is_not_a_new_term(self):
+        # Found in the 08.12.2026 acceptance run: DP.METHOD.053, "ЗАКРЫТ 2026-06-05" corrected to "2026-06-06".
+        old = "**Онтологический долг (Ф1) — ЗАКРЫТ 2026-06-05 (РП378 Ф1).**\n"
+        new = "**Онтологический долг (Ф1) — ЗАКРЫТ 2026-06-06 (РП378 Ф1).**\n"
+        self.assertEqual(mcr.new_russian_phrases(old, new, [row()], set()), [])
+
+    def test_digits_do_not_hide_a_really_new_term(self):
+        old = "**Онтологический долг (Ф1) — ЗАКРЫТ 2026-06-05.**\n"
+        new = old + "**Прожектор внимания 2**\n"
+        self.assertEqual(mcr.new_russian_phrases(old, new, [row()], set()), ["прожектор внимания 2"])
+
     def test_new_phrases(self):
         self.assertEqual(mcr.new_russian_phrases(SOURCE_V1, SOURCE_V2, [row()], set()), ["новое понятие"])
         self.assertEqual(mcr.new_russian_phrases(SOURCE_V1, SOURCE_V2, [row()], {"Новое понятие"}), [])

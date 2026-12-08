@@ -42,6 +42,7 @@ VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 URL_SHA_RE = re.compile(r"^(.*/blob/)[0-9a-f]{7,40}(/.+)$")
 HEADING_RE = re.compile(r"^(#{1,6}) +\S")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
+DIGITS_RE = re.compile(r"[0-9]+")
 PHRASE_RE = re.compile(r"\*\*([^*\n]{2,60})\*\*|«([^»\n]{2,60})»")
 PACK_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 NO_APPROVER = ("", "—", "-")
@@ -359,18 +360,27 @@ def _is_approved_row(line: str, known: set[str]) -> bool:
     return line.lstrip().startswith("|") and _normalize_phrase(cells[0]) in known
 
 
+def _without_digits(phrase: str) -> str:
+    """A phrase that differs from an old one only in digits (a date, a number) names nothing new."""
+    return DIGITS_RE.sub("", phrase)
+
+
 def new_russian_phrases(old: str, new: str, approved: list, not_terms: set[str]) -> list[str]:
-    """Bold or quoted Russian phrases the source change introduced and no approved row names."""
+    """Bold or quoted Russian phrases the source change introduced and no approved row names.
+
+    A phrase counts as already seen when it equals an old phrase up to digits: correcting a date inside a
+    bold line is not a new term (found in the 08.12.2026 acceptance run, WP-620 Ф7).
+    """
     known = set().union(*(_ru_forms(r.term_ru) for r in approved)) if approved else set()
     named = [r.term_ru for r in approved] + list(not_terms)
-    seen_before = set(_phrases(old))
+    seen_before = {_without_digits(phrase) for phrase in _phrases(old)}
     added = "\n".join(
         line[1:] for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
         if line.startswith("+") and not line.startswith("+++") and not _is_approved_row(line[1:], known)
     )
     result: list[str] = []
     for phrase in _phrases(added):
-        if phrase in seen_before or phrase in result or any(same_term(phrase, n) for n in named):
+        if _without_digits(phrase) in seen_before or phrase in result or any(same_term(phrase, n) for n in named):
             continue
         result.append(phrase)
     return result
