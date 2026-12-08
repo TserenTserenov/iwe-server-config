@@ -27,6 +27,7 @@ IWE_ROOT_REAL="${IWE_ROOT:-$HOME/IWE}"
 # SESSION_GUARD_UNDER_TEST overrides it, same as the Python smoke test.
 GUARD="${SESSION_GUARD_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/session-guard.sh}"
 GOV_REPO_REAL="${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
+# LIVE-COPY-OK: close_obligation.py lives in the governance repo, not next to this test.
 OBLIGATION_CLI_REAL="$IWE_ROOT_REAL/$GOV_REPO_REAL/scripts/close_obligation.py"
 
 # The guard ships next to this test: missing means a broken checkout (fail). The

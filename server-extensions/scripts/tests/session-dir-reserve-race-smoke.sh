@@ -7,11 +7,11 @@
 
 set -uo pipefail
 
-# Same resolution order as the writer skills: the configured scripts directory
-# first, the root checkout as fallback. On this host IWE_SCRIPTS points at the
-# template copy, which lags behind the root one (reported to the pilot, S-33).
-SCRIPT="${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-dir-reserve.sh"
-[ -x "$SCRIPT" ] || SCRIPT="$HOME/IWE/scripts/session-dir-reserve.sh"
+# The script under test is the one shipped next to this test, not a host copy (WP-484 F351
+# item 5: a deployed copy can lag behind the branch and pass or fail for the wrong code).
+# SESSION_DIR_RESERVE_UNDER_TEST overrides it.
+SCRIPT="${SESSION_DIR_RESERVE_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/session-dir-reserve.sh}"
+[ -x "$SCRIPT" ] || { echo "NOT VERIFIED: $SCRIPT missing or not executable"; exit 77; }
 DAY="2026-09-05"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

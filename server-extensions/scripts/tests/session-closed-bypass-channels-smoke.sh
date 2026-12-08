@@ -27,6 +27,13 @@ LEDGER_LIB_DIR="${IWE_LEDGER_LIB_DIR:-$IWE_ROOT_REAL/$GOV_REPO_REAL/scripts/lib}
 
 # 77 = not verified (WP-484 F274): a missing prerequisite is not a pass
 [ -f "$GUARD" ] || { echo "NOT VERIFIED: не найден $GUARD"; exit 77; }
+# WP-484 F351 item 5: guard against the default drifting back to a host copy.
+if [ -z "${IWE_GUARD_SCRIPT:-}" ]; then
+  [ "$GUARD" = "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/session-guard.sh" ] \
+    || { echo "FAIL: default guard is not the one next to this test: $GUARD"; exit 1; }
+fi
+# LIVE-COPY-OK: the ledger writer (LEDGER_APPEND, LEDGER_LIB_DIR) lives in the governance repo,
+# a different repo from this test, so it is read from $IWE_ROOT by design.
 [ -f "$LEDGER_APPEND" ] || { echo "NOT VERIFIED: не найден $LEDGER_APPEND"; exit 77; }
 
 SANDBOX=$(mktemp -d)

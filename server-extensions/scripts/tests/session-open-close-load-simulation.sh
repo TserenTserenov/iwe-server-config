@@ -67,7 +67,8 @@ case "$N" in
 esac
 [ "$N" -gt 0 ] || { echo "FAIL: N must be a positive integer, got '$N'"; exit 1; }
 
-SESSION_GUARD="${SESSION_GUARD_UNDER_TEST:-$HOME/IWE/scripts/session-guard.sh}"
+# The guard under test is the one shipped next to this test (WP-484 F351 item 5), not the host copy.
+SESSION_GUARD="${SESSION_GUARD_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/session-guard.sh}"
 [ -x "$SESSION_GUARD" ] || { echo "FAIL: $SESSION_GUARD not found/executable"; exit 1; }
 
 # --wave B reuses $KEEP_ROOT from a prior --wave A run (same sandbox, same

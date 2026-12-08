@@ -13,6 +13,7 @@
 set -uo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: $0 <test script>..." >&2; exit 2; }
+# LIVE-COPY-OK: only the scratch folder for the run logs is under $IWE_ROOT; no code under test is read from it.
 IWE_ROOT_REAL="${IWE_ROOT:-$HOME/IWE}"
 RUN_DIR="$IWE_ROOT_REAL/.iwe-runtime/sessions-leak-canary/$$"
 mkdir -p "$RUN_DIR" || { echo "cannot create $RUN_DIR" >&2; exit 2; }

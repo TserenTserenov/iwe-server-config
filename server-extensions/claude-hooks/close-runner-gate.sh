@@ -237,6 +237,36 @@ if echo "$COMMAND" | grep -qE 'process-runner\.py[[:space:]]+start[[:space:]]+qu
   # through to the same WARN + non-strict ticket path below), so the
   # sentinel's meaning stays unambiguous on the consuming side.
   [ "$SLUG" = "unresolved-slug" ] && SLUG=""
+  # WP-484 F351 item 3: `--slug "$VAR"` (or `${VAR}`) is resolved only from ONE plain
+  # assignment `VAR=literal` earlier in the same command, and only when the literal
+  # is [A-Za-z0-9._-]. No shell is evaluated: `$(...)`, backticks, spaces, `;`, a second
+  # assignment or an assignment after the reference all leave SLUG empty (sentinel path).
+  if [ -z "$SLUG" ]; then
+    SLUG=$(printf '%s' "$COMMAND" | python3 -c '
+import re, sys
+cmd = sys.stdin.read()
+ref = re.search(r"--slug[\s=]+\"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?\"?(?=[\s;&|)]|$)", cmd)
+if not ref:
+    sys.exit(0)
+lit = r"[A-Za-z0-9._-]+"
+name = re.escape(ref.group(1))
+# Every mention of NAME= must be exactly one: a second assignment of any shape
+# (literal, `$(...)`, `+=`) makes the value ambiguous.
+if len(re.findall(r"(?:^|[\s;&|])" + name + r"\+?=", cmd)) != 1:
+    sys.exit(0)
+# One plain assignment that ends its own statement (`;`, `&&`, newline, end): a prefix
+# assignment `V=a cmd ...` is not visible to `$V` in that same command.
+hit = re.search(
+    r"(?:^|[\s;&|])" + name + r"=(?:\"(" + lit + r")\"|\x27(" + lit + r")\x27|(" + lit + r"))(?=[ \t]*(?:;|&&|\n|$))",
+    cmd)
+if hit and hit.end() <= ref.start():
+    before = cmd[:hit.start()]
+    # not an argument of echo/printf and not inside a heredoc
+    if "<<" not in before and not re.search(r"(?:echo|printf)(?:[ \t][^;&|\n]*)?$", before):
+        print(next(g for g in hit.groups() if g))
+' 2>/dev/null | head -1)
+    [ "$SLUG" = "unresolved-slug" ] && SLUG=""
+  fi
   if [ -n "$SLUG" ]; then
     HARNESS_MAP_DIR="$IWE_ROOT/.iwe-runtime/quick-close-harness-session"
     mkdir -p "$HARNESS_MAP_DIR" 2>/dev/null
@@ -269,6 +299,10 @@ if echo "$COMMAND" | grep -qE 'process-runner\.py[[:space:]]+start[[:space:]]+qu
     echo "[close-runner-gate] WARN: --slug не извлечён из команды регэкспом (harness-mapping и строгая проверка slug у билета пропущены для этого вызова; обязательство закрытия по-прежнему выдаётся) session=$SESSION_ID_SAFE" >&2
   fi
   TICKET_SLUG="${SLUG:-unresolved-slug}"
+  # WP-484 F351 item 4: opportunistic cleanup of old tickets and orphan session leases,
+  # at most once a day (the script keeps its own stamp), never blocks the close.
+  PRUNE_SCRIPT="$IWE_ROOT/scripts/prune-runtime-litter.sh"
+  [ -x "$PRUNE_SCRIPT" ] && IWE_ROOT="$IWE_ROOT" timeout 20 bash "$PRUNE_SCRIPT" >/dev/null 2>&1 || true
   TOOL_USE_ID=$(printf '%s' "$INPUT" | jq -r '.tool_use_id // empty' 2>/dev/null)
   OBLIGATION_CLI="$IWE_ROOT/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/scripts/close_obligation.py"
   NONCE=$(python3 "$OBLIGATION_CLI" issue-ticket --session-id "$SESSION_ID" --slug "$TICKET_SLUG" --tool-use-id "$TOOL_USE_ID" 2>/dev/null)
