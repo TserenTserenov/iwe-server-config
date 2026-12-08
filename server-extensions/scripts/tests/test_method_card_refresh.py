@@ -588,6 +588,22 @@ class RunTests(unittest.TestCase):
         return subprocess.run(["git", "-C", str(self.fx.strategy), "worktree", "list"], capture_output=True, text=True).stdout.count("\n")
 
 
+class CheckerLoadTests(unittest.TestCase):
+    def test_checker_dataclass(self):
+        # The real checker declares dataclasses under postponed annotations; on Python 3.12
+        # (tsekh-1, CI) that fails unless the module is registered before its body runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "checker.py"
+            path.write_text(
+                "from __future__ import annotations\n"
+                "from dataclasses import dataclass\n"
+                "@dataclass(frozen=True)\n"
+                "class Row:\n    term_ru: str\n"
+                "def parse_tables(text):\n    return [Row(text)]\n", encoding="utf-8")
+            checker = mcr.load_terms_checker(path)
+            self.assertEqual(checker.parse_tables("x")[0].term_ru, "x")
+
+
 @unittest.skipUnless(REAL_CHECKER.is_file(), "real term checker not available")
 class RealCheckerTests(unittest.TestCase):
     def test_real_checker(self):

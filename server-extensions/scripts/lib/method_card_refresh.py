@@ -27,6 +27,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -257,9 +258,17 @@ def compare_card(card: Card, packs_root: Path, pack_ref: str) -> Comparison:
 def load_terms_checker(path: Path):
     if not path.is_file():
         raise EnvironmentFailure(f"term checker not found: {path}")
-    spec = importlib.util.spec_from_file_location("check_card_terms", path)
+    name = "check_card_terms"
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The checker declares dataclasses; before Python 3.13 the dataclass decorator looks the
+    # module up in sys.modules, so it has to be registered before its body runs.
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
     return module
 
 
