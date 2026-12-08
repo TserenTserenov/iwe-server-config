@@ -163,7 +163,18 @@ fi
 cp "$TEST_ROOT/close_route.py.bak" "$ROUTE_LIB"
 grep -q 'путь закрытия по фактам не посчитан' "$TEST_ROOT/close-g.err" || { cat "$TEST_ROOT/close-g.err" >&2; fail "a broken classifier must be reported"; }
 grep -q 'нет terminal RUN-quick-close-route-f' "$TEST_ROOT/close-g.err" || fail "close must still demand the card with a broken classifier"
-echo "OK: a broken classifier only loses the record"
+FAILED_RECORD=$(grep 'close_route_observed .*"slug":"route-f"' "$LEDGER_LOG" | grep '"failed":true') \
+  || { cat "$LEDGER_LOG" >&2; fail "a broken classifier must be recorded as a failed route"; }
+case "$FAILED_RECORD" in
+  *'"stage":"classify","rc":5,'*) ;;
+  *) fail "the failed record must name the stage and the exit code: $FAILED_RECORD" ;;
+esac
+case "$FAILED_RECORD" in
+  *'"mismatch"'*) fail "a failed route must not claim agreement or mismatch" ;;
+esac
+grep -q 'ROUTE_FAILED kind=close_route_observed rc=5' "$REPO/logs/session-ledger-append.route-f.err.log" \
+  || fail "the local session log must keep the failure"
+echo "OK: a broken classifier is recorded and does not change the close"
 
 # --- E. --explain is a close-only flag ------------------------------------------------
 if (cd "$REPO" && bash "$GUARD" open --explain --wp WP-561 --agent fixture) >"$TEST_ROOT/open-e.out" 2>&1; then

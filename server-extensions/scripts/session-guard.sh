@@ -14300,6 +14300,30 @@ _close_route_outcome() {  # <semaphore> <session-id> <json|text> [orz sessions d
     --peer-evidence "$peer" --enforced "$enforced"
 }
 
+# A route that could not be computed is itself an observation: without it the report
+# cannot tell «agreed» from «not recorded». Reads the ROUTE_* state of the running close.
+# jq, not python3: a broken python3 is one of the ways the route fails. The error text
+# stays in the local session log, never in the published journal.
+_record_close_route_failure() {
+  local stage=classify rc="$ROUTE_RC" declared event log_file
+  if [ -n "$ROUTE_JSON" ]; then
+    stage=event
+    rc="$ROUTE_EVENT_RC"
+  fi
+  declared=$(_unique_record_field "$SEM_FILE" close_path || true)
+  log_file="$IWE_ROOT/$GOV_REPO/logs/session-ledger-append.$(printf '%s' "$SLUG" | tr -c 'A-Za-z0-9._-' '_').err.log"
+  _ledger_trace_line "$log_file" ROUTE_FAILED close_route_observed "$rc" "$ROUTE_ERR"
+  if ! event=$(jq -cn --arg stage "$stage" --argjson rc "$rc" --arg declared "${declared:-unknown}" \
+      --arg wp "${WP:-}" --arg slug "${SLUG:-}" --arg agent "$AGENT" --arg sid "$LOCKED_SESSION_ID" \
+      --argjson enforced "$ROUTE_ENFORCED" --arg executed "${CLOSE_EXECUTION:-legacy}" \
+      '{failed: true, stage: $stage, rc: $rc, declared: $declared, wp: $wp, slug: $slug,
+        agent: $agent, session_id: $sid, enforced: ($enforced == 1), executed: $executed}'); then
+    echo "  ⚠️  close: запись о сбое выбора пути не собрана (причина выше)" >&2
+    return 0
+  fi
+  ledger_append_traced "$SLUG" close_route_observed no day "$(now_date)" close_route_observed "$event" session-guard 195>&- 196>&-
+}
+
 # --- Close route execution (WP-561 Ф61 stage 2) -----------------------------
 # The switch. Off by default: on with IWE_CLOSE_ROUTE_ENFORCE=1, or durably for a
 # host with the flag file below. The environment cannot turn the file off (Fable
@@ -14771,16 +14795,23 @@ if [ "$CMD" = "close" ]; then
   fi
 
   # WP-561 Ф61: the fact-based close route. Stage 1 records it next to the declared
-  # close_path; a failure loses only the record. Stage 2, behind _close_route_enforced
-  # (off by default), also executes it: CLOSE_EXECUTION drives the card handoff check,
-  # the runner requirement, resume and the obligation release below.
+  # close_path; a route that could not be computed is recorded as failed. Stage 2, behind
+  # _close_route_enforced (off by default), also executes it: CLOSE_EXECUTION drives the
+  # card handoff check, the runner requirement, resume and the obligation release below.
   CLOSE_EXECUTION="legacy"
   ROUTE_JSON=""
+  ROUTE_RC=0
+  ROUTE_ERR=""
   ROUTE_ENFORCED=0
   _close_route_enforced && ROUTE_ENFORCED=1
   if [ "$ROUTE_ENFORCED" = 1 ] || [ -f "$IWE_ROOT/$GOV_REPO/scripts/ledger-append.sh" ]; then
-    ROUTE_JSON=$(_close_route_outcome "$SEM_FILE" "$LOCKED_SESSION_ID" json "$ORZ_SESSIONS_DIR" 2>/dev/null) \
-      || ROUTE_JSON=""
+    ROUTE_ERR_FILE=$(mktemp 2>/dev/null) || ROUTE_ERR_FILE=""
+    ROUTE_JSON=$(_close_route_outcome "$SEM_FILE" "$LOCKED_SESSION_ID" json "$ORZ_SESSIONS_DIR" 2>"${ROUTE_ERR_FILE:-/dev/null}") \
+      || { ROUTE_RC=$?; ROUTE_JSON=""; }
+    if [ -n "$ROUTE_ERR_FILE" ]; then
+      [ -n "$ROUTE_JSON" ] || ROUTE_ERR=$(tail -c 400 "$ROUTE_ERR_FILE" 2>/dev/null || true)
+      rm -f "$ROUTE_ERR_FILE"
+    fi
   fi
   # A resumed close keeps the decision frozen at its first attempt whatever the switch
   # says now: turning it off mid-close must not drop a route sentinel already prepared.
@@ -14816,11 +14847,13 @@ print(json.dumps(event, ensure_ascii=False))
       # Do not lend the session lock descriptors to the ledger's detached publisher.
       ledger_append_traced "$SLUG" close_route_observed no day "$(now_date)" close_route_observed "$ROUTE_EVENT" session-guard 195>&- 196>&-
     else
+      ROUTE_EVENT_RC=$?
       if [ "$ROUTE_ENFORCED" = 1 ]; then
-        echo "  ⚠️  close: путь закрытия по фактам не посчитан и не записан в журнал (WP-561 Ф61); исполняется: ${CLOSE_EXECUTION:-legacy}" >&2
+        echo "  ⚠️  close: путь закрытия по фактам не посчитан (WP-561 Ф61); исполняется: ${CLOSE_EXECUTION:-legacy}" >&2
       else
         echo "  ⚠️  close: путь закрытия по фактам не посчитан (наблюдение WP-561 Ф61); закрытие идёт как обычно" >&2
       fi
+      _record_close_route_failure
     fi
   fi
 
