@@ -8,7 +8,7 @@
 # WP-561 F33, MC-sessions:2026-10/13/2026-10-13-07-wp561-f33-archgate-receiver).
 set -euo pipefail
 
-USAGE="usage: declare-intent.sh <WP-N|outside-wp> [--ritual \"<agreed Ritual, one line>\"] [--inbox-deferred \"<the pilot's own words deferring the inbox triage>\"]"
+USAGE="usage: declare-intent.sh <WP-N|outside-wp> [--ritual \"<agreed Ritual, one line>\"] [--inbox-deferred \"<the pilot's own words deferring the inbox triage>\"] [--kimi-call <request id>]"
 INTENT="${1:-}"
 if [[ ! "$INTENT" =~ ^(WP-[0-9]+|outside-wp)$ ]]; then
   echo "$USAGE" >&2
@@ -26,6 +26,7 @@ RITUAL=""
 RITUAL_REQUESTED=0
 DEFER_QUOTE=""
 DEFER_REQUESTED=0
+KIMI_CALL=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --ritual)
@@ -48,6 +49,14 @@ while [ "$#" -gt 0 ]; do
       fi
       shift 2
       ;;
+    --kimi-call)
+      # WP-592 F6: Kimi has no conversation id in its shell. Its PreToolUse hook
+      # (.codex/hooks/kimi_guard_adapter.py) reserved a receipt for this very call;
+      # consuming it below yields the conversation id the hook saw.
+      if [ -n "$KIMI_CALL" ] || [ -z "${2:-}" ]; then echo "$USAGE" >&2; exit 1; fi
+      KIMI_CALL="$2"
+      shift 2
+      ;;
     *)
       echo "$USAGE" >&2
       exit 1
@@ -68,9 +77,22 @@ if [ "$DEFER_REQUESTED" = 1 ] && [[ ! "$DEFER_QUOTE" =~ [^[:space:]] ]]; then
   exit 1
 fi
 
+# Codex (WP-592 F6): its thread id, the same value session-guard.sh records as
+# harness_session_id (same precedence as _runtime_harness_session_id there) and
+# Codex hooks send as session_id; agent_admission.py reads the record under it.
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+[ "${IWE_AGENT:-}" != "codex" ] || SESSION_ID="${CODEX_THREAD_ID:-$SESSION_ID}"
+if [ -n "$KIMI_CALL" ]; then
+  # The receipt lives in the workspace this script belongs to, as the hook wrote it.
+  KIMI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  SESSION_ID=$(python3 -I "$KIMI_ROOT/.codex/hooks/kimi_housekeeping.py" "$KIMI_ROOT" "$KIMI_CALL" declare-intent "") || {
+    echo "declare-intent.sh: номер разговора Кими не подтверждён (--kimi-call)" >&2
+    exit 1
+  }
+  IWE_AGENT=kimi
+fi
 if [ -z "$SESSION_ID" ]; then
-  echo "declare-intent.sh: CLAUDE_CODE_SESSION_ID не задан -- не знаю, для какой сессии писать" >&2
+  echo "declare-intent.sh: ни CLAUDE_CODE_SESSION_ID, ни CODEX_THREAD_ID не заданы -- не знаю, для какой сессии писать" >&2
   exit 1
 fi
 # M4 (Fable cold review, 13.10): CLAUDE_CODE_SESSION_ID becomes a filename

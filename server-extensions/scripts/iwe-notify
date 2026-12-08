@@ -237,9 +237,15 @@ PYFALLBACK
   [ -z "$reply_markup" ] || extra+=(--data-urlencode "reply_markup=$reply_markup")
   [ "$html" -eq 0 ] || extra+=(-d "parse_mode=HTML" -d "disable_web_page_preview=true")
   [ -z "$proxy" ] || extra+=(--proxy "$proxy")
+  # Platform messages go to the admin chat (pilot 05.12, WP-625), by the same map as the gateway library.
+  local chat="$TELEGRAM_CHAT_ID" chat_map mapped=""
+  chat_map="$IWE_ROOT/$(governance_repo)/scripts/telegram-service-chat.map"
+  # A message with buttons stays in the personal chat: the presses are read there.
+  [ -n "$reply_markup" ] || [ ! -f "$chat_map" ] \
+    || mapped=$(awk -v from="$chat" '$1 == from {print $2; exit}' "$chat_map")
   # ${extra[@]+...}: an empty array under set -u stops bash 3.2 (macOS /bin/bash).
   reply=$(curl -sS --connect-timeout 5 --max-time 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-    -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$msg" ${extra[@]+"${extra[@]}"}) || { curl_rc=$?; outcome=failed; }
+    -d "chat_id=${mapped:-$chat}" --data-urlencode "text=$msg" ${extra[@]+"${extra[@]}"}) || { curl_rc=$?; outcome=failed; }
   if ! printf '%s' "$reply" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ok") is True else 1)' 2>/dev/null; then
     outcome=failed
     [ -z "$reply" ] || echo "iwe-notify: Telegram reply: ${reply:0:300}" >&2

@@ -48,6 +48,23 @@ else
 fi
 
 reset
+printf '# comment\nc admin\n' > "$WORK/iwe/DS-strategy/scripts/telegram-service-chat.map"
+"$NOTIFY" --direct --source s-test "text" >/dev/null 2>&1
+if grep -q 'chat_id=admin ' "$CURL_CALLS"; then
+  ok "--direct: the personal chat is replaced by the admin chat from the map"
+else
+  bad "--direct with a chat map" "$(cat "$CURL_CALLS" 2>&1)"
+fi
+
+reset
+"$NOTIFY" --direct --reply-markup '{"inline_keyboard":[]}' --source s-test "text" >/dev/null 2>&1
+if grep -q 'chat_id=c ' "$CURL_CALLS"; then
+  ok "--direct with buttons: stays in the personal chat"
+else
+  bad "--direct with buttons" "$(cat "$CURL_CALLS" 2>&1)"
+fi
+
+reset
 "$NOTIFY" --source s-test "text" >/dev/null 2>&1
 if [ "$(count "$GATEWAY_CALLS")" = 1 ] && [ "$(count "$CURL_CALLS")" = 0 ]; then
   ok "without --direct the gateway still decides"

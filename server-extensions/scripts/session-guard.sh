@@ -3730,8 +3730,20 @@ _close_exit_foreign_why() {  # rc 0 for an own or dead-owner mark; else prints w
   return 1
 }
 
+# WP-484 F323 item 3: the same rule for the exits that need no flag. A refused one is only
+# remembered, so a runner card of this session still proves the close and, with no proof
+# left, the final refusal names the exit. Call outside a subshell: it sets globals.
+_close_exit_counts() {  # <exit description>; rc 1 for a foreign mark
+  local why
+  why=$(_close_exit_foreign_why) && return 0
+  FOREIGN_EXIT="$1"
+  FOREIGN_EXIT_WHY="$why"
+  echo "Session CLOSE: ${1} к чужой отметке не применяю (WP-484 Ф323: ${why:-владелец не установлен})" >&2
+  return 1
+}
+
 _close_exit_refusal() {  # <exit description> <why foreign>
-  printf '%s' "close: $1 снимает только отметку этого разговора или отметку завершённого владельца (WP-484 Ф323), а эта отметка чужая (${2:-владелец не установлен}). Отметка: агент ${AGENT}, ${WP:-РП не указан}, слаг ${SLUG}, открыта $(grep '^opened_at: ' "$SEM_FILE" | head -1 | cut -d' ' -f2- || true). Выход: тот же вызов close с --pilot-release (пилот подтверждает кодом в беседе Claude) или с --pilot-receipt (кнопки в Telegram); либо закрыть из того разговора, который открыл отметку."
+  printf '%s' "close: $1 снимает только отметку этого разговора или отметку завершённого владельца (WP-484 Ф323), а эта отметка чужая (${2:-владелец не установлен}). Отметка: агент ${AGENT}, ${WP:-РП не указан}, слаг ${SLUG}, открыта $(grep '^opened_at: ' "$SEM_FILE" | head -1 | cut -d' ' -f2- || true). Выход: тот же вызов close с --pilot-release (пилот подтверждает кодом в беседе Claude) или с --pilot-receipt (кнопки в Telegram); либо закрыть из того разговора, который открыл отметку. Если открывали её вы, а доказать это программе нечем, закройте эту сессию обычным quick-close.$(_kimi_own_mark_hint)"
 }
 
 # One challenge per mark, keyed by its locked session id. Issuing again replaces the code;
@@ -14978,6 +14990,8 @@ print(json.dumps(event, ensure_ascii=False))
   fi
   RUNNER_OK=""
   TERMINAL_PROOF_MODE=""
+  FOREIGN_EXIT=""
+  FOREIGN_EXIT_WHY=""
 
   # WP-484 Ф118 (19.08, пир-сессия с Codex): сессия, открытая с "open
   # --close-path peer-session", по определению никогда не создаёт
@@ -14987,17 +15001,15 @@ print(json.dumps(event, ensure_ascii=False))
   # рецидив на параллельной сессии (macOS, WP-484 сама же тема) поймал
   # именно этот пробел: раннер-требование ниже применялось безусловно.
   # Синтетический sentinel по образцу cancel-obligation-ветки (WP-537, ниже)
-  # — не файл карточки, downstream-очистка это уже умеет различать. Ключ —
-  # $SLUG, не harness_session_id: последний пишется в семафор, только если
-  # $CLAUDE_CODE_SESSION_ID был уже установлен на момент open (независимо
-  # задокументированная гонка — см. пилотский разбор той же сессии), и
-  # опора на него здесь сделала бы этот bypass ненадёжным именно в сценарии,
-  # где он нужнее всего. close_path сам по себе — достаточное свидетельство.
+  # — не файл карточки, downstream-очистка это уже умеет различать.
+  # close_path replaces the runner card but says nothing about whose mark it is; that is
+  # _close_exit_counts, so a mark with no recorded identity needs the pilot (WP-484 F323).
   # Должен идти ПОСЛЕ "RUNNER_OK=\"\"" выше — иначе сброс стирает значение.
   # ${SEM_FILE:-} (портировано из шаблона, T22, 30.08): T22 подключает это
   # окно отдельно под set -u без заглушки семафора; пустой путь -> grep не
   # находит совпадение -> обход корректно не срабатывает.
-  if [ "${CLOSE_EXECUTION:-legacy}" = legacy ] && grep -q '^close_path: peer-session$' "${SEM_FILE:-}" 2>/dev/null; then
+  if [ "${CLOSE_EXECUTION:-legacy}" = legacy ] && grep -q '^close_path: peer-session$' "${SEM_FILE:-}" 2>/dev/null \
+      && _close_exit_counts "закрытие по объявлению пир-сессии"; then
     RUNNER_OK="declared-peer-session:$SLUG"
     TERMINAL_PROOF_MODE="sentinel"
     FORCED_CARD="declared-peer-session:$SLUG"
@@ -15016,13 +15028,13 @@ print(json.dumps(event, ensure_ascii=False))
   # through to the ordinary terminal-card requirement below, which is the
   # ready exit for the same session (finish through quick-close).
   if [ "${CLOSE_EXECUTION:-legacy}" = legacy ] && grep -q '^close_path: no-code-changes$' "${SEM_FILE:-}" 2>/dev/null; then
-    if NCC_REASON=$(_no_code_changes_proof "$SEM_FILE" 2>&1); then
+    if ! NCC_REASON=$(_no_code_changes_proof "$SEM_FILE" 2>&1); then
+      echo "Session CLOSE: close_path=no-code-changes не доказан (${NCC_REASON}); обычное требование карточки закрытия остаётся — закрой эту же сессию через quick-close." >&2
+    elif _close_exit_counts "снятие сессии без изменений"; then
       RUNNER_OK="declared-no-code-changes:$SLUG"
       TERMINAL_PROOF_MODE="sentinel"
       FORCED_CARD="declared-no-code-changes:$SLUG"
       echo "Session CLOSE: close_path=no-code-changes объявлен и доказан — раннер не требуется (WP-484 Ф267)." >&2
-    else
-      echo "Session CLOSE: close_path=no-code-changes не доказан (${NCC_REASON}); обычное требование карточки закрытия остаётся — закрой эту же сессию через quick-close." >&2
     fi
   fi
 
@@ -15030,10 +15042,15 @@ print(json.dumps(event, ensure_ascii=False))
   # The release sentinel is frozen into the prepared delivery, so a resume keeps it.
   case "${CLOSE_EXECUTION:-legacy}" in
     release)
-      RUNNER_OK="route-release-empty:$SLUG"
-      TERMINAL_PROOF_MODE="sentinel"
-      FORCED_CARD="route-release-empty:$SLUG"
-      echo "Session CLOSE: по фактам изменений нет — раннер не требуется (WP-561 Ф61 этап 2)." >&2
+      # An empty session is still someone's open session (WP-484 F323). Scheduled runs do not
+      # get here: a machine close_path is outside this choice (close_route.py), and the Kimi
+      # scheduler works in the shared checkout, where "no changes" is not provable.
+      if _close_exit_counts "снятие сессии без изменений"; then
+        RUNNER_OK="route-release-empty:$SLUG"
+        TERMINAL_PROOF_MODE="sentinel"
+        FORCED_CARD="route-release-empty:$SLUG"
+        echo "Session CLOSE: по фактам изменений нет — раннер не требуется (WP-561 Ф61 этап 2)." >&2
+      fi
       ;;
     runner)
       echo "Session CLOSE: по фактам нужно обычное закрытие через quick-close с итоговой проверкой; объявление при открытии ($(_unique_record_field "${SEM_FILE:-}" close_path || echo unknown)) от него не освобождает (WP-561 Ф61 этап 2). Причина — в «close --explain»." >&2
@@ -15116,6 +15133,7 @@ print(json.dumps(event, ensure_ascii=False))
       grep -qE '^[[:space:]]*(all_pushed: true|commit_needed: false)$' "$card" || continue
       _terminal_card_snapshot_sha "$card" archive-cancelled \
         "${HARNESS_SESSION_ID:-$SESSION_ID}" "$WP" "$SLUG" >/dev/null || continue
+      _close_exit_counts "закрытие по отменённому на архивации прогону" || break
       RUNNER_OK="$card"
       TERMINAL_PROOF_MODE="archive-cancelled"
       FORCED_CARD="$card"
@@ -15143,7 +15161,9 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
   # ИМЕННО current_step: blocked-witness-unavailable и подтверждённый push —
   # любой ДРУГОЙ сбой раннера (упавший push, отменённый до commit-push прогон)
   # этим флагом по-прежнему не спрятать.
-  if [ -z "$RUNNER_OK" ] && [ -n "$FORCE_NO_REFLECTION" ]; then
+  # A refused flagless exit falls through to the final refusal below: looking for another
+  # card shape here would report a missing card instead of a foreign mark.
+  if [ -z "$RUNNER_OK" ] && [ -n "$FORCE_NO_REFLECTION" ] && [ -z "${FOREIGN_EXIT:-}" ]; then
     for card in "${RUNNER_CARDS[@]+"${RUNNER_CARDS[@]}"}"; do
       grep -q '^process_id: quick-close$' "$card" || continue
       # WP-537 (19.08): current_step=wp-archive-run+cancelled переехал в
@@ -15412,6 +15432,11 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
   # те же, что у cancel-obligation и force-no-reflection: блокирует неподтверждённая доставка
   # файлов сессии и изолированной копии; неопубликованные коммиты других репозиториев ловит
   # предупреждение после закрытия (_warn_unpushed).
+  # A refused flagless exit (FOREIGN_EXIT) with no pilot confirmation requested stops here.
+  if [ -z "$RUNNER_OK" ] && [ -n "${FOREIGN_EXIT:-}" ] && [ -z "${PILOT_RELEASE:-}" ]; then
+    fail "$(_close_exit_refusal "$FOREIGN_EXIT" "${FOREIGN_EXIT_WHY:-}")" 3
+  fi
+
   # ${:-}: the select-close-cards smoke runs this function without the global defaults under set -u.
   if [ -z "$RUNNER_OK" ] && [ -n "${PILOT_RELEASE:-}" ]; then
     PR_OWNER_OUT=$(_pilot_release_owner_class "$SEM_FILE" "$AGENT")

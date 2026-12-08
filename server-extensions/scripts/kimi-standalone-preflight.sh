@@ -60,8 +60,10 @@ fi
 
 if [ -z "$SEM_FILE" ]; then
   echo "ERROR: Kimi standalone session is NOT OPEN${WANT_WP:+ for $WANT_WP}${WANT_SLUG:+ (slug $WANT_SLUG)}${WANT_ID:+ (id $WANT_ID)}." >&2
-  echo "Another conversation's semaphore does not count: open your own first:" >&2
-  echo "  bash \"\${IWE_SCRIPTS:-\$HOME/IWE/scripts}/session-guard.sh\" open --wp ${WANT_WP:-WP-N} --task \"...\" --agent kimi --isolate" >&2
+  echo "Another conversation's semaphore does not count: open your own first, as one Shell call" >&2
+  echo "(request id: python3 -c 'import uuid; print(uuid.uuid4().hex)'; WP-592 F6: the change check finds" >&2
+  echo "a Kimi session only by the conversation that --kimi-call proves):" >&2
+  echo "  bash ${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh open --wp ${WANT_WP:-WP-N} --task \"...\" --agent kimi --isolate --kimi-call <request id>" >&2
   exit 1
 fi
 

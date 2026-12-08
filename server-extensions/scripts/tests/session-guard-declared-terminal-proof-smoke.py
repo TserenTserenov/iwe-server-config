@@ -254,7 +254,8 @@ class DeclaredTerminalProofTests(unittest.TestCase):
         # fixture: who owns a mark is proven end to end in session-guard-pilot-release-owner-smoke.sh.
         helpers = ["_card_field", "_quick_close_card_wp", "_unique_record_field",
                    "_terminal_card_snapshot_sha", "consume_owner_slug_markers", "_pilot_word_channel",
-                   "_kimi_own_mark_hint", "_close_exit_foreign_why", "_close_exit_refusal"]
+                   "_kimi_own_mark_hint", "_close_exit_foreign_why", "_close_exit_refusal",
+                   "_close_exit_counts"]
         script = "\n".join(function_source(name) for name in helpers)
         script += '\nfail() { printf "%s\\n" "$1" >&2; exit "$2"; }\n'
         script += ("_pilot_release_owner_class() { printf '%s\\n' "
@@ -388,6 +389,24 @@ class DeclaredTerminalProofTests(unittest.TestCase):
                 self.assertNotIn("command not found", result.stderr)
                 self.assertTrue(sem.is_file())
                 self.assertTrue(valid.is_file())
+
+    def test_flagless_exits_refuse_a_mark_not_proven_own_or_dead(self):
+        results = {"commit-push": {"all_pushed": True}}
+        cancelled = self.card(status="cancelled", step="wp-archive-run", results=results)
+        for close_path, cards, exit_name in (
+                ("peer-session", [], "закрытие по объявлению пир-сессии"),
+                ("quick-close", [cancelled], "закрытие по отменённому на архивации прогону")):
+            for owner_class in ("alive\nfixture owner is alive", "unproven"):
+                with self.subTest(close_path=close_path, owner_class=owner_class):
+                    result = self.select_result(close_path, cards, "owner-A", owner_class=owner_class)
+                    self.assertEqual(result.returncode, 3, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(exit_name + " снимает только", result.stderr)
+
+    def test_foreign_mark_still_closes_by_its_completed_run(self):
+        card = self.card()
+        self.assertEqual(self.select("peer-session", [card], "owner-A", owner_class="alive\nfixture"),
+                         [str(card), "completed"])
 
     def test_selection_without_no_reflection_never_asks_who_owns_the_mark(self):
         card = self.card()

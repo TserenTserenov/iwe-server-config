@@ -201,4 +201,21 @@ fi
 grep -q 'требует --isolate' "$TEST_ROOT/open-f.out" || fail "refusal must say --isolate is required"
 echo "OK: without --isolate the path is refused at open"
 
+# --- H. an empty session of another conversation is not released (WP-484 F323) ---
+# Both forms of the exit: the declared one (switch off) and the fact-based release (on).
+open_session no-code-h
+for enforce in 0 1; do
+  rc=0
+  CLAUDE_CODE_SESSION_ID="dddddddd-1111-2222-3333-444444444444" IWE_CLOSE_ROUTE_ENFORCE=$enforce \
+    close_session no-code-h "$TEST_ROOT/close-h.err" || rc=$?
+  [ "$rc" = 3 ] || { cat "$TEST_ROOT/close-h.err" >&2; fail "enforce=$enforce: a foreign conversation must get code 3, got $rc"; }
+  [ -f "$SEM" ] && [ -d "$WT" ] || fail "enforce=$enforce: the foreign mark and its copy must stay"
+  grep -q 'снятие сессии без изменений снимает только' "$TEST_ROOT/close-h.err" \
+    || { cat "$TEST_ROOT/close-h.err" >&2; fail "enforce=$enforce: the refusal must name this exit"; }
+done
+IWE_CLOSE_ROUTE_ENFORCE=1 close_session no-code-h "$TEST_ROOT/close-h-own.err" \
+  || { cat "$TEST_ROOT/close-h-own.err" >&2; fail "the own empty session must still be released"; }
+[ ! -e "$SEM" ] || fail "the own empty session must no longer be live"
+echo "OK: only the owner releases an empty session"
+
 echo "PASS: session-guard close_path=no-code-changes (WP-484 Ф267 п.2)"

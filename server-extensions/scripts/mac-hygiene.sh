@@ -67,6 +67,7 @@ in_quiet_hours() {
   [ "${h}" -ge "${QUIET_FROM}" ] || [ "${h}" -lt "${QUIET_TO}" ]
 }
 
+# iwe-notify-sources: mac-hygiene mac-hygiene-critical
 # send_alert <digest|critical> <kind> <text>: per-kind cooldown; quiet hours hold only chat messages
 send_alert() {
   local channel="$1" kind="$2" text="$3" stamp last source cooldown

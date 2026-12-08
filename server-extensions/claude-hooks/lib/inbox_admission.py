@@ -643,13 +643,15 @@ def run(argv, timeout, stdin_bytes=None):
         return 127, b""
     try:
         out, _ = proc.communicate(input=stdin_bytes, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException as error:  # also an interrupt by the caller's own time budget
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
-            pass
+            pass  # the group is already gone
         proc.communicate()
-        return 124, b""
+        if isinstance(error, subprocess.TimeoutExpired):
+            return 124, b""
+        raise
     return proc.returncode, out
 
 
@@ -1299,7 +1301,11 @@ def evaluate(opts, num):
     # of a session. An entry that arrives while the session works waits for the
     # next session or the pilot's request, silently; only an urgent one stops
     # the work. Entries numbered above the opening baseline are arrivals.
-    lines = session_semaphore(opts.sessions_dir, opts.session, opts.wp)
+    # Codex and Kimi (WP-592 F6): the caller passes the one semaphore it bound
+    # the call to, and its copy; Claude's lookup by conversation skips Kimi marks.
+    lines = getattr(opts, "semaphore_lines", None) or session_semaphore(
+        opts.sessions_dir, opts.session, opts.wp
+    )
     baseline, source = session_baseline(opts, num, sha, lines)
     arrived = [e for e in entries if baseline is not None and int(e["id"]) > baseline]
     blocking = [e for e in entries if e not in arrived or e["urgent"]]
@@ -1308,16 +1314,21 @@ def evaluate(opts, num):
     if not blocking:
         return {"decision": "allow", "basis": "arrived_during_session", "baseline": source,
                 "notice": notice}
-    copies = working_copies(opts.sessions_dir, opts.session)
+    copies = getattr(opts, "copies", None)
+    if copies is None:
+        copies = working_copies(opts.sessions_dir, opts.session)
     parser = decision_parser(opts.gov_repo)
     for copy in copies:
         if locally_accounted(copy, num, blocking, parser):
             return {"decision": "allow", "basis": "marked_in_session_copy", "notice": notice}
-    admitted, note = deferral_status(
-        opts.runtime_dir, opts.session, opts.wp,
-        lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking),
-        opts.transcript,
-    )
+    if opts.transcript is None:  # no conversation record to quote a deferral from
+        admitted, note = False, ""
+    else:
+        admitted, note = deferral_status(
+            opts.runtime_dir, opts.session, opts.wp,
+            lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking),
+            opts.transcript,
+        )
     if admitted:
         return {"decision": "allow", "basis": "deferred_by_pilot", "notice": notice}
     urgent = [e for e in blocking if e in arrived]

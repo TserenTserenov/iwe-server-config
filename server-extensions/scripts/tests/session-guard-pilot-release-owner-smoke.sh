@@ -619,6 +619,56 @@ check "завершённый владелец, аренда истекла: п�
 check "отметка завершённого владельца снята" "$(state_of ob-dead)" "closed"
 rm -f "$REPO/scripts/close_obligation.py"
 
+echo "15. закрытие по объявлению пир-сессии снимает только свою или завершённую отметку (Ф323)"
+# The sandbox has no close-route-enforce file, so the short peer-session exit is reachable here.
+open_sem convo-ps-own ps-own --owner-pid "$LIVE_PID" --close-path peer-session
+check "своя отметка: проходит" "$(close_sem convo-ps-own ps-own)" "0"
+check "своя отметка снята" "$(state_of ps-own)" "closed"
+open_sem convo-ps-live ps-live --owner-pid "$LIVE_PID" --close-path peer-session
+check "чужая живая: отказ с кодом 3" "$(close_sem convo-other ps-live)" "3"
+check "отказ называет этот выход" "$(seen 'закрытие по объявлению пир-сессии снимает только')" "yes"
+check "отметка осталась" "$(state_of ps-live)" "open"
+check "с --pilot-release решает подтверждение пилота: просит код" \
+  "$(close_sem convo-other ps-live --pilot-release "$WORD")" "3"
+check "  строка «снять ps-live <код>» выдана" "$([ -n "$(code_in_refusal)" ] && echo yes || echo no)" "yes"
+check "отметка осталась" "$(state_of ps-live)" "open"
+check "включённый порядок по фактам: по-прежнему нужен раннер" \
+  "$(IWE_CLOSE_ROUTE_ENFORCE=1 close_sem convo-ps-live ps-live)" "7"
+sleep 600 & PS_DEAD_PID=$!
+open_sem convo-ps-dead ps-dead --owner-pid "$PS_DEAD_PID" --close-path peer-session
+kill "$PS_DEAD_PID"; wait "$PS_DEAD_PID" 2>/dev/null || true
+check "завершённый владелец, аренда истекла: проходит" "$(IWE_SESSION_LEASE_SEC=0 close_sem convo-other ps-dead)" "0"
+check "отметка завершённого владельца снята" "$(state_of ps-dead)" "closed"
+
+echo "16. прогон, отменённый на архивации, снимает только свою или завершённую отметку (Ф323)"
+write_archive_card() {  # <slug> <owner conversation>
+  write_blocked_card "$1" "$2"
+  sed -i.bak 's/^current_step: .*/current_step: wp-archive-run/' "$REPO/inbox/agent/tasks/RUN-quick-close-$1.md"
+  rm -f "$REPO/inbox/agent/tasks/RUN-quick-close-$1.md.bak"
+}
+open_sem convo-ar-own ar-own --owner-pid "$LIVE_PID"
+write_archive_card ar-own convo-ar-own
+check "своя отметка: проходит" "$(close_sem convo-ar-own ar-own)" "0"
+check "своя отметка снята" "$(state_of ar-own)" "closed"
+open_sem convo-ar-live ar-live --owner-pid "$LIVE_PID"
+write_archive_card ar-live convo-ar-live
+check "чужая живая: отказ с кодом 3" "$(close_sem convo-other ar-live)" "3"
+check "отметка осталась" "$(state_of ar-live)" "open"
+check "с --force-no-reflection тоже отказ с кодом 3" \
+  "$(close_sem convo-other ar-live --force-no-reflection "$WORD")" "3"
+check "  и он про чужую отметку, не про карточку" \
+  "$(seen 'закрытие по отменённому на архивации прогону снимает только')" "yes"
+check "с --pilot-release решает подтверждение пилота: просит код" \
+  "$(close_sem convo-other ar-live --pilot-release "$WORD")" "3"
+check "  строка «снять ar-live <код>» выдана" "$([ -n "$(code_in_refusal)" ] && echo yes || echo no)" "yes"
+check "отметка осталась" "$(state_of ar-live)" "open"
+sleep 600 & AR_DEAD_PID=$!
+open_sem convo-ar-dead ar-dead --owner-pid "$AR_DEAD_PID"
+write_archive_card ar-dead convo-ar-dead
+kill "$AR_DEAD_PID"; wait "$AR_DEAD_PID" 2>/dev/null || true
+check "завершённый владелец, аренда истекла: проходит" "$(IWE_SESSION_LEASE_SEC=0 close_sem convo-other ar-dead)" "0"
+check "отметка завершённого владельца снята" "$(state_of ar-dead)" "closed"
+
 echo
 echo "session-guard-pilot-release-owner-smoke: прошло $PASS, провалено $FAIL"
 [ "$FAIL" -eq 0 ]
