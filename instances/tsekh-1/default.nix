@@ -223,7 +223,7 @@ in
     enable        = true;
     user          = "tseren";
     repoPath      = "${values.iweHome}/DS-IT-systems/bridge-2-events-poller";
-    commit        = "c5bf63c7e02726441852a130ff4940f7f6c56879";
+    commit        = "55a7a461c209c4e19a49194c32467bedf920f810";
     settingsFile  = "/home/tseren/.secrets/bridge-2-lms-poller.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
