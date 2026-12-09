@@ -1041,6 +1041,31 @@ in
       };
     };
 
+    # WP-389 F12 (09.12.2026): project the process catalog into the pilot's
+    # «Системные таймеры» Google calendar — one recurring series per daily /
+    # weekly / monthly process. Show only: the schedulers run the work.
+    systemd.services."iwe-calendar-project-timers" = {
+      description = "IWE — расписание каталога процессов в календарь «Системные таймеры» (WP-389 Ф12)";
+      restartIfChanged = false;
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
+        ExecStart = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/calendar-project-timers.py";
+        TimeoutStartSec = 300;
+      };
+      path = commonPath;
+      environment = commonEnv;
+    };
+
+    systemd.timers."iwe-calendar-project-timers" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE каталог процессов → календарь — каждый час";
+      timerConfig = {
+        OnCalendar = "*-*-* *:17:00";
+        Persistent = true;
+      };
+    };
+
     # =========================================================
     # 2b. SYNC STRATEGY FILES — WP-WP-files + current/* + MEMORY.md
     # =========================================================
