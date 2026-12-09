@@ -310,6 +310,9 @@ roles = load_roles(roles_path)
 if roles is not None:
     listed = [c.strip() for c in calendar_ids if c.strip()]
     calendar_ids = listed + [cid for cid in roles if cid not in listed]
+    # role=retired: the calendar was deleted by its owner; skip it even while the
+    # Mac-managed calendar_ids still lists it (a 404 would mark the whole read degraded).
+    calendar_ids = [cid for cid in calendar_ids if (roles.get(cid) or {}).get("role") != "retired"]
 
 def role_of(cid):
     if roles is None:
