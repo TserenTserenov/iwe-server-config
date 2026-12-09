@@ -207,12 +207,25 @@ def published_empty_commit(repo: Path, sha: str, remote: str) -> bool:
     return pair is not None and pair[0] == pair[1] and proof.ancestor(repo, sha, remote)
 
 
+def published_merge_commit(repo: Path, sha: str, remote: str) -> bool:
+    """A merge commit reachable from the checked branch is already published and
+    carries no path of its own for this check: `git diff-tree` without `-m` lists
+    nothing for a merge, so `changed_paths` rejects it as an empty scope.
+    Everything the session owns is still verified by `verify_paths` against the
+    remote content, so skipping the merge loses no proof of owned files. What it
+    does lose: the "commit changes an unattributed path" check for the merge
+    itself (a conflict resolution touching an unclaimed file is not reported).
+    An unpublished merge keeps the ordinary source-scope check."""
+    parents = proof.git(repo, "rev-list", "--parents", "-n", "1", sha).decode().split()
+    return len(parents) > 2 and proof.ancestor(repo, sha, remote)
+
+
 def published_entries(repo: Path, raw: bytes, name: str,
                       claims: list[claim_line.Claim], remote: str,
                       paths: set[str], target_ref: str) -> dict[str, list[tuple[str, dict | None]]]:
     published: dict[str, list[tuple[str, dict | None]]] = defaultdict(list)
     for claim in claims:
-        if published_empty_commit(repo, claim.sha, remote):
+        if published_empty_commit(repo, claim.sha, remote) or published_merge_commit(repo, claim.sha, remote):
             continue
         changed = set(proof.changed_paths(repo, claim.sha))
         require(changed <= paths, "commit changes an unattributed path")

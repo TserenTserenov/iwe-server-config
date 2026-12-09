@@ -518,16 +518,55 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: MC-sessions"):
             self.verify()
 
-    def test_empty_merge_commit_claim_blocks(self) -> None:
+    def claim_merge_commit(self, *, push: bool) -> None:
         git(self.gov, "checkout", "-q", "-b", "side")
         git(self.gov, "commit", "--allow-empty", "-m", "empty side commit")
         git(self.gov, "checkout", "-q", "main")
         git(self.gov, "merge", "--no-ff", "-m", "empty merge", "side")
+        if push:
+            git(self.gov, "push", "origin", "HEAD:main")
+        sha = git(self.gov, "rev-parse", "HEAD")
+        self.sem.write_text(self.sem.read_text() + f"commit: DS-my-strategy {sha}\n")
+
+    def test_published_content_merge_commit_claim_passes(self) -> None:
+        """The real case (FMT 7e523081): both sides changed files, merge is on main."""
+        git(self.gov, "checkout", "-q", "-b", "side")
+        (self.gov / "side-only.txt").write_text("side\n")
+        git(self.gov, "add", "side-only.txt")
+        git(self.gov, "commit", "-m", "side change")
+        git(self.gov, "checkout", "-q", "main")
+        (self.gov / "main-only.txt").write_text("main\n")
+        git(self.gov, "add", "main-only.txt")
+        git(self.gov, "commit", "-m", "main change")
+        git(self.gov, "merge", "--no-ff", "-m", "content merge", "side")
         git(self.gov, "push", "origin", "HEAD:main")
         sha = git(self.gov, "rev-parse", "HEAD")
         self.sem.write_text(self.sem.read_text() + f"commit: DS-my-strategy {sha}\n")
+        self.assertEqual(self.verify()["result"], "ok")
+
+    def test_published_octopus_merge_commit_claim_passes(self) -> None:
+        for branch in ("side-a", "side-b"):
+            git(self.gov, "checkout", "-q", "-b", branch, "main")
+            git(self.gov, "commit", "--allow-empty", "-m", branch)
+        git(self.gov, "checkout", "-q", "main")
+        git(self.gov, "merge", "--no-ff", "-m", "octopus", "side-a", "side-b")
+        git(self.gov, "push", "origin", "HEAD:main")
+        sha = git(self.gov, "rev-parse", "HEAD")
+        self.sem.write_text(self.sem.read_text() + f"commit: DS-my-strategy {sha}\n")
+        self.assertEqual(self.verify()["result"], "ok")
+
+    def test_unpublished_merge_commit_claim_blocks(self) -> None:
+        self.claim_merge_commit(push=False)
         with self.assertRaisesRegex(proof.ProofError, "empty or excessive source scope"):
             self.verify()
+
+    def test_published_merge_commit_claim_passes(self) -> None:
+        """WP-484 F361: a merge that is an ancestor of origin/main adds no owned path
+        (diff-tree without -m is empty), so it used to block Quick Close forever and
+        the claim could not be withdrawn either (REPLACE-proof says it is published)."""
+        self.claim_merge_commit(push=True)
+        result = self.verify()
+        self.assertEqual(result["result"], "ok")
 
     def claim_empty_commit(self, *, push: bool) -> None:
         git(self.gov, "commit", "--allow-empty", "-m", "empty owned commit")
