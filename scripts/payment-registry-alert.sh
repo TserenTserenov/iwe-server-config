@@ -25,6 +25,7 @@ now=$(date +%s)
 case "$unit" in
   payment-registry-sync-payment.service)      what="платежи" ;;
   payment-registry-sync-subscription.service) what="подписки" ;;
+  payment-registry-sync-subscription-full.service) what="полная сверка подписок" ;;
   payment-registry-sync-contract.service)     what="договоры" ;;
   *) echo "неизвестная служба: $unit" >&2; exit 2 ;;
 esac
