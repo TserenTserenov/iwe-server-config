@@ -24,6 +24,7 @@ in
     ../../modules/wg-lms.nix  # WP-542 Ф11 — туннель к базе LMS
     ../../modules/bridge-2-lms-poller.nix  # WP-542 Ф11 — события LMS через туннель (вместо Railway)
     ../../modules/lms-identity-etl.nix  # WP-542 Ф11 — учётные записи LMS → persona (вместо Мака)
+    ../../modules/mentorship-lms-sync.nix  # WP-578 — назначения наставников и участники из LMS (вместо Railway)
     # ../../modules/postgres-preprod.nix  # Ф3
     ../../modules/systemd-timers.nix
     ../../modules/claude-agents.nix
@@ -242,6 +243,21 @@ in
     settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
+  # Назначения наставников и участники потоков из LMS → база наставничества (WP-578, решение пилота
+  # 09.12, АрхГейт вариант А): в Railway синхронизация падала по тайм-ауту с 02.11. Копия отдельная,
+  # собранная (npm ci && npm run build); новая версия: проверить, взять в этой копии (git fetch,
+  # checkout --detach, npm ci, npm run build), вписать в commit. Файл настроек с правами 600:
+  # DATABASE_URL роли mentorship_lms_sync (neon-migrations scripts/apply-wp578-lms-sync-role.sh),
+  # MENTORSHIP_PILOT_ACCOUNT_IDS. В Railway у mentorship-service снят LMS_DATABASE_URL.
+  tsekh.mentorshipLmsSync = {
+    enable        = true;
+    user          = "tseren";
+    repoPath      = "/home/tseren/pinned/mentorship-service-lms-sync";
+    commit        = "451208348831c11733ded702af8697b06bf74852";
+    settingsFile  = "/home/tseren/.secrets/mentorship-lms-sync.env";
+    tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
+  };
+
   # Договоры переносятся сразу после загрузки, не дожидаясь своего 15-минутного таймера,
   # и при её сбое тоже: одна ошибочная строка загрузки не должна задерживать всех (WP-542 F11).
   systemd.services.lms-identity-etl.unitConfig.OnSuccess = "payment-registry-sync-contract.service";
