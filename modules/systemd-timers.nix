@@ -1873,7 +1873,9 @@ in
       unitConfig   = commonUnitConfig;
       serviceConfig = commonServiceConfig // {
         ExecStart = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/build-process-board.py --snapshot-out ${iwe}/.iwe-runtime/wp-panel-snapshot.json --site-id tsekh-1";
-        TimeoutSec = 60;
+        # 180 s: with the card reader at ~1.5 s the job is far from the limit; the margin
+        # covers server load spikes (load average 24 on 8 cores, 09.12.2026, WP-494).
+        TimeoutSec = 180;
       };
       path = commonPath;
       environment = commonEnv;
