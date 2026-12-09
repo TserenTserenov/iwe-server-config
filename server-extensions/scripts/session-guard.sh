@@ -7996,6 +7996,24 @@ EOF
       *) F103_INBOX_TEXT="$OPEN_INBOX_NEW" ;;
     esac
     echo "Итог открытия: новых писем в почте ${WP}: ${F103_INBOX_TEXT} · прошлая сессия РП: ${F103_LAST_TEXT} · Ритуал: ${F103_RITUAL_TEXT}. Дальше: разобрать почту, сверить карточку и фазы, показать пилоту одним сообщением."
+    # WP-561 F110 (pilot decision 09.12): the opening message itself, ready to
+    # show, plus the record open-message-observer.sh checks against. Best-effort:
+    # a failure here never fails `open`.
+    F110_HELPER="$(dirname "${BASH_SOURCE[0]}")/session-open-message.py"
+    if [ -f "$F110_HELPER" ] && [ -n "${OPEN_GOV_REPO:-}" ]; then
+      # run_limited, not bare `timeout`: a stock Mac has no timeout(1). An
+      # empty-array prefix is avoided on purpose: bash 3.2 under `set -u`
+      # treats "${arr[@]}" of an empty array as unbound.
+      F110_ARGS=(render --gov "$OPEN_GOV_REPO" --wp "$WP" --session-id "$SESSION_ID"
+        --journal "$ORZ_BASENAME" --verdict "$OPEN_RITUAL_VERDICT"
+        --conversation "${OPEN_HARNESS_SESSION_ID:-}" --inbox-new "${OPEN_INBOX_NEW:-unknown}"
+        --last-session "${OPEN_WP_LAST_SESSION:-}" --state-dir "$IWE_ROOT/.iwe-runtime/open-message")
+      if declare -F run_limited >/dev/null; then
+        run_limited 20 python3 "$F110_HELPER" "${F110_ARGS[@]}" </dev/null
+      else
+        python3 "$F110_HELPER" "${F110_ARGS[@]}" </dev/null
+      fi || echo "session-guard: сообщение об открытии не собрано (Ф110), покажи итог открытия выше" >&2
+    fi
   fi
   # session_opened ledger event (WP-561 Ф6-а, TACT-01 contract DP.SC.201;
   # designed peer-session 2026-09-03-13-wp561-sync-next-steps). Best-effort,
