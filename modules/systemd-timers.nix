@@ -2181,9 +2181,9 @@ in
 
     systemd.timers."payment-registry-sync-subscription-full" = {
       wantedBy    = [ "timers.target" ];
-      description = "Payment Registry full subscription sync — каждую ночь в 03:40";
+      description = "Payment Registry full subscription sync — каждую ночь в 03:40 МСК";
       timerConfig = {
-        OnCalendar = "*-*-* 03:40:00";
+        OnCalendar = "*-*-* 03:40:00 Europe/Moscow";
         Persistent = true;
       };
     };
