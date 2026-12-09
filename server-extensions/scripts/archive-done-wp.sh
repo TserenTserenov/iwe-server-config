@@ -106,6 +106,20 @@ if [[ "$MODE" == "folder" && -f "$INBOX_BOX" ]]; then
   fi
 fi
 
+# WP-484 И-79 (pilot 08.12): a card that still says "ждём #N" for a pull request that
+# was merged or closed is not archived until the line is fixed. GitHub trouble never
+# blocks (the checker exits 0 and says "не проверено"). IWE_MERGE_REFS_GATE=off skips;
+# "report" (the close runner's mode for publishing) is not inherited here: the archive always holds.
+MERGE_REFS_CHECK="$SCRIPT_DIR/wp-merge-refs-check.py"
+if [[ "${IWE_MERGE_REFS_GATE:-}" != "off" && -f "$MERGE_REFS_CHECK" ]]; then
+  IWE_MERGE_REFS_GATE=hold python3 "$MERGE_REFS_CHECK" "$WP_FILE" --workspace "$IWE" --gate >&2
+  MERGE_REFS_RC=$?
+  if [[ "$MERGE_REFS_RC" -eq 1 ]]; then
+    echo "❌ WP-${WP_NUM}: карточка называет слитый или закрытый запрос ожидающим (см. выше) — исправьте строку и повторите архивацию" >&2
+    exit 1
+  fi
+fi
+
 echo "📦 Архивирую WP-${WP_NUM} ($MODE): $FILENAME"
 
 # Проверка полноты переноса (warn-not-block) — WP-5, 2026-07-10

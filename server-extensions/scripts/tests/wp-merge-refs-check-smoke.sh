@@ -30,12 +30,26 @@ cat > "$GH" <<'EOF'
 [ -n "${GH_SLEEP:-}" ] && sleep "$GH_SLEEP"
 [ -n "${GH_FAIL_TOKEN:-}" ] && { echo "bad credentials for token ghp_abcdef1234567890" >&2; exit 1; }
 case "$*" in
+  "api repos/Org/PACK-digital-platform/issues/1668")
+    [ -n "${GH_API_FAIL:-}" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    echo '{"number":1668,"state":"closed","closed_at":"2026-11-26T10:00:00Z","pull_request":{"url":"x"}}' ;;
+  "api repos/Org/PACK-digital-platform/pulls/1668")
+    echo '{"number":1668,"state":"closed","merged_at":null,"closed_at":"2026-11-26T10:00:00Z","head":{"ref":"wp503-old"}}' ;;
+  "api repos/Org/PACK-digital-platform/issues/"*)  # every listed number is a pull request
+    n=${2##*/}; case "$n" in 40|50|64|65|66) echo "{\"number\":$n,\"state\":\"x\",\"pull_request\":{}}" ;;
+      *) echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac ;;
+  "api repos/Org/PACK-digital-platform/pulls/40") echo '{"state":"closed","merged_at":null,"closed_at":"2020-01-01T00:00:00Z","head":{"ref":"old-drop"}}' ;;
+  "api repos/Org/PACK-digital-platform/pulls/50") echo '{"state":"closed","merged_at":"2020-01-01T00:00:00Z","closed_at":"2020-01-01T00:00:00Z","head":{"ref":"old-work"}}' ;;
+  "api repos/Org/PACK-digital-platform/pulls/64") echo '{"state":"closed","merged_at":"2026-11-10T15:12:00Z","closed_at":"2026-11-10T15:12:00Z","head":{"ref":"wp616-translator-role"}}' ;;
+  "api repos/Org/PACK-digital-platform/pulls/65") echo '{"state":"open","merged_at":null,"closed_at":null,"head":{"ref":"wp616-next"}}' ;;
+  "api "*) echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *"Org/PACK-digital-platform"*)
     echo '[{"number":64,"state":"MERGED","headRefName":"wp616-translator-role","mergedAt":"2026-11-10T15:12:00Z"},
           {"number":63,"state":"MERGED","headRefName":"wp616-ownership","mergedAt":"2026-11-10T12:00:00Z"},
           {"number":65,"state":"OPEN","headRefName":"wp616-next","mergedAt":null},
           {"number":66,"state":"CLOSED","headRefName":"wp616-dropped","mergedAt":null},
-          {"number":50,"state":"MERGED","headRefName":"old-work","mergedAt":"2020-01-01T00:00:00Z"}]' ;;
+          {"number":50,"state":"MERGED","headRefName":"old-work","mergedAt":"2020-01-01T00:00:00Z"},
+          {"number":40,"state":"CLOSED","headRefName":"old-drop","mergedAt":null,"closedAt":"2020-01-01T00:00:00Z"}]' ;;
   "pr list"*"Org/iwe-local-config"*) echo '[]' ;;
   "issue list"*"Org/iwe-local-config"*)
     echo '[{"number":1567,"state":"CLOSED","closedAt":"2026-11-17T12:00:00Z"},
@@ -159,6 +173,144 @@ OUT=$(run '- iwe-local-config #1567 закрыто, iwe-local-config #1568 ис�
 assert_contains "$OUT" "расхождений: 0" "card that says closed/fixed agrees"
 OUT=$(run '- iwe-local-config #1570 в работе')
 assert_contains "$OUT" "расхождений: 0" "open issue is not a mismatch"
+
+# WP-484 И-79: live place, lookup beyond the 300 window, --gate, --today.
+gate_run() {  # <card text> -> stdout; exit code in $SANDBOX/rc
+  printf '%s\n' "$1" > "$SANDBOX/card.md"
+  python3 "$HELPER" "$SANDBOX/card.md" --workspace "$WS" --days 14 --today "${TODAY:-2026-12-09}" --gate
+  echo $? > "$SANDBOX/rc"
+}
+assert_rc() { if [ "$(cat "$SANDBOX/rc")" = "$1" ]; then echo "  ok   $2"; else echo "  FAIL $2 (rc=$(cat "$SANDBOX/rc"))"; fails=$((fails+1)); fi; }
+LIVE_CARD='---
+phases:
+  Ф1: pending  # comment
+  Ф2: completed
+progress: "PACK-digital-platform #40 ждём"
+---
+## Ф1 (01.12) · pending
+- PACK-digital-platform #50 ждём слияния
+## Ф2 (01.12) · completed
+- PACK-digital-platform #40 ждём
+## Осталось
+- ждать PACK-digital-platform #40'
+
+echo "scenario S: pending claims in the live place are compared at any age; gate holds"
+OUT=$(gate_run "$LIVE_CARD")
+assert_contains "$OUT" "#50 — слит 2020-01-01" "old merge under an open phase is caught"
+assert_contains "$OUT" "#40 — закрыт без слияния" "old closure in «Осталось» is caught"
+assert_contains "$OUT" "строка 12:" "the live line is quoted, not the closed phase or front matter"
+assert_contains "$OUT" "держит публикацию" "gate verdict printed"
+assert_not_contains "$OUT" "#40 — закрыт без слияния; строка 10" "the closed phase line is not judged"
+assert_rc 1 "gate exits 1"
+
+echo "scenario S2: the front matter decides: phase closed there is not live even if the heading says pending"
+OUT=$(gate_run '---
+phases:
+  Ф1: completed
+---
+## Ф1 (01.12) · pending
+- PACK-digital-platform #50 ждём слияния')
+assert_contains "$OUT" "расхождений: 0" "closed phase keeps the window"
+assert_rc 0 "gate passes"
+
+echo "scenario S3: a phase without a front matter entry falls back to the heading status"
+OUT=$(gate_run '## Ф7 (01.12) · in_progress
+- PACK-digital-platform #50 ждём слияния')
+assert_contains "$OUT" "#50 — слит" "heading status used"
+
+echo "scenario S4: a bare mention in the live place does not hold a mismatch claimed elsewhere"
+OUT=$(TODAY=2026-11-15 gate_run '## Ф2 (01.12) · completed
+- PACK-digital-platform #64 ждёт слияния
+## Осталось
+- см. PACK-digital-platform #64')
+assert_contains "$OUT" "расхождений: 0" "gate judges the live place only"
+assert_rc 0 "no hold without a claim in the live place"
+printf '%s\n' '## Ф2 (01.12) · completed
+- PACK-digital-platform #64 ждёт слияния
+## Осталось
+- см. PACK-digital-platform #64' > "$SANDBOX/card.md"
+OUT=$(python3 "$HELPER" "$SANDBOX/card.md" --workspace "$WS" --days 14 --today 2026-11-15)
+assert_contains "$OUT" "#64 — слит" "the bundle still reports it"
+
+echo "scenario T: negations and non-claims are not pending"
+OUT=$(gate_run '## Осталось
+- PACK-digital-platform #40 не ждём
+- PACK-digital-platform #50 ожидаемый результат описан')
+assert_contains "$OUT" "расхождений: 0" "'не ждём' and 'ожидаемый' are not claims"
+assert_rc 0 "gate passes"
+OUT=$(gate_run '## Осталось
+- PACK-digital-platform #50 будет слит после ревью')
+assert_contains "$OUT" "#50 — слит" "'будет слит' is a pending claim"
+
+echo "scenario U: number beyond the recent list is looked up on its own (the WP-503 case)"
+OUT=$(TODAY=2027-06-01 gate_run '## Осталось
+- ждать PACK-digital-platform #1668')
+assert_contains "$OUT" "#1668 — закрыт без слияния" "closed-without-merge found months later"
+assert_rc 1 "gate holds"
+OUT=$(gate_run '## Осталось
+- PACK-digital-platform #9999 ждём')
+assert_contains "$OUT" "расхождений: 0" "unknown number (404) is not a mismatch"
+assert_not_contains "$OUT" "Проверка недоступна" "404 is not 'unavailable'"
+
+echo "scenario V: GitHub error on the lookup is 'not checked', never a hold"
+OUT=$(GH_API_FAIL=1 gate_run '## Осталось
+- ждать PACK-digital-platform #1668')
+assert_contains "$OUT" "Проверка недоступна — PACK-digital-platform #1668 — HTTP 502" "lookup failure reported"
+assert_rc 0 "gate passes when GitHub fails"
+
+echo "scenario W: close runner mode reports but does not hold"
+OUT=$(IWE_MERGE_REFS_GATE=report gate_run "$LIVE_CARD")
+assert_contains "$OUT" "только сообщить" "report verdict printed"
+assert_rc 0 "report mode exits 0"
+
+echo "scenario Y: Fable review 09.12 -- headings of levels 3-4, by place, words of other work"
+OUT=$(gate_run '---
+phases:
+  Ф12: "pending"
+  Ф13: completed
+---
+## Фазы
+### Ф12 — проверка
+- ждём PACK-digital-platform #50
+## Осталось
+### Ф13 (архив)
+- ждём PACK-digital-platform #40')
+assert_contains "$OUT" "#50 — слит" "### phase open in front matter (quoted status) is live"
+assert_not_contains "$OUT" "#40" "### closed phase under «Осталось» is not live"
+assert_rc 1 "held for #50 only"
+OUT=$(gate_run '## История
+- PACK-digital-platform #50 слит
+## Что осталось
+- ждём PACK-digital-platform #50')
+assert_contains "$OUT" "#50 — слит" "acknowledgment elsewhere does not clear the live line"
+assert_rc 1 "held by place"
+OUT=$(gate_run '## Осталось
+- после закрытия РП проверить PACK-digital-platform #50
+- создать тест по образцу PACK-digital-platform #50
+- вопрос открыт: как в PACK-digital-platform #40
+- Ф5 на ревью у Codex (основа — PACK-digital-platform #50)
+- [x] ждём PACK-digital-platform #50 — слияние подтверждено
+- ~~ждём PACK-digital-platform #40~~ сделано
+- PACK-digital-platform #65 пока не был слит
+- PACK-digital-platform #65 должен быть слит')
+assert_contains "$OUT" "расхождений: 0" "words about other work, done and struck lines, negations do not hold"
+assert_rc 0 "no hold"
+OUT=$(gate_run '## Осталось
+- PACK-digital-platform #40 открыт, ждёт пилота
+- дождаться PACK-digital-platform #50')
+assert_contains "$OUT" "#40 — закрыт без слияния" "'#N открыт' right after the reference"
+assert_contains "$OUT" "#50 — слит" "'дождаться'"
+OUT=$(GH_SLEEP=3 WP_MERGE_REFS_GATE_BUDGET=1 gate_run '## Осталось
+- ждём PACK-digital-platform #50')
+assert_contains "$OUT" "исчерпан бюджет" "own small budget"
+assert_rc 0 "budget exhausted is not a hold"
+
+echo "scenario X: without --gate the exit code stays 0; bad --today is refused"
+printf '%s\n' "$LIVE_CARD" > "$SANDBOX/card.md"
+python3 "$HELPER" "$SANDBOX/card.md" --workspace "$WS" --today 2026-12-09 >/dev/null; echo $? > "$SANDBOX/rc"
+assert_rc 0 "bundle mode never fails"
+python3 "$HELPER" "$SANDBOX/card.md" --workspace "$WS" --today 09.12.2026 >/dev/null 2>&1; echo $? > "$SANDBOX/rc"
+assert_rc 2 "bad --today"
 
 if [ "$fails" -gt 0 ]; then echo "FAILED: $fails"; exit 1; fi
 echo "ALL OK"

@@ -1,1 +1,2 @@
-server-extensions/scripts/prune-runtime-litter.sh
+server-extensions/claude-hooks/open-message-observer.sh
+server-extensions/scripts/wp-merge-refs-check.py

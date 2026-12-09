@@ -221,6 +221,10 @@ fi
 # need GIT_GRAFT_FILE added individually, see those blocks).
 export GIT_NO_REPLACE_OBJECTS=1
 export GIT_GRAFT_FILE=/dev/null/iwe-no-grafts
+# WP-484 И-79 (pilot 08.12): a stale "ждём #N" in a WP card holds the card's publication
+# but never a close. Every isolate-push.sh call made from here is part of a close or a
+# sweep, so its merge-refs check only reports (see merge_refs_gate in isolate-push.sh).
+export IWE_MERGE_REFS_GATE="${IWE_MERGE_REFS_GATE:-report}"
 
 # P1(b), WP-484 п.19: several unsynced copies of this script exist on a given
 # host at once (canonical, FMT-exocortex-template, iwe-local-config); when
@@ -8004,9 +8008,14 @@ EOF
       # run_limited, not bare `timeout`: a stock Mac has no timeout(1). An
       # empty-array prefix is avoided on purpose: bash 3.2 under `set -u`
       # treats "${arr[@]}" of an empty array as unbound.
+      # The stop is a Claude Code hook: record the conversation only for a Claude
+      # opening. Hermes, Grok or Codex started from Claude's shell inherit its
+      # conversation id and would otherwise stop Claude with their own block.
+      F110_CONVERSATION=""
+      case "$AGENT" in claude*) F110_CONVERSATION="${OPEN_HARNESS_SESSION_ID:-}" ;; esac
       F110_ARGS=(render --gov "$OPEN_GOV_REPO" --wp "$WP" --session-id "$SESSION_ID"
-        --journal "$ORZ_BASENAME" --verdict "$OPEN_RITUAL_VERDICT"
-        --conversation "${OPEN_HARNESS_SESSION_ID:-}" --inbox-new "${OPEN_INBOX_NEW:-unknown}"
+        --journal "$ORZ_BASENAME" --verdict "$OPEN_RITUAL_VERDICT" --task "${TASK:-}"
+        --conversation "$F110_CONVERSATION" --inbox-new "${OPEN_INBOX_NEW:-unknown}"
         --last-session "${OPEN_WP_LAST_SESSION:-}" --state-dir "$IWE_ROOT/.iwe-runtime/open-message")
       if declare -F run_limited >/dev/null; then
         run_limited 20 python3 "$F110_HELPER" "${F110_ARGS[@]}" </dev/null

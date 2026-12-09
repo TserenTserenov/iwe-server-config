@@ -2,20 +2,22 @@
 """The message an agent shows the pilot after opening a session (WP-561 F110).
 
 Pilot decisions 05.12 (F103) and 09.12 (F110, mail I-47): after
-`session-guard.sh open` the agent shows the pilot one message -- the session
-line, the WP mail, what changed in the card since the previous session -- and
-only then changes anything. On 08.12 an agent skipped that message entirely:
-with no new mail and no Ritual due, nothing noticed. The guard now prints the
-message ready-made, and an observing hook (open-message-observer.sh) records
-when the agent wrote before showing it.
+`session-guard.sh open` the agent shows the pilot one message before it
+changes anything. The message is the receipt of the binding: which WP the
+change goes to and why, then the session line, new mail (only if any), what
+changed in the card since the previous session. On 08.12 an agent skipped it
+entirely and nothing noticed. The guard now prints the message ready-made,
+and open-message-observer.sh stops the first write until the agent's reply
+carries the session id and the WP number (the agent clears it itself by
+showing the block).
 
 Commands:
-  render  print the message block and write the state file the hook reads
+  render  print the message block and write the state file the gate reads
           (<state-dir>/<conversation>.json). Reads the card and the mailbox
           from origin/main of the governance repo, the same source as the
           guard's opening summary.
   check   is the message shown in the conversation since it was rendered?
-          Prints {"applies", "shown", "missing", "guard_session_id", "wp"}.
+          Prints {"applies", "shown", "missing", "guard_session_id", "wp", "message"}.
 
 When no reply is needed (no new mail, no Ritual due) the block says so and the
 agent goes on in the same turn (pilot decision 09.12: "ответ не требуется").
@@ -35,9 +37,6 @@ SUMMARY_PREFIXES = ("Просьба: ", "Выжимка: ")
 PHASE_RE = re.compile(r"^  (Ф\d+): *([^\s#]+)")
 SUMMARY_LIMIT = 140
 PHASE_LIMIT = 12
-# Words the shown message must contain besides the session id and the new
-# entry numbers: the mail and the card reconciliation (peer session 09.12).
-REQUIRED_WORDS = ("почт", "карточк")
 RITUAL_TEXT = {
     "none": "не нужен (пауза до 3 дней)",
     "reminder": "напоминание записанного в карточке, с подтверждением пилота",
@@ -137,12 +136,18 @@ def render(opts):
         mailbox = git_show(opts.gov, f"origin/main:inbox/{opts.wp}/INBOX.md")
         entries = new_entries(mailbox) if mailbox is not None else []
     answer_required = opts.inbox_new != "0" or opts.verdict != "none"
+    wp_label = wp_ru(opts.wp)
+    title = card_title(opts.gov, opts.wp)
     lines = [
         "--- Сообщение пилоту (показать до первого изменения) ---",
+        f"**Изменение пойдёт по {wp_label}**{f' «{title}»' if title else ''}: {opts.task or 'задача не указана'}",
         f"> **Сессия:** {opts.session_id} · журнал {opts.journal} · беседа {opts.conversation or 'нет'}",
-        f"Почта {opts.wp}: новых писем {opts.inbox_new or 'не прочитаны'}",
     ]
-    lines += [f"- {entry_id}: {summary or 'без выжимки'}" for entry_id, summary in entries]
+    # The inbox gate already enforces the mail; the block names it only when
+    # there is something new (pilot 09.12: "явно пиши РП, без почты").
+    if entries:
+        lines.append(f"Новые письма {wp_label}:")
+        lines += [f"- {entry_id}: {summary or 'без выжимки'}" for entry_id, summary in entries]
     lines.append(f"Карточка и фазы с прошлой сессии ({opts.last_session or 'не записана'}):")
     lines += [f"- {change}" for change in card_changes(opts.gov, opts.wp, opts.last_session)]
     lines.append(f"Ритуал: {RITUAL_TEXT.get(opts.verdict, RITUAL_TEXT['full'])}")
@@ -158,10 +163,22 @@ def render(opts):
     lines.append("--- конец сообщения ---")
     print("\n".join(lines))
     if opts.conversation and opts.conversation != "нет" and opts.state_dir:
-        write_state(opts, [entry_id for entry_id, _ in entries], answer_required)
+        write_state(opts, "\n".join(lines))
 
 
-def write_state(opts, entry_ids, answer_required):
+def wp_ru(wp):
+    """"WP-561" -> "РП-561"."""
+    return "РП-" + wp[3:] if wp.startswith("WP-") else wp
+
+
+def card_title(gov, wp):
+    """The card's `title:` as origin holds it, or ""."""
+    card = git_show(gov, f"origin/main:inbox/{wp}/{wp}.md") or ""
+    match = re.search(r'^title:\s*"?(.*?)"?\s*$', card, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
+def write_state(opts, message):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", opts.conversation):
         print("session-open-message: conversation id unsafe, state not written", file=sys.stderr)
         return
@@ -170,8 +187,7 @@ def write_state(opts, entry_ids, answer_required):
         "guard_session_id": opts.session_id,
         "wp": opts.wp,
         "written_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "required": [opts.session_id] + entry_ids,
-        "answer_required": answer_required,
+        "message": message,
     }
     os.makedirs(opts.state_dir, exist_ok=True)
     path = os.path.join(opts.state_dir, opts.conversation + ".json")
@@ -208,15 +224,18 @@ def check(opts):
     except FileNotFoundError:
         return {"applies": False}
     text = assistant_text_since(opts.transcript, state["written_at"])
-    lowered = text.lower()
-    missing = [token for token in state["required"] if token not in text]
-    missing += [word for word in REQUIRED_WORDS if word not in lowered]
+    # Required (pilot 09.12): the session id and the WP the change goes to.
+    missing = [] if state["guard_session_id"] in text else [state["guard_session_id"]]
+    number = state["wp"][3:] if state["wp"].startswith("WP-") else state["wp"]
+    if not re.search(rf"(?:WP|РП)[-‑–—]? ?{re.escape(number)}(?!\d)", text):
+        missing.append(wp_ru(state["wp"]))
     return {
         "applies": True,
         "shown": not missing,
         "missing": missing,
         "guard_session_id": state["guard_session_id"],
         "wp": state["wp"],
+        "message": state.get("message", ""),
     }
 
 
@@ -226,6 +245,7 @@ def main(argv):
     rend = sub.add_parser("render")
     for name in ("--gov", "--wp", "--session-id", "--journal", "--verdict"):
         rend.add_argument(name, required=True)
+    rend.add_argument("--task", default="")
     rend.add_argument("--conversation", default="")
     rend.add_argument("--inbox-new", default="unknown")
     rend.add_argument("--last-session", default="")
@@ -242,7 +262,7 @@ def main(argv):
         return 0
     try:
         result = check(opts)
-    except Exception as error:  # an observer must not fail the tool call it watches
+    except Exception as error:  # a broken check must not stop the tool call: the gate fails open
         print(f"session-open-message: check failed: {type(error).__name__}: {error}", file=sys.stderr)
         result = {"applies": False, "error": str(error)}
     print(json.dumps(result, ensure_ascii=False))
