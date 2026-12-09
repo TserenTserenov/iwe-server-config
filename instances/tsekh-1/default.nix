@@ -253,7 +253,7 @@ in
     enable        = true;
     user          = "tseren";
     repoPath      = "/home/tseren/pinned/mentorship-service-lms-sync";
-    commit        = "437c49d7e0542163f453f85565ec0275b233ad08";
+    commit        = "7c7ad22a7aabab29386a50b603b4db5232483209";
     settingsFile  = "/home/tseren/.secrets/mentorship-lms-sync.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
