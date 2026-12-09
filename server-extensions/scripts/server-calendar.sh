@@ -661,13 +661,19 @@ else:
     print("**Напоминания / Тех-операции:** нет")
     print()
 
-if projected:
-    print("**Сроки РП, агенты, таймеры** (не занимают время; править — в источнике)")
+# System timers are many and daily (~20): one count line, not rows (WP-389 F12).
+timers = [e for e in projected if e.get("calendar_kind") == "system_timer"]
+listed = [e for e in projected if e.get("calendar_kind") != "system_timer"]
+if listed:
+    print("**Сроки РП и события агентов** (не занимают время; править — в источнике)")
     print("| 🚦 | Время | Что | Вид |")
     print("|----|-------|-----|-----|")
-    for e in projected:
+    for e in listed:
         s = e["summary"].replace("|", "\\\\|")
         print(f"| {e['status_emoji']} | {e['start_time']} | {s} | {projected_label(e)} |")
+    print()
+if timers:
+    print(f"⚙️ Системных таймеров сегодня: {len(timers)} (календарь «Системные таймеры»; запускает планировщик)")
     print()
 
 # Свободные блоки (только дневной режим, только по своим календарям человека)
