@@ -159,8 +159,9 @@ in
     code = pkgs.fetchFromGitHub {
       owner = "iwesys";
       repo = "guide-kit";
-      rev = "9cef71e1ed1ba79102873e1456658583be250a93";
-      hash = "sha256-qCNuCUjo/3iWSyA+TOcegA0bYUBy0UV/xRP8Lz+XTOo=";
+      # WP-521: /v1/context for the gateway tool recommendation_context (guide-kit #21).
+      rev = "8021f877226a67ce48f041f7efcd79efaa273ed1";
+      hash = "sha256-7domQnmzbPXfXxDvHcbgfvnGGcvJrxWf9Uvx6zMxmPA=";
     };
     port = 18851;
     ownerAccount = values.panelAccountId;
