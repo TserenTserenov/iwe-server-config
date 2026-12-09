@@ -114,6 +114,9 @@ done
 DATE="${DATE_ARG:-$(date +%Y-%m-%d)}"
 IWE="${IWE_ROOT:-$HOME/IWE}"
 CONFIG="${CONFIG_ARG:-$IWE/.iwe-runtime/day-rhythm-config.yaml}"
+# Calendar roles (WP-389 F12): git-tracked, not in .iwe-runtime — Day Close
+# overwrites that config on tsekh-1 every evening.
+ROLES_FILE="${IWE_CALENDAR_ROLES:-$IWE/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/calendar/calendar-roles.yaml}"
 SECRETS_FILE="${HOME}/.secrets/google-calendar"
 
 # --- Pick a python3 with PyYAML (common resolver, WP-529 F6 / #453 #463) ---
@@ -266,9 +269,9 @@ else
 fi
 
 # --- Query each calendar ---
-EVENTS_JSON=$($PYTHON3 << PYEOF
+EVENTS_JSON=$(ROLES_FILE="$ROLES_FILE" $PYTHON3 << PYEOF
 # -*- coding: utf-8 -*-
-import json, subprocess, urllib.parse, sys, re
+import json, os, subprocess, urllib.parse, sys, re
 from datetime import datetime, timezone, timedelta
 
 calendar_ids = """${CALENDAR_IDS}""".strip().split('\n')
@@ -277,9 +280,44 @@ time_max = "${TIME_MAX}"
 access_token = "${ACCESS_TOKEN}"
 week_mode = True if "${WEEK_MODE}" == "true" else False
 date_arg = "${DATE}"
+roles_path = os.environ["ROLES_FILE"]
 
 all_events = []
 errors = []
+
+# --- Calendar roles (WP-389 F12, DP.ARCH.014 §3) ---
+# own = the human's calendars; agent = IWE agents' events; projection = copies
+# of a source (WP deadlines, process catalog). No roles file = pre-F12
+# behaviour, every calendar is own. With the file, calendars it lists are also
+# read, and a calendar it does not list is unclassified.
+def load_roles(path):
+    try:
+        import yaml
+        with open(path) as f:
+            doc = yaml.safe_load(f) or {}
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        errors.append(f"calendar roles file unreadable, all calendars treated as own: {e}")
+        return None
+    entries = doc.get("calendars") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        errors.append("calendar roles file has no 'calendars' list, all calendars treated as own")
+        return None
+    return {c["id"]: c for c in entries if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"]}
+
+roles = load_roles(roles_path)
+if roles is not None:
+    listed = [c.strip() for c in calendar_ids if c.strip()]
+    calendar_ids = listed + [cid for cid in roles if cid not in listed]
+
+def role_of(cid):
+    if roles is None:
+        return "own", None
+    entry = roles.get(cid)
+    if entry is None:
+        return "unclassified", None
+    return entry.get("role") or "unclassified", entry.get("kind")
 
 # --- Классификация ---
 TASK_EMOJI = {"🔧", "✅", "⏰", "🔔", "📋", "❗", "✔", "☑", "📝", "⚡", "🔄", "🔴", "🟡", "🟢"}
@@ -367,6 +405,10 @@ for cid in calendar_ids:
         errors.append(f"json error for {cid}")
         continue
 
+    cal_role, cal_kind = role_of(cid.strip())
+    if cal_role == "unclassified":
+        errors.append(f"calendar without role in calendar-roles.yaml: {cid.strip()}")
+
     if "error" in data:
         # Evgenii Red Team review 2026-08-19 (defect #4): this continue was
         # silent — no cid, no error code, unlike the curl/json branches two
@@ -447,6 +489,9 @@ for cid in calendar_ids:
             "stable_id": item.get("id", ""),
             "calendar_id": cid.strip(),
             "updated_at": item.get("updated"),
+            "calendar_role": cal_role,
+            "calendar_kind": cal_kind,
+            "private_props": (item.get("extendedProperties") or {}).get("private") or {},
         })
 
 # Сортируем по дате-времени
@@ -458,13 +503,13 @@ PYEOF
 
 # --- Machine output (--json): an envelope with snapshot staleness instead of markdown ---
 if [[ "$JSON_MODE" == true ]]; then
-  $PYTHON3 << PYEOF
+  EVENTS_JSON="$EVENTS_JSON" $PYTHON3 << PYEOF
 # -*- coding: utf-8 -*-
-import json
+import json, os
 from datetime import datetime, timezone
 
 try:
-    data = json.loads("""${EVENTS_JSON}""")
+    data = json.loads(os.environ["EVENTS_JSON"])
 except Exception:
     data = {"events": [], "errors": ["parse error"]}
 
@@ -490,13 +535,13 @@ PYEOF
 fi
 
 # --- Build markdown ---
-$PYTHON3 << PYEOF
+EVENTS_JSON="$EVENTS_JSON" $PYTHON3 << PYEOF
 # -*- coding: utf-8 -*-
-import json, sys
+import json, os, sys
 from datetime import datetime, timezone
 
 try:
-    data = json.loads("""${EVENTS_JSON}""")
+    data = json.loads(os.environ["EVENTS_JSON"])
 except Exception:
     data = {"events": [], "errors": ["parse error"]}
 
@@ -527,8 +572,17 @@ try:
 except Exception:
     day_label = date_str
 
-meetings = [e for e in events if e["type"] == "meeting"]
-tasks = [e for e in events if e["type"] == "task"]
+# WP-389 F12: agent events and projections (WP deadlines, timers) are listed
+# apart and never count as busy time; unclassified stays visible as before.
+PROJECTED_ROLES = ("agent", "projection")
+projected = [e for e in events if e.get("calendar_role") in PROJECTED_ROLES]
+human = [e for e in events if e.get("calendar_role") not in PROJECTED_ROLES]
+meetings = [e for e in human if e["type"] == "meeting"]
+tasks = [e for e in human if e["type"] == "task"]
+KIND_LABEL = {"wp_deadline": "срок РП", "system_timer": "таймер", "agent_event": "агент"}
+
+def projected_label(e):
+    return KIND_LABEL.get(e.get("calendar_kind"), "агент" if e.get("calendar_role") == "agent" else "проекция")
 
 # ============ РЕЖИМ НЕДЕЛИ ============
 if week_mode:
@@ -561,7 +615,10 @@ if week_mode:
         print("|----|-------|---------|-------|-----|")
         for e in evs:
             s = e["summary"].replace("|", "\\\\|")
-            t = "встреча" if e["type"] == "meeting" else "задача"
+            if e in projected:
+                t = projected_label(e)
+            else:
+                t = "встреча" if e["type"] == "meeting" else "задача"
             print(f"| {e['status_emoji']} | {e['start_time']} | {s} | {e['duration']} | {t} |")
         print()
 
@@ -601,8 +658,17 @@ else:
     print("**Напоминания / Тех-операции:** нет")
     print()
 
-# Свободные блоки (только дневной режим, только если есть временные события)
-timed_events = [e for e in events if e["start_time"] != "весь день"]
+if projected:
+    print("**Сроки РП, агенты, таймеры** (не занимают время; править — в источнике)")
+    print("| 🚦 | Время | Что | Вид |")
+    print("|----|-------|-----|-----|")
+    for e in projected:
+        s = e["summary"].replace("|", "\\\\|")
+        print(f"| {e['status_emoji']} | {e['start_time']} | {s} | {projected_label(e)} |")
+    print()
+
+# Свободные блоки (только дневной режим, только по своим календарям человека)
+timed_events = [e for e in human if e["start_time"] != "весь день" and e.get("calendar_role", "own") == "own"]
 if not timed_events:
     print("⏱ Свободных блоков ≥1h: **весь день** (09:00–22:00)")
 else:
