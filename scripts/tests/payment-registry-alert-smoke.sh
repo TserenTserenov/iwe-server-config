@@ -74,4 +74,11 @@ grep -q '^Что делать: открыть новую беседу с Claude'
 run success "$P"
 [ "$(count)" -eq 2 ]
 grep -q '^0|пока ничего|✅' "$CALLS"
+# The nightly full subscription sync is a known service: its failure is announced.
+F=payment-registry-sync-subscription-full.service
+before=$(count)
+run failure "$F"
+[ "$(count)" -eq "$((before + 1))" ]
+grep -q 'полная сверка подписок' "$CALLS"
+run success "$F"
 echo 'payment delivery: first/repeat/recovery, 4 failures, durable deferral and team isolation passed'

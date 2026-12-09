@@ -540,6 +540,8 @@ let
   paymentRegistryUnitConfig = commonUnitConfig // {
     OnSuccess = "payment-registry-recovered@%n.service";
   };
+  # Shared by the 30-min and the nightly subscription sync (flock).
+  subscriptionSyncLock = "${iwe}/.iwe-runtime/payment-registry-subscription-sync.lock";
 
   # Скрипт TG-алерта.
   # TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID — из EnvironmentFile /etc/iwe/env (личный чат).
@@ -2141,7 +2143,9 @@ in
       serviceConfig = commonServiceConfig // {
         EnvironmentFile = [ "/etc/iwe/env" lmsTunnelEnvFile ];
         ExecStartPre = verifiedSyncPre "payment-registry" "main" "payment-registry";
-        ExecStart  = "${pkgs.bash}/bin/bash ${iwe}/payment-registry/scripts/sync-subscriptions.sh";
+        # Same lock as the nightly full run below: the script's advisory lock
+        # makes the second writer fail, so the two runs wait for each other.
+        ExecStart  = "${pkgs.util-linux}/bin/flock -w 300 ${subscriptionSyncLock} ${pkgs.bash}/bin/bash ${iwe}/payment-registry/scripts/sync-subscriptions.sh";
         TimeoutSec = 420;
       };
       path = commonPath;
@@ -2155,6 +2159,32 @@ in
         OnBootSec       = "3min";
         OnUnitActiveSec = "30min";
         Persistent      = true;
+      };
+    };
+
+    # Nightly full subscription sync (WP-7 Ф313, 09.12). The 30-min tick only
+    # re-reads the last 200 subscriptions, so a renewal of an older one (LMS
+    # updates to_date in place) never reaches Neon; --full re-reads all of them.
+    systemd.services."payment-registry-sync-subscription-full" = {
+      description = "Payment Registry — full subscription sync (ночью)";
+      restartIfChanged = false;
+      unitConfig  = paymentRegistryUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        EnvironmentFile = [ "/etc/iwe/env" lmsTunnelEnvFile ];
+        ExecStartPre = verifiedSyncPre "payment-registry" "main" "payment-registry";
+        ExecStart  = "${pkgs.util-linux}/bin/flock -w 300 ${subscriptionSyncLock} ${pkgs.bash}/bin/bash ${iwe}/payment-registry/scripts/sync-subscriptions.sh --full";
+        TimeoutSec = 900;
+      };
+      path = commonPath;
+      environment = commonEnv;
+    };
+
+    systemd.timers."payment-registry-sync-subscription-full" = {
+      wantedBy    = [ "timers.target" ];
+      description = "Payment Registry full subscription sync — каждую ночь в 03:40 МСК";
+      timerConfig = {
+        OnCalendar = "*-*-* 03:40:00 Europe/Moscow";
+        Persistent = true;
       };
     };
 
