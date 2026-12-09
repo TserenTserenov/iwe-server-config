@@ -233,12 +233,13 @@ in
   # KRATOS_ADMIN_URL, KRATOS_ADMIN_USER, KRATOS_ADMIN_PASS. Копия отдельная: общая в
   # DS-IT-systems обновляется сама. Новая версия: проверить, взять в этой копии
   # (git fetch, checkout --detach), вписать в commit. Задача на Маке выгружена.
+  # С 09.12 (WP-554 Ф17) файл настроек несёт и ERASURE_HMAC_KEYS: без него загрузка не стартует.
   tsekh.lmsIdentityEtl = {
     enable        = true;
     user          = "tseren";
     iweHome       = values.iweHome;
     repoPath      = "/home/tseren/pinned/neon-migrations-lms-etl";
-    commit        = "4f6fc24d7ea5bffd07e0d219dc53f957d5790caf";
+    commit        = "d5a4f40da2fa05ed049c540f471feb6f3cce56e0";
     settingsFile  = "/home/tseren/.secrets/lms-identity-etl.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
