@@ -1013,6 +1013,34 @@ in
       };
     };
 
+    # WP-389 F12 slice 1 (09.12.2026): project WP card deadlines into the
+    # pilot's «Сроки РП» Google calendar (DP.ARCH.014 rev.3, path 1). The card
+    # is the source; the script creates, moves and removes only its own events.
+    # Runs 5 min after iwe-tsekh1-sync (07/27/47) so it reads fresh cards.
+    # Credentials: ~/.secrets/google-calendar (tsekh.calendarSecrets).
+    systemd.services."iwe-calendar-project-deadlines" = {
+      description = "IWE — сроки РП из карточек в календарь «Сроки РП» (WP-389 Ф12)";
+      restartIfChanged = false;
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
+        ExecStart = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/calendar-project-deadlines.py";
+        TimeoutStartSec = 300;
+      };
+      path = commonPath;
+      environment = commonEnv;
+    };
+
+    systemd.timers."iwe-calendar-project-deadlines" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE сроки РП → календарь — каждые 20 мин";
+      timerConfig = {
+        OnCalendar = "*-*-* *:12,32,52:00";
+        AccuracySec = "1s";
+        Persistent = true;
+      };
+    };
+
     # =========================================================
     # 2b. SYNC STRATEGY FILES — WP-WP-files + current/* + MEMORY.md
     # =========================================================
