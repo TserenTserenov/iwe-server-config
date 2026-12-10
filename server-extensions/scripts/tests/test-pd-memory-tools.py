@@ -171,23 +171,40 @@ class Loader(unittest.TestCase):
             res = run(TOOLS / "load_context.py", "--repo", Path(tmp) / "absent")
             self.assertEqual((res.returncode, res.stdout), (0, ""))
 
-    def test_prints_index_and_hot_note_and_warns_when_pull_fails(self):
+    @staticmethod
+    def hot(r, fname, name, body):
+        note = r.note(fname, name=name, description="факт", body=body)
+        note.write_text(note.read_text(encoding="utf-8").replace("horizon: warm", "horizon: hot"), encoding="utf-8")
+
+    def test_prints_hot_note_and_search_hint_not_index_and_warns_when_pull_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            r.note("a--x.md", name="горячий урок", description="факт", body="Тело горячего урока")
-            note = r.path / "notes" / "a--x.md"
-            note.write_text(note.read_text(encoding="utf-8").replace("horizon: warm", "horizon: hot"),
-                            encoding="utf-8")
+            self.hot(r, "a--x.md", "горячий урок", "Тело горячего урока")
             r.note("b--x.md", name="тёплый урок", description="другое", body="Тело тёплого")
             run(TOOLS / "build_memory_index.py", r.path)
             res = run(TOOLS / "load_context.py", "--repo", r.path)
             self.assertEqual(res.returncode, 0)
-            self.assertIn("[горячий урок](notes/a--x.md)", res.stdout)
             self.assertIn("Тело горячего урока", res.stdout)
             self.assertNotIn("Тело тёплого", res.stdout)
+            self.assertNotIn("](notes/", res.stdout)  # the index is not printed
+            self.assertIn("Остальные из 2 не загружены", res.stdout)
+            self.assertIn("не разрешения", res.stdout)
             self.assertIn("Память могла устареть", res.stdout)  # no remote: pull fails
             quiet = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
             self.assertNotIn("Память могла устареть", quiet.stdout)
+
+    def test_output_stays_under_the_cap_and_names_hot_notes_that_did_not_fit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            for i in range(8):
+                self.hot(r, f"n{i}--x.md", f"горячая {i}", "Длинное тело. " * 120)
+            run(TOOLS / "build_memory_index.py", r.path)
+            res = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
+            self.assertEqual(res.returncode, 0)
+            self.assertLessEqual(len(res.stdout), 7000)
+            self.assertIn("### горячая 0", res.stdout)
+            self.assertIn("n7--x.md", res.stdout)
+            self.assertNotIn("### горячая 7", res.stdout)
 
 
 V1 = "---\nname: {name}\ndescription: {description}\ntype: feedback\nvalid_from: 2026-11-01\n---\n{body}\n"
