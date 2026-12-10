@@ -1973,7 +1973,11 @@ in
         StandardOutput  = "journal";
         StandardError   = "journal";
       };
-      path = commonPath;
+      # The alert script takes flock (util-linux) before branching on the mode,
+      # so the success path needs it too. Without it every successful tick
+      # since 29.11.2026 failed here and an announced incident could never be
+      # cleared or reported as recovered (WP-7 F313, 10.12.2026).
+      path = commonPath ++ [ pkgs.util-linux ];
     };
 
     # =========================================================

@@ -81,4 +81,16 @@ run failure "$F"
 [ "$(count)" -eq "$((before + 1))" ]
 grep -q 'полная сверка подписок' "$CALLS"
 run success "$F"
+# flock is stubbed above, so the script runs here whatever the unit PATH is.
+# Both units that run it must ship util-linux themselves: commonPath lacks it,
+# and the recovery unit failed on every successful sync from 29.11.2026.
+NIX="$REPO_ROOT/modules/systemd-timers.nix"
+unit_path() {
+  awk -v unit="$1" 'index($0, "systemd.services.\"" unit "\"") { inside = 1 }
+    inside && /^ *path *=/ { print; exit }' "$NIX"
+}
+for unit in iwe-failure-alert@ payment-registry-recovered@; do
+  unit_path "$unit" | grep -q 'util-linux' \
+    || { echo "FAIL: $unit has no util-linux (flock) on its path" >&2; exit 1; }
+done
 echo 'payment delivery: first/repeat/recovery, 4 failures, durable deferral and team isolation passed'
