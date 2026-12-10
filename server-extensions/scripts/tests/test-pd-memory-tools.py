@@ -113,6 +113,19 @@ class PersonalScan(unittest.TestCase):
                          "коммит 0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
             self.assertEqual(run(TOOLS / "personal_scan.py", f).returncode, 0)
 
+    def test_link_address_is_not_a_random_string_but_its_query_is_scanned(self):
+        token = "Zx9" + "Qw7Lm3Np5Rt8Vb2Kd6Hf4Js1Gy0Tc5Ue"  # random-looking, 35 characters
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "link.md"
+            link.write_text("[#1712](https://github.com/aisystant/FMT-exocortex-template/pull/1712) "
+                            f"https://example.org/{token}\n", encoding="utf-8")
+            self.assertEqual(run(TOOLS / "personal_scan.py", link).returncode, 0)
+            query = Path(tmp) / "query.md"
+            query.write_text(f"https://example.org/api?key={token}\n", encoding="utf-8")
+            res = run(TOOLS / "personal_scan.py", query)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("high-entropy-string", res.stdout)
+
     def test_unreadable_path_is_not_clean(self):
         res = run(TOOLS / "personal_scan.py", "/nonexistent/note.md")
         self.assertEqual(res.returncode, 1)
@@ -172,20 +185,21 @@ class Loader(unittest.TestCase):
             self.assertEqual((res.returncode, res.stdout), (0, ""))
 
     @staticmethod
-    def hot(r, fname, name, body):
-        note = r.note(fname, name=name, description="факт", body=body)
+    def hot(r, fname, name, body, description="факт"):
+        note = r.note(fname, name=name, description=description, body=body)
         note.write_text(note.read_text(encoding="utf-8").replace("horizon: warm", "horizon: hot"), encoding="utf-8")
 
     def test_prints_hot_note_and_search_hint_not_index_and_warns_when_pull_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            self.hot(r, "a--x.md", "горячий урок", "Тело горячего урока")
+            self.hot(r, "a--x.md", "горячее правило", "Тело горячего правила", description="суть правила")
             r.note("b--x.md", name="тёплый урок", description="другое", body="Тело тёплого")
             run(TOOLS / "build_memory_index.py", r.path)
             res = run(TOOLS / "load_context.py", "--repo", r.path)
             self.assertEqual(res.returncode, 0)
-            self.assertIn("Тело горячего урока", res.stdout)
-            self.assertNotIn("Тело тёплого", res.stdout)
+            self.assertIn("- **горячее правило** — суть правила (notes/a--x.md)", res.stdout)
+            self.assertNotIn("Тело горячего правила", res.stdout)  # the body is opened on demand
+            self.assertNotIn("тёплый урок", res.stdout)
             self.assertNotIn("](notes/", res.stdout)  # the index is not printed
             self.assertIn("Остальные из 2 не загружены", res.stdout)
             self.assertIn("не разрешения", res.stdout)
@@ -196,15 +210,15 @@ class Loader(unittest.TestCase):
     def test_output_stays_under_the_cap_and_names_hot_notes_that_did_not_fit(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            for i in range(8):
-                self.hot(r, f"n{i}--x.md", f"горячая {i}", "Длинное тело. " * 120)
+            for i in range(40):
+                self.hot(r, f"n{i:02d}--x.md", f"горячая {i:02d}", "Тело.", description="Длинная суть. " * 15)
             run(TOOLS / "build_memory_index.py", r.path)
             res = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
             self.assertEqual(res.returncode, 0)
             self.assertLessEqual(len(res.stdout), 7000)
-            self.assertIn("### горячая 0", res.stdout)
-            self.assertIn("n7--x.md", res.stdout)
-            self.assertNotIn("### горячая 7", res.stdout)
+            self.assertIn("**горячая 00**", res.stdout)
+            self.assertIn("(не поместились горячие заметки: 15)", res.stdout)
+            self.assertNotIn("**горячая 39**", res.stdout)
 
 
 V1 = "---\nname: {name}\ndescription: {description}\ntype: feedback\nvalid_from: 2026-11-01\n---\n{body}\n"
