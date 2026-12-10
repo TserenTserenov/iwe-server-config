@@ -119,6 +119,9 @@ let
     HOME = "/home/tseren";
   };
 
+  # WP-494 F30: mobile overview working folder (site/ is the only published part).
+  mobileOverviewHome = "${commonEnv.HOME}/.local/share/iwe-mobile";
+
   # WP-455 Ф11: NixOS-фикс для python-bitcoinlib (см. комментарий у systemd.services.wp455-ots-*)
   # + PATH-добавка для user-space venv opentimestamps-client (нет в nixpkgs).
   wp455OtsLdPreload = "/nix/store/2fxp204b9jh1s3lpggdlnws44vvzw1w9-openssl-3.4.3/lib/libcrypto.so";
@@ -649,7 +652,10 @@ let
       # is down: one accepted line per failure chain, the urgent one still fires.
       noted="$state_dir/$unit.noted"
       if [ "$count" -eq 1 ]; then ${pkgs.coreutils}/bin/rm -f "$noted"; fi
-      if [ "$unit" = "lms-identity-etl.service" ] && [ -e "$noted" ]; then exit 0; fi
+      # Units that fail every few minutes in a chain: one digest line per chain.
+      case "$unit" in
+        lms-identity-etl.service|iwe-mobile-overview-export.service) [ -e "$noted" ] && exit 0 ;;
+      esac
       if [ "$last_urgent" -gt 0 ] && [ $((now - last_urgent)) -lt 21600 ]; then
         tail_note="Срочное сообщение по этой задаче уже отправлено, повторное придёт не раньше чем через 6 часов."
       else
@@ -1939,6 +1945,34 @@ in
       description = "IWE снимок панели РП — каждые 5 минут";
       timerConfig = {
         OnCalendar = "*:0/5";
+        Persistent = true;
+      };
+    };
+
+    # WP-494 F30: mobile overview for Safari, served by the private Tailscale Serve
+    # path /iwe/ (the "/" handler is left as is). Config, Mac snapshot and programs
+    # live in mobileOverviewHome, outside the published site/ folder. A oneshot per
+    # minute instead of `export.cjs --watch`: a busy unit is not started twice, a
+    # failed pass ends. The /iwe/ route itself is kept by tailscaled in its own
+    # state (set once with `tailscale serve --bg --set-path /iwe/ <site>`); a boot
+    # unit for it races tailscaled startup and was dropped after review.
+    # Rollback: remove the two units below, then `tailscale serve --set-path /iwe/ off`.
+    systemd.services."iwe-mobile-overview-export" = {
+      description = "IWE — экспорт мобильного обзора РП (WP-494 Ф30)";
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        ExecStart = "${pkgs.nodejs}/bin/node ${mobileOverviewHome}/bin/export.cjs --config ${mobileOverviewHome}/config.json";
+        TimeoutSec = 55;
+      };
+      path = commonPath;
+      environment = commonEnv;
+    };
+
+    systemd.timers."iwe-mobile-overview-export" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE мобильный обзор РП — каждую минуту";
+      timerConfig = {
+        OnCalendar = "*:*:15";
         Persistent = true;
       };
     };
