@@ -265,10 +265,30 @@ class Sync(unittest.TestCase):
         (self.r.path / note).write_text(text.replace("Вторая версия", "Правка другого агента"), encoding="utf-8")
         git(self.r.path, "add", note)
         git(self.r.path, "commit", "-q", "-m", "other agent", env=self.env)
+        git(self.r.path, "push", "-q", "origin", "HEAD")
         self.write("feedback_ok.md", body="Третья версия")
         self.assertEqual(self.sync().returncode, 0)
         self.assertIn("Правка другого агента", (self.r.path / note).read_text(encoding="utf-8"))
         self.assertIn("changed in PD-memory since last sync", (self.state / "last-run.md").read_text(encoding="utf-8"))
+
+    def test_amended_sync_commit_is_not_discarded(self):
+        self.write("feedback_ok.md")
+        git(self.r.path, "remote", "set-url", "--push", "origin", "/nonexistent/remote.git")
+        self.assertEqual(self.sync().returncode, 1)
+        git(self.r.path, "remote", "set-url", "--push", "origin", str(self.remote))
+        git(self.r.path, "commit", "-q", "--amend", "--no-verify", "-m", "human fixed it", env=self.env)
+        amended = git(self.r.path, "rev-parse", "HEAD").stdout
+        self.assertEqual(self.sync().returncode, 1)
+        self.assertEqual(git(self.r.path, "rev-parse", "HEAD").stdout, amended)
+
+    def test_unpushed_commit_of_someone_else_stops_the_run(self):
+        (self.r.path / "notes" / "manual.md").write_text("ручная заметка", encoding="utf-8")
+        git(self.r.path, "add", "notes/manual.md")
+        git(self.r.path, "commit", "-q", "--no-verify", "-m", "manual", env=self.env)
+        self.write("feedback_ok.md")
+        self.assertEqual(self.sync().returncode, 1)
+        self.assertIn("unpushed commits not made by this host's sync", self.report())
+        self.assertEqual(self.remote_notes(), [])
 
     def test_dirty_clone_stops_without_writing(self):
         self.write("feedback_ok.md")
@@ -276,6 +296,152 @@ class Sync(unittest.TestCase):
         res = self.sync()
         self.assertEqual(res.returncode, 1)
         self.assertEqual(self.remote_notes(), [])
+
+    def other_host_note(self, fname, body):
+        """Send fname from a second memory folder as host "other", then forget that folder."""
+        other_src = Path(self.tmp.name) / "other-memory"
+        other_src.mkdir(exist_ok=True)
+        (other_src / fname).write_text(V1.format(name="правило", description="одно правило", body=body),
+                                       encoding="utf-8")
+        res = run(TOOLS / "sync_agent_memory.py", "--src", other_src, "--repo", self.r.path, "--host", "other",
+                  "--state", Path(self.tmp.name) / "other-state", "--canon-dir", self.canon, env=self.env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        [note] = self.remote_notes()
+        return note
+
+    def report(self):
+        return (self.state / "last-run.md").read_text(encoding="utf-8")
+
+    def test_same_note_of_another_host_is_linked_and_stays_read_only(self):
+        note = self.other_host_note("feedback_ok.md", "Общее тело")
+        before = (self.r.path / note).read_text(encoding="utf-8")
+        self.write("feedback_ok.md", body="Общее тело")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.remote_notes(), [note])
+        self.assertIn(f"feedback_ok.md -> {note}", self.report())
+        self.write("feedback_ok.md", body="Правка на этой машине")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual((self.r.path / note).read_text(encoding="utf-8"), before)
+        self.assertIn("note of another host, edit it there", self.report())
+
+    def test_different_note_of_another_host_is_a_conflict_not_a_duplicate(self):
+        note = self.other_host_note("feedback_ok.md", "Тело Цеха")
+        self.write("feedback_ok.md", body="Тело Мака")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.remote_notes(), [note])
+        self.assertIn("differs from the note of other:feedback_ok.md", self.report())
+
+    def test_lost_state_of_own_note_links_instead_of_duplicating(self):
+        self.write("feedback_ok.md", body="Тело")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        (self.state / "state.csv").unlink()
+        (self.state / "last-success").unlink()
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.remote_notes(), [note])
+        self.write("feedback_ok.md", body="Новое тело")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.remote_notes(), [note])
+        self.assertIn("version: 2", (self.r.path / note).read_text(encoding="utf-8"))
+
+    def test_lost_state_and_different_text_is_a_conflict_not_an_overwrite(self):
+        self.write("feedback_ok.md", body="Тело")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        before = (self.r.path / note).read_text(encoding="utf-8")
+        (self.state / "state.csv").unlink()
+        self.write("feedback_ok.md", body="Другое тело")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual((self.r.path / note).read_text(encoding="utf-8"), before)
+        self.assertIn("differs from the note of test:feedback_ok.md", self.report())
+
+    def test_update_pushed_before_state_was_saved_is_not_a_conflict(self):
+        self.write("feedback_ok.md", body="Первая")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        old_state = (self.state / "state.csv").read_text(encoding="utf-8")
+        self.write("feedback_ok.md", body="Вторая")
+        self.assertEqual(self.sync().returncode, 0)
+        # The run died after its push: the state is the old one, its rows are left in the pending file.
+        (self.state / "state.pending.csv").write_text((self.state / "state.csv").read_text(encoding="utf-8"),
+                                                      encoding="utf-8")
+        (self.state / "state.csv").write_text(old_state, encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertFalse((self.state / "state.pending.csv").exists())
+        self.assertNotIn("changed in PD-memory", self.report())
+        self.write("feedback_ok.md", body="Третья")
+        self.assertEqual(self.sync().returncode, 0)
+        text = (self.r.path / note).read_text(encoding="utf-8")
+        self.assertIn("version: 3", text)
+        self.assertIn("Третья", text)
+
+    def test_push_rejected_by_another_host_retries_on_the_fresh_branch(self):
+        other = Path(self.tmp.name) / "other-clone"
+        subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True)
+        hooks = Path(self.tmp.name) / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-commit").write_text(f"#!/bin/sh\nexec '{TOOLS / 'hooks' / 'pre-commit'}' \"$@\"\n",
+                                          encoding="utf-8")
+        (hooks / "pre-commit").chmod(0o755)
+        # The first push of the run is preceded by a push from another host, so it is rejected.
+        (hooks / "pre-push").write_text(
+            "#!/bin/sh\nflag=\"$(git rev-parse --git-dir)/raced\"\n[ -e \"$flag\" ] && exit 0\n: > \"$flag\"\n"
+            f"cd '{other}' && echo x > other.txt && git add other.txt && "
+            "git -c user.email=o@example.com -c user.name=o commit -q -m other && git push -q origin HEAD\n",
+            encoding="utf-8")
+        (hooks / "pre-push").chmod(0o755)
+        git(self.r.path, "config", "core.hooksPath", str(hooks))
+        self.write("feedback_ok.md", body="Тело")
+        res = self.sync()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(len(self.remote_notes()), 1)
+        files = subprocess.run(["git", "-C", str(self.remote), "ls-tree", "--name-only", "main"],
+                               capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn("other.txt", files)
+
+    def test_unpushed_own_commits_of_a_failed_run_are_rebuilt_not_duplicated(self):
+        self.write("feedback_ok.md", body="Тело")
+        # A run that committed and then could not push leaves its commit locally without state.
+        git(self.r.path, "remote", "set-url", "--push", "origin", "/nonexistent/remote.git")
+        res = self.sync()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("push failed", self.report())
+        self.assertFalse((self.state / "state.csv").exists())
+        git(self.r.path, "remote", "set-url", "--push", "origin", str(self.remote))
+        self.write("feedback_two.md", name="второе правило", body="Второе")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(len(self.remote_notes()), 2)
+        self.assertEqual(git(self.r.path, "log", "--format=%s", "origin/main").stdout.count("sync(test)"), 1)
+
+    def test_second_run_waits_for_the_lock_holder(self):
+        import fcntl
+        self.write("feedback_ok.md")
+        with open(self.r.path / ".git" / "pd-memory-sync.lock", "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            res = self.sync()
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("another run holds the lock", res.stdout)
+        self.assertEqual(self.remote_notes(), [])
+
+    def test_dry_run_reports_and_writes_nothing(self):
+        other = Path(self.tmp.name) / "other-clone"
+        subprocess.run(["git", "clone", "-q", str(self.remote), str(other)], check=True)
+        (other / "other.txt").write_text("x", encoding="utf-8")
+        git(other, "add", "other.txt")
+        git(other, "-c", "user.email=o@example.com", "-c", "user.name=o", "commit", "-q", "-m", "other")
+        git(other, "push", "-q", "origin", "HEAD")
+        head = git(self.r.path, "rev-parse", "HEAD").stdout
+        self.write("feedback_ok.md")
+        res = run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host", "test",
+                  "--state", self.state, "--canon-dir", self.canon, "--dry-run", env=self.env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("sent 1", res.stdout)
+        self.assertEqual(self.remote_notes(), [])
+        self.assertEqual(git(self.r.path, "status", "--porcelain").stdout, "")
+        self.assertEqual(git(self.r.path, "rev-parse", "HEAD").stdout, head)
+        self.assertIn("1 commits behind upstream", (self.state / "dry-run.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.state / "state.csv").exists())
+        self.assertFalse((self.state / "last-success").exists())
 
 
 if __name__ == "__main__":
