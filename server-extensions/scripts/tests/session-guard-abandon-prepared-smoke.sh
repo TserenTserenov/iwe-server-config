@@ -548,4 +548,52 @@ grep -q '^close_publish_proof: manual-abandon-attestation/v1$' "$SEM9B.closed" \
   || fail_test "T9: the closed semaphore does not carry the manual attestation"
 echo "PASS: T9 -- four-field source claims are attested, a foreign unproven claim still blocks"
 
+# --- Test 10 (WP-484 F361, I-89; pilot decision 10.12 "A"): an additional
+#     note-commit claim with no automatic proof (published by cherry-pick, then
+#     rewritten by the same session) is closed only when the operator names it
+#     with --attest-claim; the name must be a claim of this semaphore outside
+#     the source set, and it is bound into the attestation record.
+read -r SEM10A SRC10A <<<"$(prepare_four_field_session attest-unclaimed "$FOREIGN9")"
+UNCLAIMED10=1111111111111111111111111111111111111111
+if bash "$GUARD" close --wp WP-561 --slug attest-unclaimed --agent fixture --abandon-prepared \
+     --i-understand-loss-risk --source-commit "$SRC10A" --attest-claim "$FOREIGN9" \
+     --attest-claim "$UNCLAIMED10" >/dev/null 2>"$E2E9/attest-unclaimed.err"; then
+  fail_test "T10: --attest-claim of a SHA this semaphore never claimed was accepted"
+fi
+grep -q -- "--attest-claim должен быть заявкой" "$E2E9/attest-unclaimed.err" \
+  || { cat "$E2E9/attest-unclaimed.err" >&2; fail_test "T10: the unclaimed --attest-claim refusal does not say why"; }
+[ -f "$SEM10A" ] || fail_test "T10: a refused close removed the semaphore"
+if bash "$GUARD" close --wp WP-561 --slug attest-unclaimed --agent fixture --abandon-prepared \
+     --i-understand-loss-risk --source-commit "$SRC10A" --attest-claim "$SRC10A" \
+     --attest-claim "$FOREIGN9" >/dev/null 2>"$E2E9/attest-source.err"; then
+  fail_test "T10: --attest-claim naming a source commit was accepted"
+fi
+grep -q -- "--attest-claim должен быть заявкой" "$E2E9/attest-source.err" \
+  || { cat "$E2E9/attest-source.err" >&2; fail_test "T10: the source-commit --attest-claim refusal does not say why"; }
+[ -f "$SEM10A" ] || fail_test "T10: a refused close removed the semaphore"
+! grep -q '^close_publish_' "$SEM10A" || fail_test "T10: a refused close wrote publish fields into the semaphore"
+bash "$GUARD" close --wp WP-561 --slug attest-unclaimed --agent fixture --abandon-prepared \
+  --i-understand-loss-risk --source-commit "$SRC10A" --attest-claim "$FOREIGN9" \
+  >/dev/null 2>"$E2E9/attest-accept.err" \
+  || { cat "$E2E9/attest-accept.err" >&2; fail_test "T10: the manual close refused an attested additional claim"; }
+grep -q '^close_publish_proof: manual-abandon-attestation/v1$' "$SEM10A.closed" \
+  || fail_test "T10: the closed semaphore does not carry the manual attestation"
+grep -q "^close_publish_attested_claims: .*$FOREIGN9" "$SEM10A.closed" \
+  || fail_test "T10: the attested additional claim is not recorded in the attestation"
+SESS10A=$(_unique_record_field "$SEM10A.closed" close_delivery_session_id)
+case "$(_close_delivery_state "$SEM10A.closed" "$SESS10A" || true)" in
+  published|cleaned) ;;
+  *) fail_test "T10: the closed attestation with an attested claim does not verify" ;;
+esac
+TAMPER10="$E2E9/tampered10.closed"
+sed "s/^close_publish_attested_claims: .*/close_publish_attested_claims: []/" "$SEM10A.closed" > "$TAMPER10"
+case "$(_close_delivery_state "$TAMPER10" "$SESS10A" || true)" in
+  published|cleaned) fail_test "T10: an emptied attested-claims field still verifies" ;;
+esac
+grep -v '^close_publish_attested_claims: ' "$SEM10A.closed" > "$TAMPER10"
+case "$(_close_delivery_state "$TAMPER10" "$SESS10A" || true)" in
+  published|cleaned) fail_test "T10: a removed attested-claims field still verifies" ;;
+esac
+echo "PASS: T10 -- an additional unproven claim closes only when attested by exact SHA, and is recorded"
+
 echo "ALL PASS: session-guard-abandon-prepared-smoke.sh"

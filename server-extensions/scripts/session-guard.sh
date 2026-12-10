@@ -52,6 +52,13 @@
 #                                                      # close_publish_proof=
 #                                                      # manual-abandon-attestation/v1, never as the
 #                                                      # normal isolate-push proof.
+#         [--attest-claim <oid> ...]                   # WP-484 F361: also attest an additional
+#                                                      # note-commit claim of this session that has
+#                                                      # no automatic publish proof (published by
+#                                                      # cherry-pick, then rewritten by the same
+#                                                      # session); each must be an existing claim
+#                                                      # outside the source set, recorded in
+#                                                      # close_publish_attested_claims.
 #   owner-status --owner-session-id <id> [--owner-agent <agent>]
 #                                      # read-only admission-locked snapshot;
 #                                      # JSON carries `blockers` (every file that
@@ -5790,6 +5797,7 @@ ISOLATE_FLAG=0
 ABANDON_PREPARED=0
 ABANDON_ACK=0
 ABANDON_SOURCE_COMMITS=()
+ABANDON_ATTEST_CLAIMS=()
 PUBLICATION_TARGET_REF="refs/heads/main"
 PUBLICATION_TARGET_REF_SET=0
 CLAIM_SOURCE_ARG=""
@@ -5985,6 +5993,14 @@ while [[ $# -gt 0 ]]; do
         fail "--source-commit требует непустое значение (SHA из close_delivery_source_commits)" 1
       fi
       ABANDON_SOURCE_COMMITS+=("$2"); shift 2 ;;
+    # WP-484 F361 (I-89, pilot decision 10.12 "A"): the operator also attests
+    # an additional note-commit claim of this session that no automatic proof
+    # can cover (published by cherry-pick, then rewritten by the same session).
+    --attest-claim)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        fail "--attest-claim требует непустое значение (SHA дополнительной заявки note-commit этой сессии)" 1
+      fi
+      ABANDON_ATTEST_CLAIMS+=("$2"); shift 2 ;;
     --force-no-reflection)
       # The reason is a required part of this flag's semantics (WP-484,
       # 08.08 -- FORCE_NO_REFLECTION is used downstream as a documented
@@ -6193,6 +6209,20 @@ if [ "$ABANDON_ACK" -eq 1 ] && [ "$ABANDON_PREPARED" -ne 1 ]; then
 fi
 if [ "${#ABANDON_SOURCE_COMMITS[@]}" -gt 0 ] && [ "$ABANDON_PREPARED" -ne 1 ]; then
   fail "--source-commit применим только вместе с --abandon-prepared" 1
+fi
+if [ "${#ABANDON_ATTEST_CLAIMS[@]}" -gt 0 ] && [ "$ABANDON_PREPARED" -ne 1 ]; then
+  fail "--attest-claim применим только вместе с --abandon-prepared" 1
+fi
+if [ "${#ABANDON_ATTEST_CLAIMS[@]}" -gt 32 ]; then
+  fail "--attest-claim: не больше 32 заявок за одно подтверждение" 1
+fi
+for _attest_sha in ${ABANDON_ATTEST_CLAIMS[@]+"${ABANDON_ATTEST_CLAIMS[@]}"}; do
+  [[ "$_attest_sha" =~ ^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$ ]] \
+    || fail "--attest-claim: ожидается полный SHA (40 или 64 шестнадцатеричных знака), получено: $_attest_sha" 1
+done
+if [ "${#ABANDON_ATTEST_CLAIMS[@]}" -gt 0 ] \
+    && [ "$(printf '%s\n' "${ABANDON_ATTEST_CLAIMS[@]}" | tr 'A-F' 'a-f' | sort | uniq -d | grep -c . || true)" -gt 0 ]; then
+  fail "--attest-claim: один и тот же SHA указан дважды" 1
 fi
 if [ "$ABANDON_PREPARED" -eq 1 ] && [ -n "$HOUSEKEEPING" ]; then
   fail "--abandon-prepared несовместим с --housekeeping (housekeeping-сессии не пишут PREPARED-снимок)" 1
@@ -11182,6 +11212,19 @@ elif proof == "manual-abandon-attestation/v1":
         raise SystemExit(1)
     if abandon_reason_values:
         publish_payload["abandon_reason"] = abandon_reason_values[0]
+    # WP-484 F361: attested additional claims are bound into the digest too.
+    attested_values = values("close_publish_attested_claims")
+    if len(attested_values) > 1:
+        raise SystemExit(1)
+    if attested_values:
+        try:
+            attested = json.loads(attested_values[0])
+        except ValueError:
+            raise SystemExit(1)
+        if (not isinstance(attested, list) or not attested or attested != sorted(attested)
+                or not all(isinstance(line, str) and line for line in attested)):
+            raise SystemExit(1)
+        publish_payload["attested_claims"] = attested
 else:
     raise SystemExit(1)
 publish_digest = hashlib.sha256(
@@ -11442,15 +11485,15 @@ raise SystemExit(0 if sorted(c.lower() for c in recorded) == sorted(c.lower() fo
 PY
 }
 
-_record_close_abandoned() {  # <semaphore> <session> <prepare-digest> <source-commits-json> <source-head> <source-status> <terminal-sha> <agent> <reason>
+_record_close_abandoned() {  # <semaphore> <session> <prepare-digest> <source-commits-json> <source-head> <source-status> <terminal-sha> <agent> <reason> [<attested-claims-json>]
   local fields_json digest
-  fields_json=$(python3 - "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" <<'PY'
+  fields_json=$(python3 - "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10:-[]}" <<'PY'
 import hashlib
 import json
 import sys
 import time
 
-session, prepare, commits_json, source_head, source_status, terminal_sha, agent, reason = sys.argv[1:]
+session, prepare, commits_json, source_head, source_status, terminal_sha, agent, reason, attested_json = sys.argv[1:]
 # The reason is optional (the automatic release handler passes none); a
 # present one must be a single line and is bound into the digest below.
 if "\n" in reason:
@@ -11470,6 +11513,13 @@ payload = {
 }
 if reason:
     payload["abandon_reason"] = reason
+# WP-484 F361: additional note-commit claims attested by the operator. Written
+# only when present, so records without them keep their digest unchanged.
+attested = sorted(json.loads(attested_json))
+if not all(isinstance(line, str) and line and "\n" not in line for line in attested):
+    raise SystemExit(1)
+if attested:
+    payload["attested_claims"] = attested
 digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 fields = {
     "close_publish_proof": "manual-abandon-attestation/v1",
@@ -11486,6 +11536,8 @@ fields = {
 }
 if reason:
     fields["close_publish_abandoned_reason"] = reason
+if attested:
+    fields["close_publish_attested_claims"] = json.dumps(attested, separators=(",", ":"))
 print(json.dumps(fields, separators=(",", ":")))
 PY
   ) || return 1
@@ -11735,6 +11787,13 @@ _acknowledge_closed_session() {  # <original open path> <session-id> <agent> [wp
   if [ "$ABANDON_PREPARED" -eq 1 ]; then
     [ "$(_unique_record_field "$closed_path" close_publish_proof)" = manual-abandon-attestation/v1 ] || return 1
     _abandon_prepared_matches_source "$closed_path" "${ABANDON_SOURCE_COMMITS[@]}" || return 1
+    # WP-484 F361: a repeat names exactly the attested claims recorded at close.
+    local recorded_attested
+    recorded_attested=$(_unique_record_field "$closed_path" close_publish_attested_claims 2>/dev/null || echo '[]')
+    jq -en --argjson recorded "$recorded_attested" --args \
+        '($recorded | map(split(" ")[1] | ascii_downcase) | unique)
+         == ($ARGS.positional | map(ascii_downcase) | unique)' \
+        ${ABANDON_ATTEST_CLAIMS[@]+"${ABANDON_ATTEST_CLAIMS[@]}"} >/dev/null || return 1
   fi
   after=$(_closed_repeat_snapshot "$closed_path" "$sid" "$agent" "$wp" "$slug") || return 1
   [ "$before" = "$after" ] && [ ! -e "$open_path" ] && [ ! -L "$open_path" ]
@@ -13718,6 +13777,29 @@ _close_delivery_and_transition() {
             '[inputs | . as $claim | split(" ")
               | select(.[0] == $repo and (.[1] | IN($commits[]))) | $claim]') \
           || fail "close --abandon-prepared: source commit claims повреждены" 7
+        # WP-484 F361 (I-89): additional claims the operator attests by exact SHA
+        # (--attest-claim). Each must be an existing claim of this semaphore and
+        # outside the source set; only those claim lines leave the ordinary proof.
+        local attested_json attested_claims
+        attested_json=$(printf '%s\n' ${ABANDON_ATTEST_CLAIMS[@]+"${ABANDON_ATTEST_CLAIMS[@]}"} \
+          | jq -Rnc '[inputs | select(length > 0) | ascii_downcase]') \
+          || fail "close --abandon-prepared: --attest-claim список не разобран" 7
+        attested_claims=$(sed -n 's/^commit: //p' "$SEM_FILE" \
+          | jq -Rnc --argjson attested "$attested_json" \
+            '[inputs | . as $claim | split(" ")
+              | select((.[1] // "" | ascii_downcase) | IN($attested[])) | $claim]') \
+          || fail "close --abandon-prepared: заявки для --attest-claim повреждены" 7
+        jq -en --argjson attested "$attested_json" --argjson claims "$attested_claims" \
+            --argjson commits "$verified_json" '
+          ($claims | map(split(" ")[1] | ascii_downcase)) as $seen
+          | ($commits | map(ascii_downcase)) as $source
+          | all($attested[]; IN($seen[])) and all($attested[]; IN($source[]) | not)
+          and ($claims | map(split(" ") | {repo: .[0], sha: (.[1] | ascii_downcase)})
+               | group_by(.sha) | all(map(.repo) | unique | length == 1))' >/dev/null \
+          || fail "close --abandon-prepared: каждый --attest-claim должен быть заявкой note-commit этой отметки в одном хранилище и не входить в close_delivery_source_commits" 7
+        excluded_source_claims=$(jq -nc --argjson source "$excluded_source_claims" \
+          --argjson attested "$attested_claims" '$source + $attested | unique') \
+          || fail "close --abandon-prepared: список исключённых заявок не собран" 7
         _claimed_commits_have_publish_proof "$SEM_FILE" "$excluded_source_claims" \
           || fail "close --abandon-prepared: дополнительная note-commit заявка не имеет независимого publish proof" 7
         _abandon_prepared_matches_source "$SEM_FILE" "${ABANDON_SOURCE_COMMITS[@]}" \
@@ -13725,12 +13807,13 @@ _close_delivery_and_transition() {
         source_status=$(_unique_record_field "$SEM_FILE" close_delivery_source_status_sha256 || true)
         terminal_sha=$(_unique_record_field "$SEM_FILE" close_delivery_terminal_sha256 || true)
         publish_digest=$(_record_close_abandoned "$SEM_FILE" "$SESSION_ID" "$prepare_digest" \
-          "$verified_json" "$source_head" "$source_status" "$terminal_sha" "$AGENT" "$UNFREEZE_REASON") \
+          "$verified_json" "$source_head" "$source_status" "$terminal_sha" "$AGENT" "$UNFREEZE_REASON" \
+          "$attested_claims") \
           || fail "close --abandon-prepared: attestation receipt не записан durable; PREPARED/worktree сохранены" 7
         [ "$(_close_delivery_state "$SEM_FILE" "$SESSION_ID" || true)" = "published" ] \
           || fail "close --abandon-prepared: записанный receipt не прошёл self-check" 7
         delivery_state="published"
-        echo "⚠️  session-guard: PREPARED-снимок закрыт ВРУЧНУЮ (--abandon-prepared), без криптографического proof доставки. Коммиты: ${ABANDON_SOURCE_COMMITS[*]}. close_publish_proof=manual-abandon-attestation/v1 в семафоре — постоянный видимый в аудите след." >&2
+        echo "⚠️  session-guard: PREPARED-снимок закрыт ВРУЧНУЮ (--abandon-prepared), без криптографического proof доставки. Коммиты: ${ABANDON_SOURCE_COMMITS[*]}${ABANDON_ATTEST_CLAIMS[*]:+; дополнительные заявки: ${ABANDON_ATTEST_CLAIMS[*]}}. close_publish_proof=manual-abandon-attestation/v1 в семафоре — постоянный видимый в аудите след." >&2
       else
         _prepared_source_identity_matches "$SEM_FILE" "$CLOSING_WORKTREE" \
           || { _prepared_source_identity_explain "$SEM_FILE" "$CLOSING_WORKTREE"
