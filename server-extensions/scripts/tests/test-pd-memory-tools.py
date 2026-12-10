@@ -165,5 +165,30 @@ class Hook(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stderr)
 
 
+class Loader(unittest.TestCase):
+    def test_no_clone_prints_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run(TOOLS / "load_context.py", "--repo", Path(tmp) / "absent")
+            self.assertEqual((res.returncode, res.stdout), (0, ""))
+
+    def test_prints_index_and_hot_note_and_warns_when_pull_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            r.note("a--x.md", name="горячий урок", description="факт", body="Тело горячего урока")
+            note = r.path / "notes" / "a--x.md"
+            note.write_text(note.read_text(encoding="utf-8").replace("horizon: warm", "horizon: hot"),
+                            encoding="utf-8")
+            r.note("b--x.md", name="тёплый урок", description="другое", body="Тело тёплого")
+            run(TOOLS / "build_memory_index.py", r.path)
+            res = run(TOOLS / "load_context.py", "--repo", r.path)
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("[горячий урок](notes/a--x.md)", res.stdout)
+            self.assertIn("Тело горячего урока", res.stdout)
+            self.assertNotIn("Тело тёплого", res.stdout)
+            self.assertIn("Память могла устареть", res.stdout)  # no remote: pull fails
+            quiet = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
+            self.assertNotIn("Память могла устареть", quiet.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

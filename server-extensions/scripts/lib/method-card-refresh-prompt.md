@@ -7,6 +7,7 @@ The request carries data blocks whose tag names end with a random suffix given a
 - The card is written for an AI that leads a conversation with a person. It is often longer than the source: its editor added sections, checks, rules and examples that the source does not have. The header field `edition` lists what was added or changed on purpose. Never delete or rewrite such text just because the source lacks it. Change it only when the source change directly contradicts it; then describe the contradiction in `conflicts` instead of editing.
 - Some parts of the source may be outside the card on purpose (see `edition`: omitted steps, selected steps). If a source change lies only in such a part, make no edit for it and list it in `out_of_scope`.
 - The header is maintained by the editor and by a program, never by you. If the source change makes a header field outdated (for example `summary`, `use_when`, `do_not_use_when`, `inputs`, `result`, `example_situations`), do not try to fix it: describe what must change in `header_followups`.
+- The program itself sets `origin.commit`, `origin.url` and `card_version` and appends one line to `edition.notes` on every realignment. Never list those in `header_followups`. An existing note in `edition.notes` that is tied to a date (for example "as of 2026-10-30") stays true as a record and needs no followup unless the source change makes it factually wrong.
 
 # Rules for the reply
 

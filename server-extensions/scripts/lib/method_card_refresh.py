@@ -40,6 +40,12 @@ CARD_PATH_RE = re.compile(r"^sources/[^/]+/cards/[^/]+/METHOD\.md$")
 CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 URL_SHA_RE = re.compile(r"^(.*/blob/)[0-9a-f]{7,40}(/.+)$")
+FIELD_NAME_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+ABBREVIATION_RE = re.compile(r"^[A-Za-z](?:\.[A-Za-z])+$")  # e.g, i.e: not field names
+# Header fields update_header() sets on every realignment; a model followup about them alone is noise.
+PROGRAM_HEADER_FIELDS = frozenset({"origin.commit", "origin.url", "card_version"})
+# update_header() only swaps the sha in origin.url; a moved or renamed source is an editor's job.
+SOURCE_MOVE_RE = re.compile(r"\b(path|repo|repository|renamed?|moved?|relocated?|split|fork|upstream)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^(#{1,6}) +\S")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 DIGITS_RE = re.compile(r"[0-9]+")
@@ -615,6 +621,32 @@ def update_header(header: dict, *, commit: str, name_ru: str, summary: str, toda
     return result
 
 
+def header_field_names(header: dict) -> set[str]:
+    """Top-level header keys and one level of nested keys (`origin.commit`)."""
+    names = set()
+    for key, value in header.items():
+        names.add(key)
+        if isinstance(value, dict):
+            names.update(f"{key}.{sub}" for sub in value)
+    return names
+
+
+def split_header_followups(followups: list[str], header: dict) -> tuple[list[str], list[str]]:
+    """(kept, dropped). Dropped only when the followup names at least one field the program sets
+    itself (PROGRAM_HEADER_FIELDS), names no other field and does not speak of a moved source.
+    A field is a header key matched case-insensitively or any token that looks like a field name
+    (has `_` or `.`), even one the header lacks: a model proposing a new field keeps the followup."""
+    known = {name.lower() for name in header_field_names(header)}
+    kept, dropped = [], []
+    for text in followups:
+        named = {token.lower() for token in FIELD_NAME_RE.findall(text)
+                 if token.lower() in known or "_" in token
+                 or ("." in token and not ABBREVIATION_RE.match(token))}
+        program_only = named and named <= PROGRAM_HEADER_FIELDS and not SOURCE_MOVE_RE.search(text)
+        (dropped if program_only else kept).append(text)
+    return kept, dropped
+
+
 def changed_name_ru(base: str, head: str) -> str:
     """The Russian name of the source only if the change renamed it."""
     old, new = original_front_value(base, "name_ru"), original_front_value(head, "name_ru")
@@ -667,6 +699,7 @@ class Outcome:
     out_of_scope: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     header_followups: list[str] = field(default_factory=list)
+    dropped_followups: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     model: str = ""
     prompt_sha: str = ""
@@ -716,7 +749,9 @@ def process_changed(inputs: CardInputs, checker, ask: Ask, today: str) -> Outcom
     result["new_terms"] = [t for t in result["new_terms"] if not any(same_term(t["ru"], n) for n in inputs.not_terms)]
     outcome.summary, outcome.edits, outcome.new_terms = result["summary"], result["edits"], result["new_terms"]
     outcome.out_of_scope, outcome.conflicts = result["out_of_scope"], result["conflicts"]
-    outcome.header_followups = result["header_followups"]
+    kept, dropped = split_header_followups(result["header_followups"], card.header)
+    result["header_followups"] = kept
+    outcome.header_followups, outcome.dropped_followups = kept, dropped
     if outcome.new_terms or outcome.phrases:
         outcome.status = AWAITS_TERM
         return outcome
@@ -820,6 +855,7 @@ def render_report(outcome: Outcome, library_commit: str, today: str) -> str:
         ("Термины без утверждённого имени (предложение модели)", [f"- {one_line(t['ru'], 80)} → {one_line(t['en'], 80)} ({one_line(t['where'], 120)})" for t in outcome.new_terms]),
         ("Новые русские выражения в оригинале, которых нет в таблицах терминов", [f"- {one_line(p, 80)}" for p in outcome.phrases]),
         ("Поля шапки, которые нужно поправить редактору", [f"- {one_line(x)}" for x in outcome.header_followups]),
+        ("Отброшено: просьбы модели о полях, которые программа обновляет сама", [f"- {one_line(x)}" for x in outcome.dropped_followups]),
         ("Противоречия", [f"- {one_line(x)}" for x in outcome.conflicts]),
         ("Вне карточки", [f"- {one_line(x)}" for x in outcome.out_of_scope]),
         ("Замечания проверок", [f"- {one_line(x)}" for x in outcome.problems]),

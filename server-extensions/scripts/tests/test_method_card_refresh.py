@@ -399,6 +399,43 @@ class ProcessingTests(unittest.TestCase):
         outcome = self.process(reply_json(no_semantic_change=True, conflicts=["x"]))
         self.assertEqual((outcome.status, outcome.draft), (mcr.NEEDS_EDITOR, ""))
 
+    def test_program_field_followup_dropped(self):
+        # Night run 10.12 (DP.METHOD.263): the model asked for origin.commit/url, which update_header sets.
+        followup = "Once the card is aligned, update origin.commit and the commit-specific origin.url."
+        outcome = self.process(self.edit_reply(header_followups=[followup]))
+        self.assertEqual(outcome.status, mcr.DRAFT_READY)
+        self.assertEqual((outcome.header_followups, outcome.dropped_followups), ([], [followup]))
+        self.assertEqual(mcr.parse_card(outcome.draft, "d").header["origin"]["commit"], self.fx.v2)
+        report = mcr.render_report(outcome, "lib", TODAY)
+        self.assertIn("## Отброшено: просьбы модели о полях, которые программа обновляет сама", report)
+        self.assertIn("origin.commit and the commit-specific origin.url", report)
+
+    def test_mixed_or_unnamed_followup_kept(self):
+        for followup in ("Update edition.notes and origin.commit to the new source.",
+                         "card_version and title.en must change",
+                         "use_when must name the new input"):
+            with self.subTest(followup=followup):
+                outcome = self.process(self.edit_reply(header_followups=[followup]))
+                self.assertEqual((outcome.status, outcome.draft), (mcr.NEEDS_EDITOR, ""))
+                self.assertEqual((outcome.header_followups, outcome.dropped_followups), ([followup], []))
+
+    def test_split_header_followups(self):
+        header = mcr.parse_card(make_card_text("a" * 40, summary="s", use_when=["x"]), "x").header
+        program_only = ["bump card_version, e.g. to the next patch", "origin.url is stale.", "Update `origin.commit` and origin.url to the new revision"]
+        editorial = [
+            "origin must point elsewhere",                                  # names a non-program key
+            "edition.notes is stale",                                       # nested non-program key
+            "Summary no longer matches; bump card_version.",                # key at sentence start
+            "Use_when must change and card_version too",                    # key with odd case
+            "Add a new field `prerequisites_list`; bump card_version.",     # field the header lacks
+            "The source file was renamed, so origin.url path is stale.",    # sha swap does not cover it
+            "origin.url: point it to the upstream repo, not the fork",
+            "The source was relocated; origin.url must follow",
+            "the steps changed",                                            # names no field at all
+        ]
+        kept, dropped = mcr.split_header_followups(program_only + editorial, header)
+        self.assertEqual((dropped, kept), (program_only, editorial))
+
     def test_model_term_holds(self):
         reply = self.edit_reply(new_terms=[{"ru": "Свежее понятие", "en": "Fresh concept", "where": "step 1"}])
         self.assertEqual((self.process(reply).status, self.process(reply).draft), (mcr.AWAITS_TERM, ""))
