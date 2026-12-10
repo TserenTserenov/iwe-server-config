@@ -113,18 +113,19 @@ class PersonalScan(unittest.TestCase):
                          "коммит 0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
             self.assertEqual(run(TOOLS / "personal_scan.py", f).returncode, 0)
 
-    def test_link_address_is_not_a_random_string_but_its_query_is_scanned(self):
+    def test_ordinary_link_is_clean_but_a_key_in_its_path_or_query_is_found(self):
         token = "Zx9" + "Qw7Lm3Np5Rt8Vb2Kd6Hf4Js1Gy0Tc5Ue"  # random-looking, 35 characters
         with tempfile.TemporaryDirectory() as tmp:
             link = Path(tmp) / "link.md"
-            link.write_text("[#1712](https://github.com/aisystant/FMT-exocortex-template/pull/1712) "
-                            f"https://example.org/{token}\n", encoding="utf-8")
+            link.write_text("[#1712](https://github.com/aisystant/FMT-exocortex-template/pull/1712)\n", encoding="utf-8")
             self.assertEqual(run(TOOLS / "personal_scan.py", link).returncode, 0)
-            query = Path(tmp) / "query.md"
-            query.write_text(f"https://example.org/api?key={token}\n", encoding="utf-8")
-            res = run(TOOLS / "personal_scan.py", query)
-            self.assertEqual(res.returncode, 1)
-            self.assertIn("high-entropy-string", res.stdout)
+            for name, text in (("path.md", f"https://hooks.example.org/services/T01/{token}\n"),
+                               ("query.md", f"https://example.org/api?key={token}\n")):
+                f = Path(tmp) / name
+                f.write_text(text, encoding="utf-8")
+                res = run(TOOLS / "personal_scan.py", f)
+                self.assertEqual(res.returncode, 1, name)
+                self.assertIn("high-entropy-string", res.stdout)
 
     def test_unreadable_path_is_not_clean(self):
         res = run(TOOLS / "personal_scan.py", "/nonexistent/note.md")
@@ -320,6 +321,16 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.sync().returncode, 1)
         self.assertIn("unpushed commits not made by this host's sync", self.report())
         self.assertEqual(self.remote_notes(), [])
+
+    def test_hot_mark_in_the_draft_does_not_reach_the_core(self):
+        (self.src / "feedback_hot.md").write_text(
+            "---\nname: правило\ndescription: одно правило\ntype: feedback\nhorizon: hot\n"
+            "valid_from: 2026-11-01\n---\nТело\n", encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        text = (self.r.path / note).read_text(encoding="utf-8")
+        self.assertIn("horizon: warm", text)
+        self.assertNotIn("horizon: hot", text)
 
     def test_dirty_clone_stops_without_writing(self):
         self.write("feedback_ok.md")

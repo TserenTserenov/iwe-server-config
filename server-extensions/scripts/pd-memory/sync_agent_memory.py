@@ -264,6 +264,9 @@ class Run:
         if row and row["src_sha"] == sha(text):
             return None
         fields, description, reason = classify(path, text, canon)
+        if fields and fields["horizon"] == "hot":
+            # Only the memory owner puts a note into the core of every agent (PD-memory README §3).
+            fields = dict(fields, horizon="warm")
         if reason:
             self.report["skipped"].append(f"{path.name}: {reason}")
             return None

@@ -31,8 +31,13 @@ PHONE = re.compile(r"(?<![\w.])\+?[78][\s\-(]*\d{3}[\s\-)]*\d{3}[\s\-]*\d{2}[\s\
 HIGH_ENTROPY = re.compile(r"(?<![A-Za-z0-9+/=_\-])[A-Za-z0-9+/=_\-]{32,}(?![A-Za-z0-9+/=_\-])")
 HEX_LIKE = re.compile(r"^[0-9a-f]+$")
 NOTE_ID = re.compile(r"mem_[0-9A-HJKMNP-TV-Z]{26}")
-# Scheme, host and path of a link are addresses, not secrets; the query string after "?" is still scanned.
-URL_ADDRESS = re.compile(r"https?://[^\s?#)\]>\"']+")
+# Scheme and host of a link are an address; every path segment and the query are still scanned on their own,
+# so a key hidden in a path (webhook style) is found, while an ordinary path is not one long glued token.
+URL = re.compile(r"https?://[^/\s?#)\]>\"']+([^\s)\]>\"']*)")
+
+
+def link_segments(line: str) -> str:
+    return URL.sub(lambda m: " " + m.group(1).replace("/", " "), line)
 STAGED_SCOPE = ("notes/", "MEMORY.md")
 
 
@@ -56,7 +61,7 @@ def is_random_looking(token: str) -> bool:
 def scan_text(text: str, owner_emails: frozenset[str]):
     """Yield (line, class, fingerprint) for every suspicious match."""
     for lineno, line in enumerate(text.splitlines(), 1):
-        for m in HIGH_ENTROPY.finditer(URL_ADDRESS.sub(" ", line)):
+        for m in HIGH_ENTROPY.finditer(link_segments(line)):
             if is_random_looking(m.group(0)):
                 yield lineno, "high-entropy-string", fingerprint(m.group(0))
         for m in EMAIL.finditer(line):
