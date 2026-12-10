@@ -1,0 +1,39 @@
+#!/bin/bash
+# Pre-commit hook for a shared memory repository (PD-memory, WP-589 F29).
+# Lives outside the memory repository: activate in a clone with
+#   git -C <PD-memory clone> config core.hooksPath "$HOME/IWE/scripts/pd-memory/hooks"
+# Three checks, any failure blocks the commit:
+#   1. shared IWE secret scan of the staged diff;
+#   2. personal data in staged notes/ and MEMORY.md (values never printed);
+#   3. MEMORY.md matches the headers of the notes.
+# Owner addresses: $IWE_MEMORY_OWNER_EMAILS (default ~/.config/iwe/owner-emails);
+# without that file every address counts as a third party and blocks.
+# Reviewed fingerprints: .scan-allowlist in the repository root (data, not code).
+set -uo pipefail
+
+IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
+TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo=$(git rev-parse --show-toplevel) || { echo "pd-memory pre-commit: repository root is unknown" >&2; exit 2; }
+
+secret_scan="$IWE_ROOT/scripts/pre-commit-secret-scan.sh"
+if [ ! -f "$secret_scan" ]; then
+  echo "pd-memory pre-commit: shared secret scan not found at ${secret_scan}" >&2
+  exit 2
+fi
+bash "$secret_scan" || exit 1
+
+owner_file="${IWE_MEMORY_OWNER_EMAILS:-$HOME/.config/iwe/owner-emails}"
+scan_args=(--git-staged "$repo")
+[ -f "$owner_file" ] && scan_args+=(--owner-emails "$owner_file")
+[ -f "$repo/.scan-allowlist" ] && scan_args+=(--allowlist "$repo/.scan-allowlist")
+if ! findings=$(python3 "$TOOLS/personal_scan.py" "${scan_args[@]}"); then
+  echo "pd-memory pre-commit: personal data or random-looking strings in staged notes:" >&2
+  printf '%s\n' "$findings" >&2
+  echo "Remove them, or add a reviewed fingerprint to .scan-allowlist." >&2
+  exit 1
+fi
+
+if ! python3 "$TOOLS/build_memory_index.py" "$repo" --check --staged; then
+  echo "pd-memory pre-commit: run build_memory_index.py and stage MEMORY.md" >&2
+  exit 1
+fi

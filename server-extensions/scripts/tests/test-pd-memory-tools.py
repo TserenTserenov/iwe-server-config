@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Tests for the shared memory tools in scripts/pd-memory (WP-589 F29).
+
+Each case builds a throwaway git repository shaped like PD-memory.
+Run: python3 scripts/tests/test-pd-memory-tools.py
+"""
+import csv
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "scripts" / "pd-memory"
+PY = sys.executable
+OWNER = "owner" + "@example.net"
+STRANGER = "someone" + "@mail.example.net"
+
+NOTE = """---
+schema_version: 2
+id: mem_01M9FE5E8T5V7S4YBSFSJPHZV5
+name: "{name}"
+description: "{description}"
+type: lesson
+horizon: warm
+domains: [{domains}]
+status: {status}
+valid_from: 2026-06-26
+version: 1
+---
+{body}
+"""
+
+
+def git(repo, *args, check=True, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check, env=env)
+
+
+def run(*args, env=None):
+    return subprocess.run([PY, *map(str, args)], capture_output=True, text=True, env=env)
+
+
+def read_ids(id_map):
+    with id_map.open(newline="") as fh:
+        return [row["id"] for row in csv.DictReader(fh)]
+
+
+class Repo:
+    def __init__(self, tmp):
+        self.path = Path(tmp) / "PD-memory"
+        (self.path / "notes").mkdir(parents=True)
+        git(self.path, "init", "-q", "-b", "main")
+        git(self.path, "config", "user.email", "test" + "@example.com")
+        git(self.path, "config", "user.name", "test")
+
+    def note(self, fname, name="урок", description="один факт", domains="git", status="active", body="Тело."):
+        p = self.path / "notes" / fname
+        p.write_text(NOTE.format(name=name, description=description, domains=domains, status=status, body=body),
+                     encoding="utf-8")
+        git(self.path, "add", f"notes/{fname}")
+        return p
+
+
+class IndexBuilder(unittest.TestCase):
+    def test_index_lists_active_notes_and_bundles_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            r.note("a--x.md", name="урок А", description="факт А")
+            r.note("b--x.md", name="пакет Б", description="набор", domains="style, legacy-bundle", status="dormant")
+            r.note("c--x.md", name="старое В", description="заменено", status="superseded")
+            self.assertEqual(run(TOOLS / "build_memory_index.py", r.path).returncode, 0)
+            text = (r.path / "MEMORY.md").read_text(encoding="utf-8")
+            self.assertIn("## Уроки\n\n- [урок А](notes/a--x.md) — факт А", text)
+            self.assertIn("## Старые пакеты — ждут разбиения", text)
+            self.assertIn("[пакет Б](notes/b--x.md)", text)
+            self.assertNotIn("старое В", text)
+            self.assertEqual(run(TOOLS / "build_memory_index.py", r.path, "--check").returncode, 0)
+
+    def test_staged_check_fails_when_index_was_not_rebuilt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            r.note("a--x.md")
+            run(TOOLS / "build_memory_index.py", r.path)
+            git(r.path, "add", "MEMORY.md")
+            self.assertEqual(run(TOOLS / "build_memory_index.py", r.path, "--check", "--staged").returncode, 0)
+            r.note("b--x.md", name="новый урок")
+            self.assertEqual(run(TOOLS / "build_memory_index.py", r.path, "--check", "--staged").returncode, 1)
+
+
+class PersonalScan(unittest.TestCase):
+    def test_third_party_email_found_owner_classified_allowlist_respected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "n.md"
+            f.write_text(f"Письмо от {STRANGER}\nМой адрес {OWNER}\n", encoding="utf-8")
+            owners = Path(tmp) / "owners"
+            owners.write_text(OWNER + "\n", encoding="utf-8")
+            res = run(TOOLS / "personal_scan.py", "--owner-emails", owners, f)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn(":1\temail-third-party\t", res.stdout)
+            self.assertIn(":2\temail-owner\t", res.stdout)
+            self.assertNotIn(STRANGER, res.stdout)
+            allow = Path(tmp) / "allow"
+            allow.write_text("\n".join(l.split("\t")[2] for l in res.stdout.splitlines()) + "\n", encoding="utf-8")
+            res2 = run(TOOLS / "personal_scan.py", "--owner-emails", owners, "--allowlist", allow, f)
+            self.assertEqual((res2.returncode, res2.stdout), (0, ""))
+
+    def test_note_ids_and_hashes_are_not_random_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "n.md"
+            f.write_text("[x](notes/lessons-gitignore--mem_01M9FE5E8T5V7S4YBSFSJPHZV5.md) "
+                         "коммит 0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
+            self.assertEqual(run(TOOLS / "personal_scan.py", f).returncode, 0)
+
+    def test_unreadable_path_is_not_clean(self):
+        res = run(TOOLS / "personal_scan.py", "/nonexistent/note.md")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("unreadable", res.stdout)
+
+
+class Migration(unittest.TestCase):
+    def test_v1_note_converted_ids_stable_and_missing_description_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "lessons_one.md").write_text(
+                "---\nname: one\ndescription: факт\nvalid_from: 2026-06-01\nstatus: warm\n---\nТело урока\n",
+                encoding="utf-8")
+            (src / "lessons_two.md").write_text("# Без шапки\nТело\n", encoding="utf-8")
+            out = Path(tmp) / "notes"
+            out.mkdir()
+            id_map = Path(tmp) / "id-map.csv"
+            args = [TOOLS / "migrate_v1_to_v2.py", "--src", src, "--out", out, "--id-map", id_map,
+                    "--host", "test", "--source-label", "src"]
+            res = run(*args, "lessons_one.md", "lessons_two.md")
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("lessons_two.md\trefused\tno description", res.stdout)
+            [note] = list(out.glob("one--mem_*.md"))
+            text = note.read_text(encoding="utf-8")
+            self.assertIn("schema_version: 2", text)
+            self.assertIn("type: lesson", text)
+            self.assertIn("horizon: warm", text)
+            self.assertIn("status: active", text)
+            self.assertTrue(text.endswith("Тело урока\n"))
+            first_id = read_ids(id_map)[0]
+            self.assertEqual(run(*args, "lessons_one.md").returncode, 0)
+            self.assertEqual(read_ids(id_map), [first_id])
+
+
+class Hook(unittest.TestCase):
+    def test_hook_blocks_third_party_email_and_passes_clean_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            git(r.path, "config", "core.hooksPath", str(TOOLS / "hooks"))
+            env = dict(os.environ, IWE_ROOT=str(ROOT), IWE_MEMORY_OWNER_EMAILS=str(Path(tmp) / "none"))
+            r.note("a--x.md", body=f"Пишите на {STRANGER}")
+            run(TOOLS / "build_memory_index.py", r.path)
+            git(r.path, "add", "MEMORY.md")
+            blocked = git(r.path, "commit", "-q", "-m", "t", check=False, env=env)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("email-third-party", blocked.stderr)
+            r.note("a--x.md", body="Чистый факт")
+            ok = git(r.path, "commit", "-q", "-m", "t", check=False, env=env)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Convert memory notes from schema v1 to v2 (WP-589 F29, Переносчик).
+
+Usage:
+  migrate_v1_to_v2.py --src DIR --out NOTES_DIR --id-map CSV --host HOST
+                      [--bundle FILE]... [--description FILE=TEXT]... FILE...
+
+Rules agreed in peer session 2026-12-10-07 (Claude, Kimi, Codex):
+- only unambiguous fields are derived; a note without a description is refused;
+- the body is copied unchanged;
+- a note listed with --bundle gets status dormant and the legacy-bundle domain;
+- ids are stable: an existing id-map row for the same source path is reused.
+Prints one line per file: "<source>\t<result>\t<target or reason>". Exit 1 if
+any file was refused.
+"""
+import argparse
+import csv
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+TYPES = {"user", "feedback", "project", "reference", "lesson", "protocol"}
+HORIZONS = {"hot", "warm", "cold", "archive"}
+STATUSES = {"active", "dormant", "superseded", "archived"}
+TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                    ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+                     "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"]))
+
+
+def new_ulid() -> str:
+    value = (int(time.time() * 1000) << 80) | int.from_bytes(os.urandom(10), "big")
+    return "".join(CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
+
+
+def slugify(name: str) -> str:
+    text = unicodedata.normalize("NFKC", name).lower()
+    text = "".join(TRANSLIT.get(c, c) for c in text)
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return text[:64].strip("-") or "note"
+
+
+def split_frontmatter(text: str) -> tuple[dict, str]:
+    m = re.match(r"^---\n(.*?)\n---\n?", text, re.S)
+    if not m:
+        return {}, text
+    fields = {}
+    for key, value in re.findall(r"^([A-Za-z_]+):[ \t]*(.*)$", m.group(1), re.M):
+        fields[key] = value.strip().strip('"').strip("'")
+    return fields, text[m.end():]
+
+
+def first_commit_date(path: Path) -> str | None:
+    out = subprocess.run(["git", "-C", str(path.parent), "log", "--diff-filter=A", "--follow",
+                          "--format=%as", "--", path.name], capture_output=True, text=True)
+    dates = out.stdout.split()
+    return dates[-1] if dates else None
+
+
+def derive(path: Path, fm: dict) -> tuple[dict, list[str]]:
+    """Return v2 content fields and the list of derivations made."""
+    notes = []
+    name = fm.get("name") or path.stem
+    if not fm.get("name"):
+        notes.append("name<-filename")
+    ntype = fm.get("type")
+    if ntype not in TYPES:
+        prefix = path.name.split("_", 1)[0]
+        guessed = {"lessons": "lesson", "lesson": "lesson", "feedback": "feedback"}.get(prefix)
+        if guessed is None:
+            raise ValueError(f"type unknown ({ntype or 'missing'})")
+        notes.append(f"type<-prefix:{guessed}" + (f" (was {ntype})" if ntype else ""))
+        ntype = guessed
+    horizon = fm.get("horizon")
+    status = fm.get("status")
+    if status in HORIZONS and status not in STATUSES:
+        if not horizon:
+            horizon = status
+        notes.append(f"status:{status}->active, horizon:{horizon}")
+        status = "active"
+    if horizon not in HORIZONS:
+        notes.append(f"horizon:{horizon or 'missing'}->warm")
+        horizon = "warm"
+    if status not in STATUSES:
+        notes.append(f"status:{status or 'missing'}->active")
+        status = "active"
+    valid_from = fm.get("valid_from") or first_commit_date(path)
+    if not valid_from:
+        raise ValueError("no valid_from and no git history")
+    if not fm.get("valid_from"):
+        notes.append("valid_from<-first commit")
+    return {"name": name, "type": ntype, "horizon": horizon, "status": status,
+            "valid_from": valid_from[:10], "domains": fm.get("domains", "[]"),
+            "origin": fm.get("originSessionId", "")}, notes
+
+
+def load_id_map(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    with path.open(newline="") as fh:
+        return {row["source"]: row for row in csv.DictReader(fh)}
+
+
+def yaml_str(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def render(fields: dict, note_id: str, description: str, host: str, source_ref: str, bundle: bool) -> str:
+    domains = fields["domains"].strip("[]")
+    tags = [t.strip().strip('"') for t in domains.split(",") if t.strip()]
+    status = fields["status"]
+    if bundle:
+        tags.append("legacy-bundle")
+        status = "dormant"
+    lines = [
+        "---", "schema_version: 2", f"id: {note_id}", f"name: {yaml_str(fields['name'])}",
+        f"description: {yaml_str(description)}", f"type: {fields['type']}", f"horizon: {fields['horizon']}",
+        "domains: [" + ", ".join(tags) + "]", f"status: {status}", f"valid_from: {fields['valid_from']}",
+        "version: 1", f"created_at: {fields['valid_from']}T00:00:00Z", f"updated_at: {fields['valid_from']}T00:00:00Z",
+        f"author: {{ agent: \"claude-code\", host: \"{host}\" }}",
+        f"source: {{ channel: \"import\", ref: {yaml_str(source_ref)} }}",
+        "sensitivity: internal", "refs: []", "owner: user", "---", "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--id-map", required=True, type=Path)
+    ap.add_argument("--host", required=True)
+    ap.add_argument("--source-label", required=True)
+    ap.add_argument("--bundle", action="append", default=[])
+    ap.add_argument("--description", action="append", default=[], help="FILE=TEXT override")
+    ap.add_argument("files", nargs="+")
+    args = ap.parse_args()
+    overrides = dict(item.split("=", 1) for item in args.description)
+    id_map = load_id_map(args.id_map)
+    refused = False
+    new_rows = []
+    for fname in args.files:
+        path = args.src / fname
+        key = f"{args.source_label}:{fname}"
+        text = path.read_text(encoding="utf-8")
+        fm, body = split_frontmatter(text)
+        description = overrides.get(fname) or fm.get("description")
+        try:
+            if not description:
+                raise ValueError("no description")
+            fields, notes = derive(path, fm)
+        except ValueError as exc:
+            refused = True
+            print(f"{key}\trefused\t{exc}")
+            continue
+        row = id_map.get(key)
+        note_id = row["id"] if row else f"mem_{new_ulid()}"
+        target = args.out / f"{slugify(fields['name'])}--{note_id}.md"
+        if target.exists() and not row:
+            refused = True
+            print(f"{key}\trefused\tname collision {target.name}")
+            continue
+        source_ref = fields["origin"] or key
+        target.write_text(render(fields, note_id, description, args.host, source_ref, fname in args.bundle)
+                          + body.lstrip("\n"), encoding="utf-8")
+        if not row:
+            new_rows.append({"source": key, "sha256": hashlib.sha256(text.encode()).hexdigest(), "id": note_id})
+        print(f"{key}\tconverted\t{target.name}\t{'; '.join(notes) or '-'}")
+    if new_rows:
+        exists = args.id_map.exists()
+        with args.id_map.open("a", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=["source", "sha256", "id"])
+            if not exists:
+                w.writeheader()
+            w.writerows(new_rows)
+    return 1 if refused else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

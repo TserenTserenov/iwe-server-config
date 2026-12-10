@@ -82,6 +82,8 @@ def redact_yookassa(match):
 PATTERNS = (
     ("neon-api", re.compile(r"napi_[A-Za-z0-9]{30,}"), "[REDACTED-NEON-KEY]"),
     ("database-url", re.compile(r"postgres(?:ql)?(?:\+[A-Za-z0-9_.-]+)?://[^:\s]+:[^@\s]+@", re.I), "[REDACTED-DATABASE-URL]"),
+    # WP-589 F29: credentials in URLs of other databases and brokers.
+    ("service-url-credentials", re.compile(r"(?:mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://[^:\s/@]+:[^@\s/]{6,}@", re.I), "[REDACTED-SERVICE-URL]"),
     ("anthropic-api", re.compile(r"sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{30,}"), "[REDACTED-ANTHROPIC-KEY]"),
     ("openai-scoped", re.compile(r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"), "[REDACTED-OPENAI-KEY]"),
     # OpenRouter keys: "sk-or-v1-<hex>"; the hyphens defeat the openai-legacy run below.
@@ -126,6 +128,23 @@ ASSIGNMENT_PATTERNS = (
             re.I,
         ),
         lambda match: match.group(1) + "[REDACTED-SECRET-ASSIGNMENT]",
+    ),
+    # WP-589 F29: password forms found in agent memory notes. Only quoted
+    # literals with letters and digits match, so references ($VAR, <...>,
+    # os.environ) and prose stay untouched.
+    (
+        "password-literal-assignment",
+        re.compile(
+            r"((?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:PASSWORD|PASSWD)[\"\u0027]?\s*[:=]\s*[\"\u0027])"
+            r"(?=[^\"\u0027\s]*[0-9])(?=[^\"\u0027\s]*[A-Za-z])[^\"\u0027\s$<>{}]{8,}(?=[\"\u0027])",
+            re.I,
+        ),
+        lambda match: match.group(1) + "[REDACTED-PASSWORD]",
+    ),
+    (
+        "sql-password-literal",
+        re.compile(r"(\bPASSWORD\s+\u0027)(?=[^\u0027\s]*[0-9])[^\u0027\s]{8,}(?=\u0027)", re.I),
+        lambda match: match.group(1) + "[REDACTED-PASSWORD]",
     ),
 )
 
