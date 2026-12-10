@@ -42,11 +42,15 @@ def refresh(repo: Path) -> str | None:
     started together with this loader updates the clone itself, and a parallel pull would
     disturb it (both are SessionStart hooks).
     """
-    git_dir = subprocess.run(["git", "-C", str(repo), "rev-parse", "--absolute-git-dir"], capture_output=True,
-                             text=True).stdout.strip()
-    if not git_dir:
-        return "копия не является репозиторием git"
-    with open(Path(git_dir) / "pd-memory-sync.lock", "w") as lock:
+    try:
+        git_dir = subprocess.run(["git", "-C", str(repo), "rev-parse", "--absolute-git-dir"], capture_output=True,
+                                 text=True, timeout=PULL_TIMEOUT_S).stdout.strip()
+        if not git_dir:
+            return "копия не является репозиторием git"
+        lock = open(Path(git_dir) / "pd-memory-sync.lock", "w")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"не удалось проверить копию ({type(exc).__name__})"
+    with lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

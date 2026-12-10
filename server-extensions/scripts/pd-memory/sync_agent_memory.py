@@ -46,6 +46,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -151,16 +152,24 @@ def classify(path: Path, text: str, canon: set[str]) -> tuple[dict | None, str, 
     return fields, fm["description"], ""
 
 
-def take_lock(repo: Path):
-    """Hold an exclusive lock on the clone for this process; None if another run holds it."""
+def take_lock(repo: Path, wait_s: float):
+    """Hold an exclusive lock on the clone for this process; None if another holder keeps it past wait_s.
+
+    The loader holds the same lock for its pull (up to 10 s) at the same session start, so the
+    sync waits for it instead of giving up at once.
+    """
     git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir").stdout.strip())
     fh = (git_dir / "pd-memory-sync.lock").open("w")
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        fh.close()
-        return None
-    return fh
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                fh.close()
+                return None
+            time.sleep(0.5)
 
 
 def ran_today(state_dir: Path) -> bool:
@@ -302,7 +311,8 @@ class Run:
         notes = [str(t.relative_to(self.repo)) for _k, t, _n, _r in batch]
         # The index is built from tracked notes, so the notes are staged first.
         git(self.repo, "add", "--", *notes)
-        subprocess.run([sys.executable, str(Path(__file__).parent / "build_memory_index.py"), str(self.repo)], check=True)
+        subprocess.run([sys.executable, str(Path(__file__).parent / "build_memory_index.py"), str(self.repo)],
+                       check=True, capture_output=True, text=True)
         paths = notes + ["MEMORY.md"]
         git(self.repo, "add", "--", "MEMORY.md")
         msg = f"sync({self.args.host}): {len(batch)} notes from agent memory, batch {number} (WP-589 F29)"
@@ -418,14 +428,15 @@ def main() -> int:
     ap.add_argument("--batch", type=int, default=100)
     ap.add_argument("--dry-run", action="store_true", help="report what would happen, write nothing")
     ap.add_argument("--once-a-day", action="store_true")
+    ap.add_argument("--lock-wait", type=float, default=30.0, help="seconds to wait for the clone lock")
     args = ap.parse_args()
     args.state = args.state or root / ".iwe-runtime" / "pd-memory-sync" / args.host
     if not (args.repo / "MEMORY.md").is_file():
         print(f"pd-memory sync: no PD-memory clone at {args.repo}, nothing to do")
         return 0
-    lock = take_lock(args.repo)
+    lock = take_lock(args.repo, args.lock_wait)
     if lock is None:
-        print("pd-memory sync: another run holds the lock, nothing to do")
+        print(f"pd-memory sync: the clone lock is still held after {args.lock_wait:.0f} s, nothing to do")
         return 0
     if args.once_a_day and ran_today(args.state):
         return 0
@@ -434,8 +445,9 @@ def main() -> int:
     try:
         stop = run.execute()
     except subprocess.CalledProcessError as exc:
-        # A failed git call must still leave a report; the day mark is not set, so the next start retries.
-        stop = f"git {' '.join(exc.cmd[3:5])} failed: " + (exc.stderr or "").strip()[-200:]
+        # A failed call must still leave a report; the day mark is not set, so the next start retries.
+        what = " ".join(Path(str(c)).name for c in exc.cmd[:5] if not str(c).startswith("-C"))
+        stop = f"{what} failed (exit {exc.returncode}): " + (exc.stderr or "").strip()[-200:]
     run.write_report(stop)
     return 1 if stop else 0
 

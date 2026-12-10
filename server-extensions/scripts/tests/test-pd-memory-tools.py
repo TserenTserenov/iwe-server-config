@@ -499,10 +499,23 @@ class Sync(unittest.TestCase):
         self.write("feedback_ok.md")
         with open(self.r.path / ".git" / "pd-memory-sync.lock", "w") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            res = self.sync()
+            res = run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host", "test",
+                      "--state", self.state, "--canon-dir", self.canon, "--lock-wait", "1", env=self.env)
         self.assertEqual(res.returncode, 0)
-        self.assertIn("another run holds the lock", res.stdout)
+        self.assertIn("lock is still held", res.stdout)
         self.assertEqual(self.remote_notes(), [])
+
+    def test_sync_waits_while_the_loader_holds_the_lock_briefly(self):
+        self.write("feedback_ok.md")
+        lock = self.r.path / ".git" / "pd-memory-sync.lock"
+        holder = subprocess.Popen([PY, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'w'); "
+                                   "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(2)", str(lock)],
+                                  stdout=subprocess.PIPE, text=True)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        res = self.sync()
+        holder.wait()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(len(self.remote_notes()), 1)
 
     def test_dry_run_reports_and_writes_nothing(self):
         other = Path(self.tmp.name) / "other-clone"
