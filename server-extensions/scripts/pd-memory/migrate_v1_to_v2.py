@@ -15,6 +15,7 @@ any file was refused.
 """
 import argparse
 import csv
+import datetime as dt
 import hashlib
 import os
 import re
@@ -90,10 +91,13 @@ def derive(path: Path, fm: dict) -> tuple[dict, list[str]]:
         notes.append(f"status:{status or 'missing'}->active")
         status = "active"
     valid_from = fm.get("valid_from") or first_commit_date(path)
-    if not valid_from:
-        raise ValueError("no valid_from and no git history")
     if not fm.get("valid_from"):
-        notes.append("valid_from<-first commit")
+        if valid_from:
+            notes.append("valid_from<-first commit")
+        else:
+            # Agent memory folders are often not git repositories: fall back to the file date.
+            valid_from = dt.date.fromtimestamp(path.stat().st_mtime).isoformat()
+            notes.append("valid_from<-file date")
     return {"name": name, "type": ntype, "horizon": horizon, "status": status,
             "valid_from": valid_from[:10], "domains": fm.get("domains", "[]"),
             "origin": fm.get("originSessionId", "")}, notes
@@ -110,10 +114,13 @@ def yaml_str(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render(fields: dict, note_id: str, description: str, host: str, source_ref: str, bundle: bool) -> str:
+def render(fields: dict, note_id: str, description: str, host: str, source_ref: str, bundle: bool,
+           version: int = 1, created_at: str | None = None, updated_at: str | None = None) -> str:
     domains = fields["domains"].strip("[]")
     tags = [t.strip().strip('"') for t in domains.split(",") if t.strip()]
     status = fields["status"]
+    created_at = created_at or f"{fields['valid_from']}T00:00:00Z"
+    updated_at = updated_at or created_at
     if bundle:
         tags.append("legacy-bundle")
         status = "dormant"
@@ -121,7 +128,7 @@ def render(fields: dict, note_id: str, description: str, host: str, source_ref: 
         "---", "schema_version: 2", f"id: {note_id}", f"name: {yaml_str(fields['name'])}",
         f"description: {yaml_str(description)}", f"type: {fields['type']}", f"horizon: {fields['horizon']}",
         "domains: [" + ", ".join(tags) + "]", f"status: {status}", f"valid_from: {fields['valid_from']}",
-        "version: 1", f"created_at: {fields['valid_from']}T00:00:00Z", f"updated_at: {fields['valid_from']}T00:00:00Z",
+        f"version: {version}", f"created_at: {created_at}", f"updated_at: {updated_at}",
         f"author: {{ agent: \"claude-code\", host: \"{host}\" }}",
         f"source: {{ channel: \"import\", ref: {yaml_str(source_ref)} }}",
         "sensitivity: internal", "refs: []", "owner: user", "---", "",

@@ -190,5 +190,93 @@ class Loader(unittest.TestCase):
             self.assertNotIn("Память могла устареть", quiet.stdout)
 
 
+V1 = "---\nname: {name}\ndescription: {description}\ntype: feedback\nvalid_from: 2026-11-01\n---\n{body}\n"
+
+
+class Sync(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.remote = base / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.remote)], check=True)
+        self.r = Repo(self.tmp.name)
+        run(TOOLS / "build_memory_index.py", self.r.path)
+        git(self.r.path, "add", "MEMORY.md")
+        git(self.r.path, "commit", "-q", "-m", "init")
+        git(self.r.path, "remote", "add", "origin", str(self.remote))
+        git(self.r.path, "push", "-q", "-u", "origin", "main")
+        git(self.r.path, "config", "core.hooksPath", str(TOOLS / "hooks"))
+        self.src = base / "agent-memory"
+        self.src.mkdir()
+        self.canon = base / "canon"
+        self.canon.mkdir()
+        (self.canon / "protocol-open.md").write_text("x", encoding="utf-8")
+        self.state = base / "state"
+        self.env = dict(os.environ, IWE_ROOT=str(ROOT), IWE_MEMORY_OWNER_EMAILS=str(base / "none"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, fname, name="правило", description="одно правило", body="Тело"):
+        (self.src / fname).write_text(V1.format(name=name, description=description, body=body), encoding="utf-8")
+
+    def sync(self):
+        return run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host", "test",
+                   "--state", self.state, "--canon-dir", self.canon, env=self.env)
+
+    def remote_notes(self):
+        out = subprocess.run(["git", "-C", str(self.remote), "ls-tree", "-r", "--name-only", "main", "notes/"],
+                             capture_output=True, text=True, check=True).stdout
+        return [n for n in out.split() if n.endswith(".md")]
+
+    def test_sends_clean_personal_note_and_skips_the_rest(self):
+        self.write("feedback_ok.md", name="хорошее правило")
+        self.write("protocol-open.md", name="протокол")
+        (self.src / "MEMORY.md").write_text("# index", encoding="utf-8")
+        (self.src / "no_desc.md").write_text("---\nname: x\ntype: feedback\n---\nтело\n", encoding="utf-8")
+        self.write("feedback_mail.md", name="с адресом", body=f"Пишите {STRANGER}")
+        (self.src / "style-personal.md").write_text("---\nname: стиль\ndescription: стиль\ntype: reference\n"
+                                                   "valid_from: {{DATE}}\n---\nшаблон\n", encoding="utf-8")
+        self.write("feedback_placeholders.md", name="урок про подстановки", body="Пиши {{HOME_DIR}} вместо пути")
+        res = self.sync()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        notes = self.remote_notes()
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(any(n.startswith("notes/khoroshee-pravilo--mem_") for n in notes))
+        self.assertTrue(any(n.startswith("notes/urok-pro-podstanovki--mem_") for n in notes))
+        report = (self.state / "last-run.md").read_text(encoding="utf-8")
+        self.assertIn("feedback_mail.md: email-third-party", report)
+        self.assertIn("no_desc.md: no description", report)
+        self.assertIn("style-personal.md: template with unfilled placeholders", report)
+        self.assertNotIn(STRANGER, report)
+        self.assertNotIn("protocol-open.md", "".join(notes))
+
+    def test_rerun_is_idempotent_change_bumps_version_foreign_edit_is_conflict(self):
+        self.write("feedback_ok.md", body="Первая версия")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        self.write("feedback_ok.md", body="Вторая версия")
+        self.assertEqual(self.sync().returncode, 0)
+        text = (self.r.path / note).read_text(encoding="utf-8")
+        self.assertIn("version: 2", text)
+        self.assertIn("Вторая версия", text)
+        self.assertEqual(self.remote_notes(), [note])
+        (self.r.path / note).write_text(text.replace("Вторая версия", "Правка другого агента"), encoding="utf-8")
+        git(self.r.path, "add", note)
+        git(self.r.path, "commit", "-q", "-m", "other agent", env=self.env)
+        self.write("feedback_ok.md", body="Третья версия")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertIn("Правка другого агента", (self.r.path / note).read_text(encoding="utf-8"))
+        self.assertIn("changed in PD-memory since last sync", (self.state / "last-run.md").read_text(encoding="utf-8"))
+
+    def test_dirty_clone_stops_without_writing(self):
+        self.write("feedback_ok.md")
+        (self.r.path / "stray.txt").write_text("x", encoding="utf-8")
+        res = self.sync()
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(self.remote_notes(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
