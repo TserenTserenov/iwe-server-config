@@ -654,7 +654,7 @@ let
       if [ "$count" -eq 1 ]; then ${pkgs.coreutils}/bin/rm -f "$noted"; fi
       # Units that fail every few minutes in a chain: one digest line per chain.
       case "$unit" in
-        lms-identity-etl.service|iwe-mobile-overview-export.service) [ -e "$noted" ] && exit 0 ;;
+        lms-identity-etl.service|iwe-mobile-overview-export.service|iwe-claude-remote-control.service) [ -e "$noted" ] && exit 0 ;;
       esac
       if [ "$last_urgent" -gt 0 ] && [ $((now - last_urgent)) -lt 21600 ]; then
         tail_note="Срочное сообщение по этой задаче уже отправлено, повторное придёт не раньше чем через 6 часов."
@@ -1974,6 +1974,69 @@ in
       timerConfig = {
         OnCalendar = "*:*:15";
         Persistent = true;
+      };
+    };
+
+    # WP-494 F30: Claude Code Remote Control on tsekh-1, so the pilot starts and
+    # drives agent conversations from the Claude iPhone app (pilot decision 10.12:
+    # vendor feature instead of an own "start session" endpoint). It is an
+    # interactive program, so it lives in the Herdr terminal `claude-rc` (Herdr
+    # keeps it after logout); this unit only (re)creates that terminal after a
+    # reboot or a crash. No EnvironmentFile: /etc/iwe/env carries API keys, and
+    # Remote Control must use the pilot's full Claude login, not an inference-only
+    # token or a paid key. Rollback: remove both units, then `hc kill claude-rc`.
+    systemd.services."iwe-claude-remote-control" = {
+      description = "IWE — удалённое управление Claude на Цехе (WP-494 Ф30)";
+      unitConfig   = commonUnitConfig;
+      serviceConfig = {
+        User           = "tseren";
+        Type           = "oneshot";
+        StandardOutput = "journal";
+        StandardError  = "journal";
+        TimeoutSec     = 90;
+      };
+      path = commonPath;
+      environment = commonEnv // {
+        XDG_RUNTIME_DIR          = "/run/user/1000";
+        DBUS_SESSION_BUS_ADDRESS = "unix:path=/run/user/1000/bus";
+      };
+      script = ''
+        set -u
+        hc="$HOME/.local/bin/herdr-core"
+        state=$("$hc" get claude-rc 2>/dev/null | jq -r '.state // empty' || true)
+        if [ "$state" != live ]; then
+          # A finished terminal keeps the name taken until it is removed.
+          [ -n "$state" ] && "$hc" rm claude-rc >/dev/null 2>&1
+          "$hc" run --bg --no-parent --name claude-rc --cwd "$HOME/IWE" \
+            --label iwe.origin=remote-control -- \
+            env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL \
+            claude remote-control --name "Цех IWE" >/dev/null
+        fi
+        # A live terminal is healthy only once connected: it may also sit on the
+        # start prompt (the pilot enabled Remote Control on 10.12, the prompt may
+        # repeat per start) or on an error screen.
+        for _ in $(seq 1 30); do
+          screen=$("$hc" read claude-rc 2>/dev/null | sed '/^[[:space:]]*$/d' || true)
+          if printf '%s' "$screen" | grep -q 'Connected'; then
+            [ "$state" = live ] || echo "remote control connected"
+            exit 0
+          fi
+          if printf '%s' "$screen" | tail -n 3 | grep -q 'Enable Remote Control? (y/n) *$'; then
+            "$hc" send claude-rc y >/dev/null
+          fi
+          sleep 2
+        done
+        echo "remote control is not connected after 60 s" >&2
+        exit 1
+      '';
+    };
+
+    systemd.timers."iwe-claude-remote-control" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE удалённое управление Claude — проверка каждые 5 минут";
+      timerConfig = {
+        OnBootSec       = "2min";
+        OnUnitActiveSec = "5min";
       };
     };
 
