@@ -231,7 +231,8 @@ class Loader(unittest.TestCase):
             self.assertEqual(res.returncode, 0)
             self.assertLessEqual(len(res.stdout), 7000)
             self.assertIn("**горячая 00**", res.stdout)
-            self.assertIn("(не поместились горячие заметки: 15)", res.stdout)
+            # The tail names the notes when it fits and gives only their number otherwise (depends on path length).
+            self.assertRegex(res.stdout, r"\(не поместились горячие заметки(, 15: n25--x\.md|: 15\))")
             self.assertNotIn("**горячая 39**", res.stdout)
 
 
