@@ -13804,6 +13804,12 @@ _close_delivery_and_transition() {
           || fail "close --abandon-prepared: дополнительная note-commit заявка не имеет независимого publish proof" 7
         _abandon_prepared_matches_source "$SEM_FILE" "${ABANDON_SOURCE_COMMITS[@]}" \
           || fail "close --abandon-prepared: --source-commit список не совпадает ТОЧНО с close_delivery_source_commits (частичное подтверждение запрещено)" 7
+        # WP-484 F361: the release stood for the pilot's word (see the close-word check);
+        # audit it only now, after every release check passed and before the receipt.
+        if [ "${PILOT_WORD_BY_ABANDON:-0}" = 1 ]; then
+          _record_pilot_release "$SLUG" "$AGENT" "$WP" "abandon-prepared: подтверждение пилота" \
+            || fail "close: подтверждение пилота не удалось записать в журнал pilot-release-audit.jsonl; закрытие не выполнено" 7
+        fi
         source_status=$(_unique_record_field "$SEM_FILE" close_delivery_source_status_sha256 || true)
         terminal_sha=$(_unique_record_field "$SEM_FILE" close_delivery_terminal_sha256 || true)
         publish_digest=$(_record_close_abandoned "$SEM_FILE" "$SESSION_ID" "$prepare_digest" \
@@ -14950,7 +14956,18 @@ if [ "$CMD" = "close" ]; then
   # be found afterwards. Applies only to the short peer-session close (CLOSE_EXECUTION=legacy): a close driven by the
   # runner carries the pilot's word through the runner itself. IWE_PEER_CLOSE_WORD_ENFORCE=0 switches it off for a host (recovery).
   CLOSE_PATH_FROM_SEM=$(grep "^close_path: " "$SEM_FILE" | cut -d' ' -f2- || true)
-  if [ "$CLOSE_PATH_FROM_SEM" = "peer-session" ] && [ "${CLOSE_EXECUTION:-legacy}" = legacy ] && [ "${IWE_PEER_CLOSE_WORD_ENFORCE:-1}" != 0 ]; then
+  # WP-484 F361 (pilot decision 10.12, changes the 18.11 rule above): a pilot-confirmed
+  # release of a PREPARED close (--abandon-prepared with --i-understand-loss-risk; both are
+  # already required together with exact source commits and the PREPARED state) is itself the
+  # pilot's word. The quick-close release handler forwards only that envelope and has no chat
+  # phrase to pass. The audit line is written once the release checks pass (in
+  # _close_delivery_and_transition), and a failed write still refuses.
+  PILOT_WORD_BY_ABANDON=0
+  if [ "$CLOSE_PATH_FROM_SEM" = "peer-session" ] && [ "${CLOSE_EXECUTION:-legacy}" = legacy ] \
+      && [ "${IWE_PEER_CLOSE_WORD_ENFORCE:-1}" != 0 ] \
+      && [ "$ABANDON_PREPARED" -eq 1 ] && [ "$ABANDON_ACK" -eq 1 ] && [ -z "$PILOT_CLOSE_WORD" ]; then
+    PILOT_WORD_BY_ABANDON=1
+  elif [ "$CLOSE_PATH_FROM_SEM" = "peer-session" ] && [ "${CLOSE_EXECUTION:-legacy}" = legacy ] && [ "${IWE_PEER_CLOSE_WORD_ENFORCE:-1}" != 0 ]; then
     [ -n "$PILOT_CLOSE_WORD" ] \
       || fail "close: сессия пир-типа закрывается только по слову пилота. Пилот слова о закрытии не говорил (выбор варианта работы и «согласен, делай» им не являются): не закрывать, показать итог и ждать. Сказал «закрывай» — повторить close с --pilot-close-word \"<его реплика>\"" 3
     PCW_REASON=$(python3 "$GUARD_LIB_DIR/pilot_close_word.py" "$PILOT_CLOSE_WORD" 2>&1 >/dev/null) \

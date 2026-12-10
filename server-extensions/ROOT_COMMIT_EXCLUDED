@@ -1,1 +1,2 @@
+server-extensions/claude-hooks/close-gate-reminder.sh
 server-extensions/claude-hooks/open-message-observer.sh
