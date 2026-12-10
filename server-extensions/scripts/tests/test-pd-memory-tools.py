@@ -208,6 +208,19 @@ class Loader(unittest.TestCase):
             quiet = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
             self.assertNotIn("Память могла устареть", quiet.stdout)
 
+    def test_does_not_touch_the_clone_while_the_sync_holds_its_lock(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            self.hot(r, "a--x.md", "горячее правило", "Тело")
+            run(TOOLS / "build_memory_index.py", r.path)
+            with open(r.path / ".git" / "pd-memory-sync.lock", "w") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                res = run(TOOLS / "load_context.py", "--repo", r.path)  # no remote: a pull would fail
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("**горячее правило**", res.stdout)
+            self.assertNotIn("Память могла устареть", res.stdout)
+
     def test_output_stays_under_the_cap_and_names_hot_notes_that_did_not_fit(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
@@ -331,6 +344,31 @@ class Sync(unittest.TestCase):
         text = (self.r.path / note).read_text(encoding="utf-8")
         self.assertIn("horizon: warm", text)
         self.assertNotIn("horizon: hot", text)
+
+    def test_foreign_commit_between_read_and_write_stops_without_writing(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("sync_under_test", TOOLS / "sync_agent_memory.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        original = mod.existing_notes
+
+        def read_then_other_writer(repo):
+            found = original(repo)
+            (repo / "other.md").write_text("правка другого агента", encoding="utf-8")
+            git(repo, "add", "other.md")
+            git(repo, "commit", "-q", "--no-verify", "-m", "other writer", env=self.env)
+            return found
+
+        self.write("feedback_ok.md")
+        argv = ["sync", "--src", str(self.src), "--repo", str(self.r.path), "--host", "test",
+                "--state", str(self.state), "--canon-dir", str(self.canon)]
+        with mock.patch.object(mod, "existing_notes", read_then_other_writer), mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(mod.main(), 1)
+        self.assertIn("changed after it was read", self.report())
+        self.assertEqual(self.remote_notes(), [])
+        self.assertFalse(list((self.r.path / "notes").glob("pravilo--*.md")))
 
     def test_dirty_clone_stops_without_writing(self):
         self.write("feedback_ok.md")

@@ -18,6 +18,7 @@ Default repo: $IWE_MEMORY_REPO, else $IWE_ROOT/PD-memory, else ~/IWE/PD-memory.
 Exit code is always 0: a session must start even when memory cannot be read.
 """
 import argparse
+import fcntl
 import os
 import re
 import subprocess
@@ -35,7 +36,25 @@ def default_repo() -> Path:
 
 
 def refresh(repo: Path) -> str | None:
-    """Fast-forward the clone; return a warning text when that did not happen."""
+    """Fast-forward the clone; return a warning text when that did not happen.
+
+    Skipped without a warning while the memory sync holds its lock on the clone: the sync
+    started together with this loader updates the clone itself, and a parallel pull would
+    disturb it (both are SessionStart hooks).
+    """
+    git_dir = subprocess.run(["git", "-C", str(repo), "rev-parse", "--absolute-git-dir"], capture_output=True,
+                             text=True).stdout.strip()
+    if not git_dir:
+        return "копия не является репозиторием git"
+    with open(Path(git_dir) / "pd-memory-sync.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        return pull(repo)
+
+
+def pull(repo: Path) -> str | None:
     try:
         res = subprocess.run(["git", "-C", str(repo), "pull", "--ff-only", "-q"], capture_output=True, text=True,
                              timeout=PULL_TIMEOUT_S)

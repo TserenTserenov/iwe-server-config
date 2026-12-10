@@ -179,6 +179,7 @@ class Run:
         # Exact hashes of commits this program made and has not pushed yet: only these may be discarded.
         self.commits_file = args.state / "unpushed-commits"
         self.last_commit = ""
+        self.expected_head = ""
         self.state = load_state(self.state_file)
         self.report: dict[str, list[str]] = {}
         self.warnings: list[str] = []
@@ -287,7 +288,14 @@ class Run:
         note = mig.render(fields, note_id, description, self.args.host, key, False) + body.lstrip("\n")
         return self.checked(path, target, note, key, text, note_id, "")
 
+    def unchanged_since_read(self) -> bool:
+        """Nobody committed to or edited the clone since this pass read it."""
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        return head == self.expected_head and not git(self.repo, "status", "--porcelain").stdout.strip()
+
     def commit(self, batch: list[tuple], number: int) -> str | None:
+        if not self.unchanged_since_read():
+            return "the clone changed after it was read (another writer); nothing written, next run retries"
         for _kind, target, note, _row in batch:
             target.parent.mkdir(parents=True, exist_ok=True)  # a reset to the upstream may remove an empty notes/
             target.write_text(note, encoding="utf-8")
@@ -314,20 +322,22 @@ class Run:
             return "the clone changed during the run (another commit on top); resolve by hand"
         with self.commits_file.open("a") as fh:
             fh.write(head[0] + "\n")
-        self.last_commit = head[0]
+        self.last_commit = self.expected_head = head[0]
         return None
 
     def attempt(self, canon: set[str]) -> tuple[str | None, bool]:
         """One pass over the memory folder. Returns (stop reason, push was rejected)."""
         self.report = {"warning": self.warnings, "sent": [], "linked": [], "skipped": [], "quarantine": [],
                        "conflict": []}
+        self.expected_head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         self.existing = existing_notes(self.repo)
         items = [p for p in (self.prepare(f, canon) for f in sorted(self.args.src.glob("*.md"))) if p]
         writes = [i for i in items if i[0] == "write"]
         self.report["linked"] = [f"{i[3]['source'].split(':', 1)[1]} -> {i[3]['note_path']}"
                                  for i in items if i[0] == "link"]
-        self.report["sent"] = [i[3]["note_path"] for i in writes]
+        sent = [i[3]["note_path"] for i in writes]
         if self.args.dry_run:
+            self.report["sent"] = sent  # what would be sent
             return None, False
         for n in range(0, len(writes), self.args.batch):
             stop = self.commit(writes[n:n + self.args.batch], n // self.args.batch + 1)
@@ -345,6 +355,7 @@ class Run:
             if res.returncode != 0:
                 # Only a branch moved by another host is worth a new pass; anything else stops the run.
                 return "push failed: " + res.stderr.strip()[-200:], "rejected]" in res.stderr
+        self.report["sent"] = sent
         self.state.update(rows)
         save_state(self.state_file, self.state)
         self.pending_file.unlink(missing_ok=True)
@@ -420,7 +431,11 @@ def main() -> int:
         return 0
     args.state.mkdir(parents=True, exist_ok=True)
     run = Run(args)
-    stop = run.execute()
+    try:
+        stop = run.execute()
+    except subprocess.CalledProcessError as exc:
+        # A failed git call must still leave a report; the day mark is not set, so the next start retries.
+        stop = f"git {' '.join(exc.cmd[3:5])} failed: " + (exc.stderr or "").strip()[-200:]
     run.write_report(stop)
     return 1 if stop else 0
 
