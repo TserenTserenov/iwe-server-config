@@ -76,30 +76,33 @@ in
         # --checksum (WP-530 Ф81, найдено холодной проверкой 02.10): файлы nix store имеют время 1970-01-01, а быстрая проверка rsync -a сравнивает
         # только размер и время, поэтому правка той же длины (например, 8 на 9 в одном знаке) до сервера молча НЕ доходила; сравнение по содержимому
         # читает файлы с обеих сторон (на этих каталогах это секунды) и доставляет любую правку.
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        # --chown: the owner is set at delivery (rsync applies it to skipped files too),
+        # so no recursive chown walks live directories afterwards (WP-7, 10.12.2026:
+        # a temp file vanishing under `chown -R ~/IWE/.claude` rolled a deploy back).
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/scripts/ \
           /home/${cfg.user}/IWE/scripts/
 
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/extensions/ \
           /home/${cfg.user}/IWE/extensions/
 
         # Все скиллы целиком (был только day-open — audit-installation и др. отсутствовали)
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/claude-skills/ \
           /home/${cfg.user}/IWE/.claude/skills/
 
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/claude-hooks/ \
           /home/${cfg.user}/IWE/.claude/hooks/
 
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/claude-scripts/ \
           /home/${cfg.user}/IWE/.claude/scripts/
 
         # WP-7 Ф-Backup-Resilience-Audit (27.07): check-dirty-repos.sh source'ит эту
         # библиотеку — раньше .claude/lib/ вообще не входил в синхронизацию.
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/claude-lib/ \
           /home/${cfg.user}/IWE/.claude/lib/
 
@@ -107,11 +110,11 @@ in
         # пара отсутствовала с самого начала модуля — корневой CLAUDE.md
         # безусловно ссылается на .claude/rules/{formatting,distinctions}.md и
         # .claude/rules-lazy/*.md, но ни один из них сюда не доставлялся.
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/claude-rules/ \
           /home/${cfg.user}/IWE/.claude/rules/
 
-        ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+        ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
           ${src}/claude-rules-lazy/ \
           /home/${cfg.user}/IWE/.claude/rules-lazy/
 
@@ -119,7 +122,7 @@ in
         # delivered; the server kept a 17.09 copy of wp-sync-actualizer.md.
         # Guarded: older server-extensions snapshots have no claude-agents/ yet.
         if [ -d ${src}/claude-agents ]; then
-          ${pkgs.rsync}/bin/rsync -a --checksum --delete \
+          ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
             ${src}/claude-agents/ \
             /home/${cfg.user}/IWE/.claude/agents/
         fi
@@ -201,16 +204,22 @@ in
           ${pkgs.coreutils}/bin/chown -R ${cfg.user}:users "$RUNTIME/memory-delivered.sha256" "$PENDING"
         )
 
-        # Восстановить права (rsync из nix store даёт root, нужно tseren)
-        chown -R ${cfg.user}:users \
-          /home/${cfg.user}/IWE/scripts \
-          /home/${cfg.user}/IWE/extensions \
-          /home/${cfg.user}/IWE/.claude \
-          /home/${cfg.user}/.claude/projects/-home-${cfg.user}-IWE/memory
+        # Owners come from rsync --chown and install -o above; only the memory
+        # directory itself may have been created by root (mkdir -p).
+        chown ${cfg.user}:users /home/${cfg.user}/.claude/projects/-home-${cfg.user}-IWE/memory
 
-        # Скрипты должны быть executable
-        find /home/${cfg.user}/IWE/scripts /home/${cfg.user}/IWE/.claude/scripts /home/${cfg.user}/IWE/.claude/hooks \
-          -name "*.sh" -exec chmod +x {} \;
+        # Scripts must be executable. The list comes from the immutable source, so
+        # files other processes create here are never touched. A failed chmod is
+        # logged and does not roll the deploy back (same as the old find -exec).
+        mark_exec() {  # $1 = source dir in the nix store, $2 = delivered copy
+          (cd "$1" && find . -name "*.sh" -print0) \
+            | while IFS= read -r -d "" rel; do
+                chmod +x "$2/$rel" || echo "[iwe-ext-sync] WARN: chmod +x failed: $2/$rel" >&2
+              done
+        }
+        mark_exec ${src}/scripts /home/${cfg.user}/IWE/scripts
+        mark_exec ${src}/claude-scripts /home/${cfg.user}/IWE/.claude/scripts
+        mark_exec ${src}/claude-hooks /home/${cfg.user}/IWE/.claude/hooks
 
         echo "[iwe-ext-sync] sync done"
       '';

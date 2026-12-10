@@ -34,6 +34,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# One deploy at a time: two overlapping activations on the host collide on the
+# switch-to-configuration lock and the later one rolls back (09.12.2026).
+# The host lock stays the safety net; this removes the known cause.
+concurrency:
+  group: deploy-tsekh-1
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: deploy-rs (magic rollback)
