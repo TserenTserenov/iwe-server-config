@@ -364,20 +364,34 @@ def legacy_product_scope(repo: Path, raw: bytes, common: Path, name: str) -> Non
                 raise ProofError("legacy product change lacks repository-qualified file scope")
 
 
+def preclose_bot_release(raw: bytes, name: str, target_ref: str) -> bool:
+    return (name == BOT_REPO and target_ref == BOT_REF
+            and b"close_delivery_version: " not in raw
+            and b"close_path: unknown" in raw.splitlines()
+            and field(raw, "close_path") == "unknown")
+
+
 def product_target(repo: Path, raw: bytes, name: str, root: Path, target_ref: str) -> None:
     """Bind product delivery to a claimed repository and an approved branch."""
     if target_ref not in PEER_PRODUCT_REFS | {MAIN_REF} | registered_product_refs(repository_identity(repo)[1]):
         raise ProofError("publication recovery requires a peer product delivery target")
     root = root.resolve(strict=True)
     common, origin = repository_identity(repo)
+    prepared = (b"close_delivery_version: " in raw
+                and field(raw, "close_delivery_version") == "isolate-push/v2")
+    # Quick Close verifies delivery before freezing the close inventory.
+    # Permit the ordinary bot's official release ref at that point, with
+    # exact commit ancestry and repository-qualified files.
+    exact_release = (origin == "github.com/aisystant/aist_bot"
+                     and preclose_bot_release(raw, name, target_ref))
     legacy_bot = (field(raw, "close_path") == "unknown" and name == BOT_REPO
                   and target_ref == BOT_REF and origin == "github.com/aisystant/aist_bot"
-                  and field(raw, "close_delivery_version") == "isolate-push/v2"
+                  and prepared
                   and frozenset(claims(raw, name, repo)) == BOT_CLAIMS)
     ordinary_bot = (field(raw, "close_path") == "unknown" and name == BOT_REPO
                     and origin == "github.com/aisystant/aist_bot"
                     and target_ref in PEER_PRODUCT_REFS
-                    and field(raw, "close_delivery_version") == "isolate-push/v2"
+                    and prepared
                     and not legacy_bot)
     # WP-167 opened before repository-qualified file claims were recorded.
     # Admit only its immutable two-commit publisher scope; receipt construction
@@ -386,14 +400,13 @@ def product_target(repo: Path, raw: bytes, name: str, root: Path, target_ref: st
                     and target_ref == BOT_REF and origin == "github.com/aisystant/aist_bot"
                     and field(raw, "wp") == "WP-167"
                     and field(raw, "session_id") == WP167_BOT_SESSION
-                    and field(raw, "close_delivery_version") == "isolate-push/v2"
+                    and prepared
                     and frozenset(claims(raw, name, repo)) == WP167_BOT_CLAIMS
                     and all(frozenset(changed_paths(repo, commit)) == WP167_BOT_PATHS
                             for commit in WP167_BOT_CLAIMS))
     if (field(raw, "close_path") != "peer-session"
-            and not (legacy_bot or legacy_wp167 or ordinary_bot)
-            and (target_ref != MAIN_REF
-                 or field(raw, "close_delivery_version") != "isolate-push/v2")):
+            and not (legacy_bot or legacy_wp167 or ordinary_bot or exact_release)
+            and (target_ref != MAIN_REF or not prepared)):
         raise ProofError("publication recovery requires a peer product delivery target")
     if (common.name != ".git" or common.parent.name != name
             or common.parent.parent not in {root, root / "DS-MCP", root / "DS-IT-systems"}):
@@ -412,9 +425,14 @@ def product_target(repo: Path, raw: bytes, name: str, root: Path, target_ref: st
         if common == other_common or origin == other_origin:
             raise ProofError("репозиторий защищён: в состоянии prepared квитанцию принимает только "
                              "закрытие (или ветка восстановления для MC-sessions)")
-    if not claims(raw, name, repo):
+    sources = claims(raw, name, repo)
+    if not sources:
         raise ProofError("no session-owned product claims")
-    if common.parent.parent == root and not legacy_wp167:
+    if exact_release:
+        bindings = file_bindings(raw)
+        if not all(source_bound(repo, raw, source, bindings) for source in sources):
+            raise ProofError("bot release before close preparation requires exact file claims")
+    elif common.parent.parent == root and not legacy_wp167:
         legacy_product_scope(repo, raw, common, name)
     if b"close_delivery_version: " in raw:
         frozen = json.loads(field(raw, "close_delivery_claimed_commits"))
@@ -800,6 +818,8 @@ def find_receipt(repo: Path, raw: bytes, name: str, source: str, published: str,
     deadline = time.monotonic() + 20
     if ancestor(repo, source, published):
         return receipt(repo, raw, name, source, source, target_ref)
+    if preclose_bot_release(raw, name, target_ref):
+        raise ProofError("source is not on the bot release branch")
     if ((name, source, target_ref) == (BOT_REPO, BOT_SOURCE, BOT_REF)
             and ancestor(repo, BOT_ANCHOR, published)):
         return bot_line_superset_receipt(repo, raw, name, source, BOT_ANCHOR, target_ref)
@@ -837,6 +857,10 @@ def find_receipt(repo: Path, raw: bytes, name: str, source: str, published: str,
 
 def reconstruct_receipt(repo: Path, raw: bytes, name: str, source: str, saved: dict,
                         target_ref: str = MAIN_REF) -> dict:
+    if preclose_bot_release(raw, name, target_ref) and (
+        saved.get("proof") != "exact-commit" or saved["anchor_commit"] != source
+    ):
+        raise ProofError("bot release before close preparation requires the exact source commit")
     if saved.get("proof") == "exact-squash-series":
         return squash_receipt(repo, raw, name, source, saved["anchor_commit"], target_ref)
     if saved.get("proof") == "exact-rebased-squash-series":

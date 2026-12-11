@@ -1392,6 +1392,47 @@ _close_delivery_state "$1" one
                     receipt.product_target(self.repo, raw, receipt.BOT_REPO,
                                            self.root, receipt.BOT_REF)
 
+    def test_before_close_preparation_bot_receipt_requires_exact_production_commit(self):
+        bot = self.root / receipt.BOT_REPO
+        self.repo.rename(bot)
+        self.repo = bot
+        self.sem.write_text(
+            "agent: codex\nsession_id: one\nwp: WP-262\nclose_path: unknown\n"
+            f"governance_worktree: {self.governance}\norz_sessions_dir: {self.orz}\n"
+            "file: a.txt\nfile_v2: "
+            + json.dumps({"repo": str(bot / ".git"), "path": "a.txt"}) + "\n"
+            + f"commit: {receipt.BOT_REPO} {self.source}\n"
+        )
+        real_identity = receipt.repository_identity
+
+        def bot_identity(path):
+            common, origin = real_identity(path)
+            return common, ("github.com/aisystant/aist_bot" if path == bot else origin)
+
+        self.git("push", "-q", "origin", self.anchor + ":" + receipt.BOT_REF)
+        subprocess.run(["git", "-C", str(self.remote), "symbolic-ref", "HEAD",
+                        receipt.BOT_REF], check=True)
+        before = self.sem.read_bytes()
+        with patch.object(receipt, "repository_identity", side_effect=bot_identity):
+            receipt.product_target(bot, before, receipt.BOT_REPO, self.root, receipt.BOT_REF)
+            with self.assertRaises(receipt.ProofError):
+                receipt.product_target(bot, before, receipt.BOT_REPO, self.root, "refs/heads/pilot")
+            for line in (b"file: a.txt\n", b"file_v2: "):
+                with self.subTest(unbound=line), self.assertRaises(receipt.ProofError):
+                    receipt.product_target(bot, before.replace(line, b""),
+                                           receipt.BOT_REPO, self.root, receipt.BOT_REF)
+            remote = receipt.fetch_target(bot, receipt.BOT_REF)
+            with self.assertRaisesRegex(receipt.ProofError, "no claimed change"):
+                receipt.record(bot, self.sem, receipt.BOT_REPO, remote, receipt.BOT_REF)
+            self.assertEqual(self.sem.read_bytes(), before)
+
+            self.git("-c", "commit.gpgsign=false", "merge", "--no-edit", self.source)
+            self.git("push", "-q", "origin", "HEAD:" + receipt.BOT_REF)
+            remote = receipt.fetch_target(bot, receipt.BOT_REF)
+            self.assertEqual(receipt.record(bot, self.sem, receipt.BOT_REPO, remote, receipt.BOT_REF), 1)
+            self.assertTrue(self.sem.read_bytes().startswith(before))
+            self.assertTrue(receipt.verify_product(bot, self.sem, receipt.BOT_REPO, self.source, self.root))
+
     def test_ordinary_bot_close_accepts_only_scoped_published_claims(self):
         bot = self.root / receipt.BOT_REPO
         self.repo.rename(bot)

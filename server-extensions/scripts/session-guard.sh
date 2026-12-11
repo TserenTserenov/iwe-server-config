@@ -6196,9 +6196,9 @@ fi
 if [ "$ABANDON_PREPARED" -eq 1 ] && [ "$ABANDON_ACK" -ne 1 ]; then
   fail "--abandon-prepared требует --i-understand-loss-risk: команда закрывает PREPARED-снимок БЕЗ криптографического доказательства доставки, под ответственность вызывающего" 1
 fi
-if [ "$ABANDON_PREPARED" -eq 1 ] && [ "${#ABANDON_SOURCE_COMMITS[@]}" -eq 0 ]; then
-  fail "--abandon-prepared требует хотя бы один --source-commit <oid> -- список коммитов, доставку которых подтверждает оператор" 1
-fi
+# WP-484 F363: no --source-commit is a valid list. It matches only a PREPARED snapshot
+# whose close_delivery_source_commits is empty (exact match in the PREPARED branch);
+# a snapshot with commits still refuses it there with the exact-list message.
 # --reason is optional for --abandon-prepared (the automatic release handler
 # calls it without one); when given it must be a single line.
 if [ "$ABANDON_PREPARED" -eq 1 ] && [[ "$UNFREEZE_REASON" == *$'\n'* ]]; then
@@ -14926,7 +14926,28 @@ if [ "$CMD" = "close" ]; then
   if [ -n "${PILOT_RELEASE:-}" ] && [ "$CLOSE_RESUME_STATE" != "none" ]; then
     _record_pilot_release "$SLUG" "$AGENT" "${WP:-}" "$PILOT_RELEASE" "$CLOSE_RESUME_STATE" \
       || fail "close: слово пилота не удалось записать в журнал pilot-release-audit.jsonl; закрытие не выполнено" 7
-    echo "Session CLOSE: слово пилота принято и записано в журнал, но закрытие держит доставка (состояние: $CLOSE_RESUME_STATE): слово его не отменяет. Закрытие продолжается по подготовленному набору; чтобы снять отметку иначе — см. close --explain." >&2
+    # WP-484 F363 (case WP-616, 11.12): `close --explain` offers the pilot «отпусти отметку»
+    # for a resumed close, yet in PREPARED the word only reached the log. When the snapshot
+    # holds no source commits there is nothing staged to lose, so the word of this
+    # conversation (or for a proven-dead owner) releases it the audited abandon way; every
+    # other note-commit claim still needs its own publication proof in that branch.
+    PR_PREPARED_SOURCES=""
+    [ "$CLOSE_RESUME_STATE" = prepared ] \
+      && PR_PREPARED_SOURCES=$(_unique_record_field "$SEM_FILE" close_delivery_source_commits || true)
+    if [ "$PR_PREPARED_SOURCES" = "[]" ] && [ "$ABANDON_PREPARED" -eq 0 ] \
+        && [ "${#ABANDON_SOURCE_COMMITS[@]}" -eq 0 ] \
+        && [[ "$(_pilot_release_owner_class "$SEM_FILE" "$AGENT" | sed -n 1p)" =~ ^(own|dead)$ ]]; then
+      ABANDON_PREPARED=1
+      ABANDON_ACK=1
+      echo "Session CLOSE: слово пилота снимает подготовленное закрытие: в нём нет коммитов на доставку (WP-484 Ф363). Остальные заявки этой отметки проверяются как обычно." >&2
+    elif [ "$PR_PREPARED_SOURCES" = "[]" ]; then
+      echo "Session CLOSE: слово пилота записано, но отметка чужого разговора: подготовленное закрытие без коммитов на доставку снимается словом только из того разговора, который её открыл (WP-484 Ф363)." >&2
+    else
+      PR_HELD_EXIT="чтобы снять отметку иначе — см. close --explain."
+      [ -n "$PR_PREPARED_SOURCES" ] \
+        && PR_HELD_EXIT="выход: проверить, что коммиты ${PR_PREPARED_SOURCES} на сервере, и по подтверждению пилота повторить close --abandon-prepared --i-understand-loss-risk --source-commit <каждый SHA из списка>."
+      echo "Session CLOSE: слово пилота принято и записано в журнал, но закрытие держит доставка (состояние: ${CLOSE_RESUME_STATE}): слово его не отменяет. Закрытие продолжается по подготовленному набору; ${PR_HELD_EXIT}" >&2
+    fi
   fi
   TASK_FROM_SEM=$(grep "^task: " "$SEM_FILE" | cut -d' ' -f2- || true)
   TASK="${TASK:-$TASK_FROM_SEM}"

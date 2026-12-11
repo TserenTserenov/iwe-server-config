@@ -372,5 +372,85 @@ wp: WP-7
                       result.stdout + result.stderr)
 
 
+class EmptyPreparedReleaseTest(RecoveryFixture):
+    """WP-484 F363 (case WP-616, 11.12): a PREPARED close with no source commits.
+
+    The only claim of the session was rolled back in its own copy and forgotten,
+    so nothing is staged for delivery. Both pilot exits named by `close --explain`
+    must release the mark: manual confirmation with no --source-commit, and the
+    pilot word (--pilot-release) from the conversation that opened the mark.
+    """
+
+    HARNESS = "conv-f363"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put(self.repo, ORZ, """---
+date: 2026-10-02
+type: peer-session
+agent: claude-code
+duration_h: 1
+artifacts: []
+wp: WP-7
+---
+
+## Главный инсайт
+
+Проверка завершена.
+
+## Контекст
+
+Тестовая сессия.
+
+## Достигнуто
+
+Изменения опубликованы.
+
+## Ключевые решения
+
+Нет.
+""")
+        git(self.repo, "add", "--", ORZ)
+        git(self.repo, "commit", "-q", "-m", "report")
+        git(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.write_semaphore([], [], source_head=git(self.repo, "rev-parse", "HEAD"), worktree=self.repo,
+                             common_dir=self.base / "MC-main" / ".git", isolated=self.repo)
+        text = self.sem.read_text().replace(
+            "guard_schema: 1\n", f"guard_schema: 1\nharness_session_id: {self.HARNESS}\n", 1)
+        self.sem.write_text(text)
+        os.rename(self.repo, self.base / "MC-main")
+        subprocess.run(["git", "-C", str(self.base / "MC-main"), "worktree", "add",
+                        "--detach", str(self.repo), "main"], check=True, capture_output=True)
+        os.symlink(SCRIPTS, self.base / "scripts")
+
+    def close(self, *extra: str, conversation: str) -> subprocess.CompletedProcess:
+        env = {key: value for key, value in os.environ.items() if key != "CODEX_THREAD_ID"}
+        env.update(IWE_ROOT=str(self.base), IWE_GOVERNANCE_REPO="DS-gov",
+                   IWE_AGENT="claude-code", IWE_SESSIONS_ROOT=str(self.repo),
+                   CLAUDE_CODE_SESSION_ID=conversation)
+        return subprocess.run(["bash", str(GUARD), "close", "--wp", "WP-7", "--slug", "f269",
+                               "--agent", "claude-code", "--session-id", SESSION_ID, *extra],
+                              env=env, capture_output=True, text=True, timeout=120)
+
+    def test_manual_confirmation_needs_no_source_commit(self) -> None:
+        result = self.close("--abandon-prepared", "--i-understand-loss-risk",
+                            conversation=self.HARNESS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("close_publish_proof=manual-abandon-attestation/v1",
+                      result.stdout + result.stderr)
+
+    def test_pilot_word_of_own_conversation_releases(self) -> None:
+        result = self.close("--pilot-release", "отпусти отметку", conversation=self.HARNESS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("слово пилота снимает подготовленное закрытие", result.stderr)
+        self.assertIn("close_publish_proof=manual-abandon-attestation/v1", result.stderr)
+
+    def test_pilot_word_of_foreign_conversation_keeps_prepared(self) -> None:
+        result = self.close("--pilot-release", "отпусти отметку", conversation="someone-else")
+        self.assertNotIn("manual-abandon-attestation/v1", result.stdout + result.stderr)
+        self.assertIn("отметка чужого разговора", result.stderr)
+        self.assertIn("close_delivery_prepare_digest:", self.sem.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

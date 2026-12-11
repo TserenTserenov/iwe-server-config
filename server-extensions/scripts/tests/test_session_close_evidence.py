@@ -87,8 +87,8 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         self.assertEqual(result["commits_checked"], 2)
         self.assertEqual(result["report"], str(self.reports / self.report))
 
-    def product_checkout(self, *, branch: str = "pilot") -> tuple[Path, str, str]:
-        product = self.clone("product")
+    def product_checkout(self, *, branch: str = "pilot", name: str = "product") -> tuple[Path, str, str]:
+        product = self.clone(name)
         self.publish(product, "README.md", "Product base\n")
         (self.root / "DS-MCP").mkdir()
         nested = self.root / "DS-MCP" / product.name
@@ -120,6 +120,28 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         with mock.patch.object(proof, "registered_product_refs", return_value=frozenset({target})):
             self.assertEqual(proof.record(product, self.sem, product.name, source, target), 1)
         self.refused()
+
+    def test_preclose_bot_release_requires_complete_receipt(self) -> None:
+        branch = proof.BOT_REF.removeprefix("refs/heads/")
+        product, source, target = self.product_checkout(branch=branch, name=proof.BOT_REPO)
+        git(self.base / (proof.BOT_REPO + ".git"), "symbolic-ref", "HEAD", target)
+        raw = self.sem.read_text().replace("close_path: peer-session",
+                                           "close_path: unknown\nwp: WP-262")
+        self.sem.write_text(raw)
+        identity = proof.repository_identity
+
+        def bot_identity(repo: Path) -> tuple[Path, str]:
+            common, origin = identity(repo)
+            return common, "github.com/aisystant/aist_bot" if repo == product else origin
+
+        with mock.patch.object(proof, "repository_identity", side_effect=bot_identity):
+            self.refused()
+            selector = {"repo": product.name, "source_commit": source, "target_ref": target}
+            self.sem.write_text(raw + proof.PREFIX + json.dumps(selector) + "\n")
+            self.refused()
+            self.sem.write_text(raw)
+            self.assertEqual(proof.record(product, self.sem, product.name, source, target), 1)
+            self.assertEqual(self.verify()["commits_checked"], 3)
 
     def test_foreign_dirty_and_unpublished_files_do_not_block(self) -> None:
         (self.gov / "foreign").write_text("foreign work\n")

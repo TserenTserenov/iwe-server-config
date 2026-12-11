@@ -224,12 +224,13 @@ def published_entries(repo: Path, raw: bytes, name: str,
                       claims: list[claim_line.Claim], remote: str,
                       paths: set[str], target_ref: str) -> dict[str, list[tuple[str, dict | None]]]:
     published: dict[str, list[tuple[str, dict | None]]] = defaultdict(list)
+    needs_exact_receipt = proof.preclose_bot_release(raw, name, target_ref)
     for claim in claims:
         if published_empty_commit(repo, claim.sha, remote) or published_merge_commit(repo, claim.sha, remote):
             continue
         changed = set(proof.changed_paths(repo, claim.sha))
         require(changed <= paths, "commit changes an unattributed path")
-        if proof.ancestor(repo, claim.sha, remote):
+        if not needs_exact_receipt and proof.ancestor(repo, claim.sha, remote):
             anchor = claim.sha
             rows = proof.entries(repo, claim.sha, sorted(changed))
         else:
