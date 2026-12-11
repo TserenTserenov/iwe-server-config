@@ -386,14 +386,27 @@ IWE_SESSION_GUARD_FAULT_POINT=after-prepared /bin/bash "$GUARD" close \
 write_retry_card resumed
 retry_before=$(git -C "$ORIGIN" rev-parse refs/heads/main)
 idle_before=$(idle_count)
-if /bin/bash "$GUARD" close --wp WP-484 --slug skipped-push-retry --agent fixture >"$TEST_ROOT/retry-undelivered.log" 2>&1; then
-  cat "$TEST_ROOT/retry-undelivered.log" >&2
-  echo "FAIL: skipped-push retry closed without publication proof" >&2
-  exit 1
-fi
-assert_failed_close_preserved_projections "$RETRY_SEM" "$RETRY_WORKTREE" "$idle_before"
-grep -q 'прежняя доставка коммитов и заявок не подтверждена' "$TEST_ROOT/retry-undelivered.log" \
-  || { cat "$TEST_ROOT/retry-undelivered.log" >&2; exit 1; }
+
+assert_skipped_push_retry_refused() {
+  local log="$1" expected="$2" close_status=0
+  /bin/bash "$GUARD" close --wp WP-484 --slug skipped-push-retry --agent fixture >"$log" 2>&1 || close_status=$?
+  if [ "$close_status" -ne 7 ] || ! grep -qF "$expected" "$log" ||
+     grep -qF 'PREPARED source/head/scope/terminal snapshot изменился' "$log"; then
+    cat "$log" >&2
+    echo "FAIL: skipped-push retry did not report the delivery failure" >&2
+    exit 1
+  fi
+  assert_failed_close_preserved_projections "$RETRY_SEM" "$RETRY_WORKTREE" "$idle_before"
+}
+
+# Keep the configured origin URL intact while making the repository unavailable.
+mv "$ORIGIN" "$ORIGIN.offline"
+assert_skipped_push_retry_refused "$TEST_ROOT/retry-offline.log" \
+  'Не удалось обновить основную ветку для проверки доставки. Проверьте соединение и доступ к репозиторию, затем повторите Quick Close.'
+mv "$ORIGIN.offline" "$ORIGIN"
+
+assert_skipped_push_retry_refused "$TEST_ROOT/retry-undelivered.log" \
+  'Доставка коммитов и заявок не подтверждена. Повторите публикацию через раннер, затем запустите Quick Close снова.'
 [ "$(git -C "$ORIGIN" rev-parse refs/heads/main)" = "$retry_before" ] \
   || { echo "FAIL: skipped-push retry sent unpublished commits" >&2; exit 1; }
 if grep -q '^close_publish_proof:' "$RETRY_SEM"; then

@@ -105,11 +105,11 @@ run_clarity told "Проверь и потом ПСЗ." "$(printf 'Провер�
 check "no remark when the pilot asked to close himself" \
   "$([ ! -e "$TMP/told/proj/.claude/state/next-turn-remarks-told" ] && echo yes || echo no)" \
   "$(cat "$TMP/told/proj/.claude/state/next-turn-remarks-told" 2>/dev/null)"
-run_clarity named "Что сделано?" "$(printf 'Правило о словах «заливай» внесено.\n\nДальше: поручение «ПСЗ» выполнено и проверено Fable.')"
+run_clarity named "Что сделано?" "$(printf 'Правило о словах «заливай» внесено.\n\nДальше: вы: решить, что дальше - поручение «ПСЗ» выполнено и проверено Fable; я предлагаю замер через неделю.')"
 check "naming «заливай»/«ПСЗ» in a report is not an ask" \
   "$([ ! -e "$TMP/named/proj/.claude/state/next-turn-remarks-named" ] && echo yes || echo no)" \
   "$(cat "$TMP/named/proj/.claude/state/next-turn-remarks-named" 2>/dev/null)"
-run_clarity report "Что сделано?" "$(printf 'Залил правку, коммит a1b2c3d.\n\nДальше: правка опубликована.')"
+run_clarity report "Что сделано?" "$(printf 'Залил правку, коммит a1b2c3d.\n\nДальше: вы: решить, что дальше - правка опубликована; я предлагаю проверить её на Маке.')"
 check "a report about publishing is not an ask" \
   "$([ ! -e "$TMP/report/proj/.claude/state/next-turn-remarks-report" ] && echo yes || echo no)" \
   "$(cat "$TMP/report/proj/.claude/state/next-turn-remarks-report" 2>/dev/null)"
@@ -136,7 +136,7 @@ check "codex reply without «Дальше:» is not sent back" \
 check "codex reply without «Дальше:» keeps the next-turn remark (CLI delivers it)" \
   "$(grep -q 'без строки «Дальше:»' "$TMP/cxmiss/proj/.claude/state/next-turn-remarks-thread-1" 2>/dev/null && echo yes || echo no)" \
   "$(ls "$TMP/cxmiss/proj/.claude/state" 2>/dev/null)"
-run_wrapper cxok "$(printf 'Готово.\n\nДальше: выполнено, проверено тестом.')" thread-2 direct
+run_wrapper cxok "$(printf 'Готово.\n\nДальше: вы: решить, что дальше - проверка выполнена; я предлагаю замер.')" thread-2 direct
 check "codex reply with «Дальше:» is not sent back" \
   "$([ "$(jq -r '.decision // "none"' "$TMP/cxok/out.json" 2>/dev/null)" != block ] && echo yes || echo no)" \
   "$(cat "$TMP/cxok/out.json")"
@@ -241,5 +241,38 @@ env LC_ALL=C LANG=C HOME="$TMP/kloc/home" CLAUDE_PROJECT_DIR="$TMP/kloc/proj" ST
   STYLE_A12_RETURN_OUT="$TMP/kloc/return.txt" bash "$HOOKS/style-check-text.sh" kimi "$TMP/kloc/reply.txt" >/dev/null 2>&1
 check "capital «Черновой» under the C locale still asks for a return" \
   "$(grep -q 'ещё не слит' "$TMP/kloc/return.txt" && echo yes || echo no)" "$(cat "$TMP/kloc/return.txt")"
+# WP-605, rule 6 of 12.12: right after «Дальше:» comes whose move it is, «вы» or «я».
+run_clarity nowho "Что сделано?" "$(printf 'Правка внесена.\n\nДальше: правка внесена и слита.')"
+check "a line that starts with neither «вы» nor «я» becomes a remark" \
+  "$(grep -q 'не сказала, чей ход' "$TMP/nowho/proj/.claude/state/next-turn-remarks-nowho" 2>/dev/null && echo yes || echo no)" \
+  "$(cat "$TMP/nowho/proj/.claude/state/next-turn-remarks-nowho" 2>/dev/null)"
+run_clarity vyplace "Что дальше?" "$(printf 'Сессия закрыта.\n\nДальше: вы, в новой беседе на РП-5: сказать первой фразой «РП-5 Ф2» - сессия РП-5 закрыта.')"
+check "«вы, <место>: …» is a valid start" \
+  "$(grep -q 'не сказала, чей ход' "$TMP/vyplace/proj/.claude/state/next-turn-remarks-vyplace" 2>/dev/null && echo no || echo yes)" \
+  "$(cat "$TMP/vyplace/proj/.claude/state/next-turn-remarks-vyplace" 2>/dev/null)"
+run_clarity bold "Что дальше?" "$(printf 'Готово.\n\nДальше: **вы**: решить, что дальше - правка внесена; я предлагаю замер.')"
+check "«**вы**» with emphasis is a valid start" \
+  "$(grep -q 'не сказала, чей ход' "$TMP/bold/proj/.claude/state/next-turn-remarks-bold" 2>/dev/null && echo no || echo yes)" \
+  "$(cat "$TMP/bold/proj/.claude/state/next-turn-remarks-bold" 2>/dev/null)"
+# Review of #487: the word-boundary case, «я», peer turns, the seventh detector line, the return cleanup.
+run_clarity donew "Что сделано?" "$(printf 'Готово.\n\nДальше: выполнено, проверено тестом.')"
+check "«выполнено» (starts with the letters вы) is not «вы»" \
+  "$(grep -q 'не сказала, чей ход' "$TMP/donew/proj/.claude/state/next-turn-remarks-donew" 2>/dev/null && echo yes || echo no)" \
+  "$(cat "$TMP/donew/proj/.claude/state/next-turn-remarks-donew" 2>/dev/null)"
+run_clarity iline "Что дальше?" "$(printf 'Запустил прогон.\n\nДальше: я: после прогона (задача 7) вернусь с итогом.')"
+check "«я: …» is a valid start" \
+  "$(grep -q 'не сказала, чей ход' "$TMP/iline/proj/.claude/state/next-turn-remarks-iline" 2>/dev/null && echo no || echo yes)" \
+  "$(cat "$TMP/iline/proj/.claude/state/next-turn-remarks-iline" 2>/dev/null)"
+run_wrapper nowhopeer "$(printf 'Готово.\n\nДальше: правка внесена.')" thread-9 peer
+check "no who-remark for a peer turn" \
+  "$([ ! -e "$TMP/nowhopeer/proj/.claude/state/next-turn-remarks-thread-9" ] && echo yes || echo no)" \
+  "$(cat "$TMP/nowhopeer/proj/.claude/state/next-turn-remarks-thread-9" 2>/dev/null)"
+check "a returned Codex «nothing needed» leaves no who-remark either" \
+  "$(grep -q 'не сказала, чей ход' "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null && echo no || echo yes)" \
+  "$(cat "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null)"
+write_transcript "$TMP/seventh.jsonl" "Что сделано?" "$(printf 'Готово.\n\nДальше: правка внесена.')"
+check "the detector prints the line without «вы»/«я» as its seventh line" \
+  "$([ "$(STYLE_CONTEXT=direct python3 "$HOOKS/a12-next-block.py" "$TMP/seventh.jsonl" | sed -n '7p')" = "правка внесена." ] && echo yes || echo no)" \
+  "$(STYLE_CONTEXT=direct python3 "$HOOKS/a12-next-block.py" "$TMP/seventh.jsonl")"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

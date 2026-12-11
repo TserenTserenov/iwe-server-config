@@ -587,7 +587,7 @@ fi
 # Наличие и непустота строки «Дальше:» (A12, пак правило 6) — не её ясность
 # (двусмысленность проверяется выборочным чтением, не лексиконом; сигнал
 # «нет обращения к пилоту» снят в Ф6, 23.10.2026) и не истинность (РП-603).
-# Warn-only, в BLOCKABLE не входят: a12-next-block.py печатает ровно пять
+# Warn-only, в BLOCKABLE не входят: a12-next-block.py печатает ровно семь
 # строк (пусто = нет сигнала), не ломает ход при сбое. Третья строка —
 # A12_NEXT_UNNAMED_LAUNCHER: «следующая сессия ...» без названного запускающего
 # (РП-605 Ф6, 30.10.2026, разрешение пилота). Четвёртая — A12_NEXT_PLACE_THIS_CHAT:
@@ -596,13 +596,16 @@ fi
 # block text below (РП-605 Ф6, review 05.11): remember the crash separately.
 A12_NEXT_FAILED=
 A12_NEXT_RESULT=$(python3 "$(dirname "${BASH_SOURCE[0]}")/a12-next-block.py" "$TRANSCRIPT_PATH" 2>/dev/null) \
-  || { A12_NEXT_FAILED=1; A12_NEXT_RESULT=$(printf '\n\n\n\n\n\n'); }
+  || { A12_NEXT_FAILED=1; A12_NEXT_RESULT=$(printf '\n\n\n\n\n\n\n'); }
 A12_NEXT_MISSING_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '1p')
 A12_NEXT_EMPTY_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '2p')
 A12_NEXT_UNNAMED_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '3p')
 A12_NEXT_THIS_CHAT_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '4p')
 A12_NEXT_NO_WAKE_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '5p')
 A12_NEXT_NO_WAKE_KIND=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '6p')
+# Seventh signal (РП-605, rule 6 of 12.12.2026, pilot's word): the line starts with neither «вы» nor «я».
+A12_NEXT_NO_WHO_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '7p')
+[ -n "$A12_NEXT_NO_WHO_LINE" ] && echo "$TIMESTAMP | $AGENT | A12_NEXT_NO_WHO | next-line-not-vy-or-ya | $(redact "$A12_NEXT_NO_WHO_LINE")" >> "$LOG_FILE" 2>/dev/null || true
 # Fifth signal (РП-605 Ф7, 24.11.2026, pilot permission): "Дальше: я ..." with no unfinished
 # background task and no alarm in the transcript. Always logged; not in BLOCKABLE. Since
 # РП-605 Ф9 (26.11.2026, pilot "делайте все") it also reaches the agent, see the block below.
@@ -622,7 +625,7 @@ A12_NEXT_NO_WAKE_KIND=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '6p')
 A12_RETURN_PENDING=0
 A12_AGENT_RETURN=""
 A12_MISSING_REMARK_PENDING=0
-A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Каждый ответ пилоту заканчивается одной строкой «Дальше: кто[, где]: что» в одном из трёх состояний: выполнено, нужно действие (чьё и какое), идёт фоновая работа. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
+A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Каждый ответ пилоту заканчивается одной строкой «Дальше:», и сразу после неё стоит, чей ход: «вы: <действие> - после этого я <что сделаю>» (выполненная работа: «вы: решить, что дальше - <что> выполнено; я предлагаю <шаг>») или «я: …» только при запущенной задаче. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
 # Every exit that does not send the answer back for a rewrite goes through here, so the
 # missing-line remark is stored only when nobody already asked this turn to add the line
 # (WP-592 F6 review: a block text that asks for «Дальше:» plus this remark nagged twice).
@@ -690,13 +693,16 @@ if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   elif [ "$A12_REMARKS_ON" = 1 ] && [ "$A12_NO_WAKE_AS_REMARK" = 1 ]; then
     # A step that waits for the pilot's word or a later session is a "вы" line mislabelled "я":
     # no second block, only a hint for the next turn.
-    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» начиналась с «я», но шаг ждёт слова пилота или следующей сессии, а ничего не запущено. Так пиши: «вы: сказать X, после этого я Y» или «следующая сессия по РП-N начнётся с …, запустит её …». «Я» только при запущенной задаче или будильнике. Пилоту об этом не пиши." || true
+    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» начиналась с «я», но шаг ждёт слова пилота или следующей сессии, а ничего не запущено. Так пиши: «вы: сказать X - после этого я Y» или «вы, в новой беседе на РП-N: сказать первой фразой «…»». «Я» только при запущенной задаче или будильнике. Пилоту об этом не пиши." || true
   fi
   if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_THIS_CHAT_LINE" ]; then
     next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» назвала шаг «здесь» или «в этом чате». Пиши место, только если это не этот чат. Если сессия уже закрыта, из неё ничего не публикуется: доступное сделай до закрытия, а то, что осталось, называй как «вы, в новой беседе по РП-N: сказать …». Пилоту об этом не пиши." || true
   fi
   # WP-592 F6: a missing "Дальше:" line was journal-only for every agent; stored at exit.
   [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_MISSING_LINE" ] && A12_MISSING_REMARK_PENDING=1
+  if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_NO_WHO_LINE" ]; then
+    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» не сказала, чей ход: после «Дальше:» сразу «вы» или «я». Ход за пилотом — «вы: <действие> - после этого я <что сделаю>»; работа выполнена — тоже «вы: решить, что дальше - <что> выполнено; я предлагаю <шаг>»; «я: …» — только при запущенной задаче. Пилоту об этом не пиши." || true
+  fi
   # WP-592 F6 (12.12, pilot's live Codex case): «Дальше: … от вас ничего не требуется» while the
   # same reply says a pull request is still a draft / ready for review, i.e. not merged.
   A12_FALSE_NOTHING=0
@@ -735,7 +741,7 @@ print("yes" if nothing and open_pr else "no")' 2>/dev/null)" = yes ]; then
         # Only the «Дальше:» remarks this return replaces; other remarks stay for the next turn.
         _RF=$(next_turn_remark_file "$COUNT_DIR" "$SESSION_ID")
         if [ -f "$_RF" ]; then
-          { grep -v -e 'ничего не требуется, а запрос' -e 'начиналась с «я»' "$_RF" > "$_RF.tmp.$$" || true; } 2>/dev/null
+          { grep -v -e 'ничего не требуется, а запрос' -e 'начиналась с «я»' -e 'не сказала, чей ход' "$_RF" > "$_RF.tmp.$$" || true; } 2>/dev/null
           if [ -s "$_RF.tmp.$$" ]; then mv -f "$_RF.tmp.$$" "$_RF"; else rm -f "$_RF.tmp.$$" "$_RF"; fi
         fi
       fi

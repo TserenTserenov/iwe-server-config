@@ -31,20 +31,20 @@ from pathlib import Path
 A12_MARKER = "**A12 (БЛОКИРУЮЩЕЕ, все агенты, любая сессия)**"
 CORE_CLAUSES = {
     "one line per turn": "одной на весь ход, в конце последнего сообщения",
-    "line format": "Запись «кто[, где]: что»",
+    "line format": "Два варианта, чей ход: «вы» или «я»",
     "two readings fail": "два прочтения — нарушение",
     "pointer names the register list": "(полный текст — пак, регистр 6)",
 }
 PACK_FILE = "PACK-digital-platform/pack/digital-platform/02-domain-entities/communication-style-base.md"
 PACK_CLAUSES = {
     "6.1 one line per turn": "**6.1 Одна строка на ход.**",
-    "6.2 who/where/what": "**6.2 Шаг записывают «кто[, где]: что».**",
+    "6.2 whose move": "**6.2 Два варианта: «вы» или «я».**",
     "6.3 place": "**6.3 Где - только если не этот чат.**",
     "6.5 closed session": "**6.5 Закрытая сессия.**",
 }
 # Phrases that prove the hook delivered the rule and the ontology rule.
 DELIVERED = {
-    "next-step rule": "Шаг записывают «кто[, где]: что»",
+    "next-step rule": "Два варианта: «вы» или «я»",
     "ontology rule": "Онтологическая чистота: не смешивать роды",
 }
 # Only the PACK-rhetoric dispatcher adds the author layer S1; the snapshot never

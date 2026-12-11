@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A12-next-block detector (РП-605 Ф1, 22.10.2026).
 
-Five independent warn-only signals about the mandatory "Дальше:" line (A12,
+Six independent warn-only signals about the mandatory "Дальше:" line (A12,
 pack `communication-style-base.md` rule 6), one per output line so a caller
 can tell "no signal" from "detector found nothing to say" by line count:
 
@@ -16,11 +16,14 @@ can tell "no signal" from "detector found nothing to say" by line count:
   A12_NEXT_I_NO_WAKE           the line starts with "я" but the transcript holds no
                                unfinished background task and no wake-up alarm
                                (added 24.11.2026, pilot permission, journal mode).
+  A12_NEXT_NO_WHO              the line does not start with "вы" or "я": rule 6 has
+                               two forms only, whose move it is (pilot 12.12.2026;
+                               done work is "вы: решить, что дальше - … выполнено").
 
 The former A12_NEXT_NO_PILOT_ADDRESSEE signal was removed in РП-605 Ф6
-(23.10.2026): rule 6 now asks "who and when takes the next step", and a line
-like "следующая сессия по РП-511 начнётся с ..." legitimately has no
-addressee wording. Ambiguity is checked by sampling, not by a lexicon.
+(23.10.2026). Since 12.12.2026 every line starts with «вы» or «я»
+(A12_NEXT_NO_WHO); a later session is written «вы, в новой беседе на РП-N: …».
+Ambiguity beyond that is checked by sampling, not by a lexicon.
 
 Reuses the transcript-walk helpers from a12-unsolicited-close.py (_rows,
 role/content extraction) instead of a third copy of the same JSONL parsing --
@@ -302,6 +305,18 @@ CONDITIONAL_RE = re.compile(
 YOU_STEP_BEFORE_RE = re.compile(r"(?:^|[;.]\s*)(?:\d+[.)]\s*)?\**вы\**\s*[,:\-—]", re.IGNORECASE)
 
 
+# Rule 6 (12.12.2026): right after "Дальше:" comes whose move it is, "вы" or "я"; a place for "вы"
+# follows a comma ("вы, в новой беседе на РП-N: …"). Emphasis or quotes around the word are allowed
+# (*вы*, _вы_, «вы», `вы`); "_" is a word character, so the end is "not a letter or digit", not \b.
+# A numbered start ("1) вы: …") is a violation: rule 6.4 puts the numbering after "вы:".
+WHO_START_RE = re.compile(r"^[*_\s«\"`]*(?:вы|я)(?![^\W_])", re.IGNORECASE)
+
+
+def no_who_line(next_line):
+    """The line when it does not start with "вы" or "я", else None."""
+    return None if WHO_START_RE.match(next_line) else next_line
+
+
 def no_wake_kind(no_wake_line):
     """"COND" for a step that waits for the pilot or a later session, "FREE" otherwise, "" for none."""
     if not no_wake_line:
@@ -313,35 +328,38 @@ def no_wake_kind(no_wake_line):
 
 
 def detect(path):
-    """Returns (missing, empty_content_line, unnamed_launcher_line, this_chat_line, i_no_wake_line)."""
+    """Returns (missing, empty_content_line, unnamed_launcher_line, this_chat_line, i_no_wake_line,
+    no_who_line)."""
     # Rule 6 covers replies to the pilot only. A peer's turn in a peer
     # session is addressed to the writer, so no signal applies there
     # (style-check-text.sh sets STYLE_CONTEXT=peer for peer adapters).
     if os.environ.get("STYLE_CONTEXT") == "peer":
-        return False, None, None, None, None
+        return False, None, None, None, None, None
     rows = list(_a12._rows(path))
     tail = final_assistant_lines(rows)
     next_line = next((m.group(1) for ln in tail if (m := NEXT_LINE_RE.match(ln))), None)
     if next_line is None:
-        return not shown_before_guard_feedback(rows), None, None, None, None
+        return not shown_before_guard_feedback(rows), None, None, None, None, None
     if not LETTER_RE.search(next_line):
-        return False, next_line, None, None, None
+        return False, next_line, None, None, None, None
     return (
         False,
         None,
         unnamed_launcher_line(next_line),
         this_chat_place_line(next_line),
         i_without_wake_line(next_line, rows),
+        no_who_line(next_line),
     )
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: a12-next-block.py <transcript.jsonl>")
-    missing, empty_content_line, unnamed_line, this_chat_line, no_wake_line = detect(sys.argv[1])
+    missing, empty_content_line, unnamed_line, this_chat_line, no_wake_line, no_who = detect(sys.argv[1])
     print("MISSING" if missing else "")
     print(empty_content_line or "")
     print(unnamed_line or "")
     print(this_chat_line or "")
     print(no_wake_line or "")
     print(no_wake_kind(no_wake_line))  # sixth line: "COND" / "FREE" / empty
+    print(no_who or "")  # seventh line: the line when it starts with neither "вы" nor "я"

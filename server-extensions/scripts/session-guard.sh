@@ -10447,7 +10447,7 @@ EOF
   return 0
 }
 
-_claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON to exclude]
+_claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON to exclude]; 3 if a required fetch failed
   local semaphore="$1" excluded_json="${2:-[]}" entry repo_name commit_sha repo_dir fetched=""
   local nc_excluded_count
   jq -e 'type == "array" and all(.[]; type == "string")' <<<"$excluded_json" >/dev/null 2>&1 \
@@ -10496,7 +10496,7 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
         || { echo "Session CLOSE: claimed repo не имеет origin: $repo_name" >&2; return 1; }
       timeout 10 git -C "$repo_dir" fetch --quiet origin \
         '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null \
-        || { echo "Session CLOSE: свежий origin/main не получен для claimed repo: $repo_name" >&2; return 1; }
+        || { echo "Session CLOSE: свежий origin/main не получен для claimed repo: $repo_name" >&2; return 3; }
       fetched="${fetched}${repo_dir}"$'\n'
     fi
     if _publication_receipt_tool verify "$semaphore" "$repo_dir" "$repo_name" "$commit_sha" \
@@ -12580,11 +12580,11 @@ PY
   printf '%s %s\n' "$current_sha" "$delivery_mode"
 }
 
-_prepared_skipped_push_has_publish_proof() {  # <semaphore> <worktree>
+_prepared_skipped_push_has_publish_proof() {  # <semaphore> <worktree>; 3 if a required refresh failed
   local semaphore="$1" worktree="$2" remote
   timeout 10 git -C "$worktree" fetch --quiet origin \
-    '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null || return 1
-  remote=$(git -C "$worktree" rev-parse --verify 'refs/remotes/origin/main^{commit}') || return 1
+    '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null || return 3
+  remote=$(git -C "$worktree" rev-parse --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) || return 3
   # A checkout receipt may stand in for the frozen-set proof only while
   # the checkout still matches that set.
   _prepared_source_set_has_publish_proof "$semaphore" "$worktree" || {
@@ -12592,6 +12592,14 @@ _prepared_skipped_push_has_publish_proof() {  # <semaphore> <worktree>
       && _receipt_checkout_has_publish_proof "$semaphore" "$worktree" "$remote"
   } || return 1
   _claimed_commits_have_publish_proof "$semaphore"
+}
+
+_prepared_retry_delivery_failure_message() {  # <identity check failure status>
+  case "$1" in
+    2) echo "Доставка коммитов и заявок не подтверждена. Повторите публикацию через раннер, затем запустите Quick Close снова." ;;
+    3) echo "Не удалось обновить основную ветку для проверки доставки. Проверьте соединение и доступ к репозиторию, затем повторите Quick Close." ;;
+    *) return 1 ;;
+  esac
 }
 
 # WP-530 Ф61 G5: the PREPARED snapshot answers two different questions that
@@ -12632,6 +12640,7 @@ _prepared_source_worktree_unchanged() {  # <semaphore> <worktree>
 }
 
 _prepared_source_identity_matches() {  # <semaphore> <worktree>; prints prior-delivery for a proof-only retry
+  # 1: identity mismatch, 2: publication proof missing, 3: required refresh failed.
   local semaphore="$1" worktree="$2" expected_head expected_common
   local expected_base expected_commits expected_claims terminal_kind terminal_ref terminal_sha
   local expected_origin expected_target actual_common actual_commits actual_claims actual_terminal actual_origin
@@ -12668,8 +12677,10 @@ _prepared_source_identity_matches() {  # <semaphore> <worktree>; prints prior-de
     [ "$retry_sha" = "$actual_terminal" ] || return 1
     if [ "$retry_delivery" = "prior-delivery" ]; then
       _prepared_skipped_push_has_publish_proof "$semaphore" "$worktree" >/dev/null || {
-        echo "PREPARED: отправку пропустили, прежняя доставка коммитов и заявок не подтверждена" >&2
-        return 1
+        case $? in
+          3) return 3 ;;
+          *) return 2 ;;
+        esac
       }
       [ "$(_terminal_proof_snapshot_sha "$terminal_kind" "$terminal_ref" || true)" = "$actual_terminal" ] || return 1
       printf '%s\n' "$retry_delivery"
@@ -12820,8 +12831,12 @@ _range_commits_have_publish_proof() {  # <worktree> <fresh remote OID> <excluded
 _prepared_worktree_removal_proof() {  # <semaphore> <worktree>: a copy that left its PREPARED snapshot holds only delivered work
   local semaphore="$1" worktree="$2" remote head branch tip
   _prepared_source_identity_matches "$semaphore" "$worktree" >/dev/null || {
-    echo "Session CLOSE: PREPARED identity (repo/range/claims/terminal) не совпадает" >&2
-    _prepared_source_identity_explain "$semaphore" "$worktree"; return 1; }
+    _prepared_retry_delivery_failure_message "$?" >&2 || {
+      echo "Session CLOSE: PREPARED identity (repo/range/claims/terminal) не совпадает" >&2
+      _prepared_source_identity_explain "$semaphore" "$worktree"
+    }
+    return 1
+  }
   [ -n "$(_prepared_worktree_status_sha "$semaphore" "$worktree" || true)" ] || {
     echo "Session CLOSE: рабочая копия не чиста (изменённые, неотслеживаемые или игнорируемые файлы) или её состояние не читается" >&2; return 1; }
   timeout 10 git -C "$worktree" fetch --quiet origin \
@@ -13866,9 +13881,10 @@ _close_delivery_and_transition() {
         delivery_state="published"
         echo "⚠️  session-guard: PREPARED-снимок закрыт ВРУЧНУЮ (--abandon-prepared), без криптографического proof доставки. Коммиты: ${ABANDON_SOURCE_COMMITS[*]}${ABANDON_ATTEST_CLAIMS[*]:+; дополнительные заявки: ${ABANDON_ATTEST_CLAIMS[*]}}. close_publish_proof=manual-abandon-attestation/v1 в семафоре — постоянный видимый в аудите след." >&2
       else
-        local retry_delivery
+        local retry_delivery retry_message
         retry_delivery=$(_prepared_source_identity_matches "$SEM_FILE" "$CLOSING_WORKTREE") \
-          || { _prepared_source_identity_explain "$SEM_FILE" "$CLOSING_WORKTREE"
+          || { retry_message=$(_prepared_retry_delivery_failure_message "$?") && fail "$retry_message" 7
+               _prepared_source_identity_explain "$SEM_FILE" "$CLOSING_WORKTREE"
                fail "close retry: PREPARED source/head/scope/terminal snapshot изменился; push запрещён" 7; }
         # WP-530 Ф61 G5: a copy that moved away from its PREPARED snapshot
         # (live case WP-600: reset to origin/main and reused for other work)
@@ -13893,9 +13909,9 @@ _close_delivery_and_transition() {
         fi
         timeout 10 git -C "$CLOSING_WORKTREE" fetch --quiet origin \
           '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null \
-          || fail "close: isolate-push завершился, но fresh origin/main proof не получен" 7
+          || fail "$(_prepared_retry_delivery_failure_message 3)" 7
         remote_main_sha=$(git -C "$CLOSING_WORKTREE" rev-parse --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) \
-          || fail "close: remote main SHA после isolate-push не читается" 7
+          || fail "$(_prepared_retry_delivery_failure_message 3)" 7
         _record_publication_receipts "$SEM_FILE" "$CLOSING_WORKTREE" "$GOV_REPO" "$remote_main_sha" \
           || echo "WARN: receipt v2 unavailable; retaining legacy publication proof" >&2
         if [ "$prepared_worktree_drifted" -eq 1 ]; then
@@ -13908,8 +13924,12 @@ _close_delivery_and_transition() {
             || _prepared_source_set_has_publish_proof "$SEM_FILE" "$CLOSING_WORKTREE" \
             || fail "close: не каждый PREPARED source commit доказан fresh origin/main exact OID или итоговым tree proof (нет доказательства доставки -- если содержимое доставлено, а более поздняя легитимная замена тех же строк ломает byte-exact proof, разбери вручную и рассмотри close --abandon-prepared)" 7
         fi
-        _claimed_commits_have_publish_proof "$SEM_FILE" \
-          || fail "close: additional note-commit claim не имеет publish proof" 7
+        _claimed_commits_have_publish_proof "$SEM_FILE" || {
+          if [ "$?" -eq 3 ]; then
+            fail "$(_prepared_retry_delivery_failure_message 3)" 7
+          fi
+          fail "close: additional note-commit claim не имеет publish proof" 7
+        }
         verified_json=$(_unique_record_field "$SEM_FILE" close_delivery_source_commits || true)
         source_status=$(_unique_record_field "$SEM_FILE" close_delivery_source_status_sha256 || true)
         terminal_sha=$(_unique_record_field "$SEM_FILE" close_delivery_terminal_sha256 || true)
@@ -13935,7 +13955,7 @@ _close_delivery_and_transition() {
         else
           _prepared_source_snapshot_matches "$SEM_FILE" "$CLOSING_WORKTREE" \
             || _prepared_worktree_removal_proof "$SEM_FILE" "$CLOSING_WORKTREE" \
-            || fail "close retry: рабочая копия ушла от PREPARED-снимка после PUBLISHED и не доказано, что в ней только доставленное (причина выше); не удаляю, .open сохранён" 7
+            || fail "Повтор закрытия остановлен перед удалением рабочей копии. Причина указана выше. Сессия остаётся открытой." 7
         fi
         # Keep source-relative publication helpers in their original cwd until
         # proof is complete, then leave the directory before removing it.

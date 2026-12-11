@@ -52,7 +52,7 @@ run_hook() { # $1 id, $2 rows expression, rest: extra env
   mkdir -p "$TMP/$id/home" "$TMP/$id/proj"
   make_transcript "$TMP/$id/t.jsonl" "$expr"
   printf '{"transcript_path":"%s","session_id":"%s"}' "$TMP/$id/t.jsonl" "$id" \
-    | env HOME="$TMP/$id/home" CLAUDE_PROJECT_DIR="$TMP/$id/proj" STYLE_ENFORCE_BLOCK=1 "$@" bash "$HOOK" 2>/dev/null
+    | env HOME="$TMP/$id/home" CLAUDE_PROJECT_DIR="$TMP/$id/proj" STYLE_ENFORCE_BLOCK=1 IWE_STYLE_DEFER_REMARK=0 "$@" bash "$HOOK" 2>/dev/null
 }
 
 # (1) reply had the line
@@ -98,7 +98,7 @@ printf 'import sys\nsys.exit(1)\n' > "$TMP/broken/hooks/a12-next-block.py"
 mkdir -p "$TMP/broken/home" "$TMP/broken/proj"
 make_transcript "$TMP/broken/t.jsonl" '[U("Проверь."), A(WITH_NEXT)]'
 out=$(printf '{"transcript_path":"%s","session_id":"broken"}' "$TMP/broken/t.jsonl" \
-  | env HOME="$TMP/broken/home" CLAUDE_PROJECT_DIR="$TMP/broken/proj" STYLE_ENFORCE_BLOCK=1 bash "$TMP/broken/hooks/response-clarity-hook.sh" 2>/dev/null)
+  | env HOME="$TMP/broken/home" CLAUDE_PROJECT_DIR="$TMP/broken/proj" STYLE_ENFORCE_BLOCK=1 IWE_STYLE_DEFER_REMARK=0 bash "$TMP/broken/hooks/response-clarity-hook.sh" 2>/dev/null)
 reason=$(printf '%s' "$out" | jq -r '.reason // empty')
 check "crashed detector -> asks for exactly one line" \
   "$([[ "$reason" == *"ровно одна строка"* && "$reason" != *"в этом ответе её не пиши"* ]] && echo yes || echo no)" "$reason"
@@ -107,7 +107,7 @@ check "crashed detector -> asks for exactly one line" \
 out=$(run_hook active '[U("Проверь."), A(WITH_NEXT), FB(), A(NO_NEXT)]' IWE_DUMMY=1)
 mkdir -p "$TMP/active2/home" "$TMP/active2/proj"
 out=$(printf '{"transcript_path":"%s","session_id":"active2","stop_hook_active":true}' "$TMP/active/t.jsonl" \
-  | env HOME="$TMP/active2/home" CLAUDE_PROJECT_DIR="$TMP/active2/proj" STYLE_ENFORCE_BLOCK=1 bash "$HOOK" 2>/dev/null)
+  | env HOME="$TMP/active2/home" CLAUDE_PROJECT_DIR="$TMP/active2/proj" STYLE_ENFORCE_BLOCK=1 IWE_STYLE_DEFER_REMARK=0 bash "$HOOK" 2>/dev/null)
 check "stop_hook_active=true does not block" "$([[ "$out" != *block* ]] && echo yes || echo no)" "$out"
 
 echo "a12-next-after-block: pass=$PASS fail=$FAIL"
