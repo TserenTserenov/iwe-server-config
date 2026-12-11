@@ -203,7 +203,9 @@ def hot_rules(memory: Path) -> tuple[int, list[tuple[str, str]], list[str], list
             unreadable.append(path.name)
             continue
         if fields.get("horizon") == "hot" and fields.get("status") == "active":
-            if instruction_scan is None or instruction_scan.findings(fields.get("description", "")):
+            # The name is printed too, so it is scanned with the description (the sync does the same).
+            if instruction_scan is None or instruction_scan.findings(
+                    f"{fields.get('name', '')} {fields.get('description', '')}"):
                 commanding.append(path.name)
                 continue
             name = unframed(fields.get("name") or path.stem)
