@@ -26,14 +26,33 @@ What it does, in order (any failure stops the run and is reported, nothing is fo
    change), MEMORY.md is rebuilt, commits go in batches through the PD-memory
    pre-commit hook, then push. A push rejected because another host pushed first
    discards this run's commits and repeats the run on the fresh branch (3 attempts).
+   An update keeps the owner fields of the note in PD-memory (horizon, status,
+   superseded_by): the draft neither raises nor lowers them.
 State (source -> id, hashes) lives outside the repository, per host. A run writes its
 rows to a pending file before the push and into the state after it; rows of a run that
-died after its push are kept when the note upstream matches them exactly.
+died after its push are kept when the note upstream matches them exactly. A completed
+run also writes conflicts.csv: notes changed in PD-memory since the last sync, with the
+hashes the human saw in the report.
+
+Accepting the PD-memory version (--accept-upstream NAME... or --accept-upstream-all):
+only conflicts of this host from the last completed run. Under the same lock, after the
+same precheck, the draft and the note are read again; if either differs from what the
+conflict recorded, the note stays in conflict. Otherwise the draft takes the body, the
+description and the owner fields of the note, so draft and PD-memory agree, and the
+state records both. Nothing is committed: PD-memory already holds this version. The
+replaced draft is kept in the state folder (accepted-backup/), since the memory folder
+has no history. A note removed or renamed in PD-memory is a conflict of its own kind:
+it is not accepted, the human restores the note or deletes the draft.
+
+The machine label is kept in ~/.config/iwe/pd-memory-host (created from the network
+name on the first run), so a renamed machine keeps its own notes.
 
 Usage: sync_agent_memory.py --src DIR [--repo DIR] [--host NAME] [--state DIR]
                             [--canon-dir DIR] [--batch N] [--dry-run] [--once-a-day]
+                            [--agent NAME] [--wp REF]
+                            [--accept-upstream NAME]... [--accept-upstream-all]
 Exit: 0 when the run completed (even with skipped notes) or another run holds the
-lock, 1 when it stopped.
+lock, 1 when it stopped or a conflict was not accepted.
 """
 import argparse
 import csv
@@ -55,7 +74,16 @@ import personal_scan  # noqa: E402
 
 INDEX_NAMES = {"MEMORY.md", "MEMORY-warm.md"}
 STATE_FIELDS = ["source", "src_sha", "id", "note_path", "note_sha", "adopted"]
+CONFLICT_FIELDS = ["source", "src_sha", "note_path", "note_sha", "kind"]
+CHANGED_UPSTREAM = "changed_upstream"
+MISSING_UPSTREAM = "missing_upstream"
+HOST_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 COMPARED_FIELDS = ("name", "description", "type")
+# Set by the memory owner in PD-memory; an update from the draft keeps them.
+OWNER_FIELDS = ("horizon", "status", "superseded_by")
+# What the draft takes from PD-memory when the owner's version is accepted.
+ACCEPTED_FIELDS = ("name", "description", "type") + OWNER_FIELDS
+QUOTED_FIELDS = {"name", "description"}
 PUSH_ATTEMPTS = 3
 SOURCE_REF = re.compile(r'^source:.*\bref: "((?:[^"\\]|\\.)*)"', re.M)
 
@@ -65,28 +93,53 @@ def sha(text: str) -> str:
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check)
+    # English messages whatever the locale: a rejected push is recognised by its text.
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check,
+                          env={**os.environ, "LC_ALL": "C"})
 
 
 def iwe_root() -> Path:
     return Path(os.environ.get("IWE_ROOT", Path.home() / "IWE"))
 
 
-def load_state(path: Path) -> dict:
+def load_state(path: Path, fields: list[str] = STATE_FIELDS) -> dict:
     if not path.exists():
         return {}
     with path.open(newline="") as fh:
-        return {row["source"]: {f: row.get(f) or "" for f in STATE_FIELDS} for row in csv.DictReader(fh)}
+        return {row["source"]: {f: row.get(f) or "" for f in fields} for row in csv.DictReader(fh)}
 
 
-def save_state(path: Path, state: dict) -> None:
+def save_state(path: Path, state: dict, fields: list[str] = STATE_FIELDS) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     with tmp.open("w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=STATE_FIELDS)
+        w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         w.writerows(state.values())
     tmp.replace(path)
+
+
+def host_label(path: Path) -> str:
+    """The machine label kept in a file, created from the network name on the first run.
+
+    The label goes into state paths, source keys (host:file) and commit messages, so only
+    letters, digits, dot, dash and underscore are accepted; otherwise the network name is used.
+    """
+    network_name = socket.gethostname().split(".")[0]
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        if lines and HOST_LABEL.fullmatch(lines[0].strip()):
+            return lines[0].strip()
+        if not lines or not lines[0].strip():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(network_name + "\n", encoding="utf-8")
+        else:
+            print(f"pd-memory sync: machine label in {path} is not usable, the network name is used",
+                  file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"pd-memory sync: machine label file unavailable ({type(exc).__name__}), the network name is used",
+              file=sys.stderr)
+    return network_name
 
 
 def secret_ids(text: str) -> list[str]:
@@ -124,10 +177,41 @@ def existing_notes(repo: Path) -> dict[str, list[dict]]:
     return found
 
 
+def with_owner_fields(fields: dict, note_fm: dict) -> dict:
+    return dict(fields, **{k: note_fm[k] for k in OWNER_FIELDS if note_fm.get(k)})
+
+
+def draft_from_note(draft_text: str, note_text: str) -> str:
+    """The draft with the body, description and owner fields of the PD-memory note; its own header lines stay."""
+    m = re.match(r"^---\n(.*?)\n---\n?", draft_text, re.S)
+    if not m:
+        raise ValueError("draft has no frontmatter")
+    header = m.group(1)
+    note_fm, note_body = mig.split_frontmatter(note_text)
+    for key in ACCEPTED_FIELDS:
+        if not note_fm.get(key):
+            continue
+        value = note_fm[key]
+        line = f"{key}: {mig.yaml_str(value) if key in QUOTED_FIELDS else value}"
+        pattern = re.compile(rf"^{key}:.*$", re.M)
+        found = pattern.search(header)
+        if found and re.match(r"\n[ \t]", header[found.end():]):
+            # A value spread over several lines (description: >) cannot be replaced by one line safely.
+            raise ValueError(f"draft field {key} spans several lines; edit the draft by hand")
+        header = pattern.sub(lambda _m: line, header, count=1) if found else f"{header}\n{line}"
+    return f"---\n{header}\n---\n{note_body}"
+
+
+def same_value(note_value: str, draft_value: str) -> bool:
+    # Notes written before 11.12.2026 may hold one extra escaping layer (the old reader kept the
+    # draft's escapes and render added its own); such a note still equals its draft.
+    return note_value == draft_value or re.sub(r'\\(["\\])', r"\1", note_value) == draft_value
+
+
 def same_content(fields: dict, description: str, body: str, note_text: str) -> bool:
     fm, note_body = mig.split_frontmatter(note_text)
     mine = {"name": fields["name"], "description": description, "type": fields["type"]}
-    return (all(unescape(fm.get(k, "")) == mine[k] for k in COMPARED_FIELDS)
+    return (all(same_value(fm.get(k, ""), mine[k]) for k in COMPARED_FIELDS)
             and note_body.strip() == body.strip())
 
 
@@ -187,6 +271,9 @@ class Run:
         self.pending_file = args.state / "state.pending.csv"
         # Exact hashes of commits this program made and has not pushed yet: only these may be discarded.
         self.commits_file = args.state / "unpushed-commits"
+        # Notes changed in PD-memory since the last sync, as the last completed run saw them.
+        self.conflicts_file = args.state / "conflicts.csv"
+        self.conflicts: dict[str, dict] = {}
         self.last_commit = ""
         self.expected_head = ""
         self.state = load_state(self.state_file)
@@ -248,12 +335,18 @@ class Run:
         target = self.repo / row["note_path"]
         current = target.read_text(encoding="utf-8") if target.exists() else ""
         if sha(current) != row["note_sha"]:
-            self.report["conflict"].append(f"{path.name} -> {row['note_path']}: changed in PD-memory since last sync")
+            kind = CHANGED_UPSTREAM if target.exists() else MISSING_UPSTREAM
+            what = "changed in PD-memory since last sync" if target.exists() else \
+                "removed or renamed in PD-memory; restore it there or delete the draft"
+            self.report["conflict"].append(f"{path.name} -> {row['note_path']}: {what}")
+            self.conflicts[key] = {"source": key, "src_sha": sha(text), "note_path": row["note_path"],
+                                   "note_sha": sha(current), "kind": kind}
             return None
         old, _ = mig.split_frontmatter(current)
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        note = mig.render(fields, row["id"], description, self.args.host, key, False,
-                          version=int(old.get("version", "1")) + 1, created_at=old.get("created_at"), updated_at=now)
+        note = mig.render(with_owner_fields(fields, old), row["id"], description, self.args.host, key, False,
+                          version=int(old.get("version", "1")) + 1, created_at=old.get("created_at"), updated_at=now,
+                          agent=self.args.agent)
         return self.checked(path, target, note + body.lstrip("\n"), key, text, row["id"], "")
 
     def checked(self, path: Path, target: Path, note: str, key: str, text: str, note_id: str,
@@ -294,7 +387,8 @@ class Run:
             return self.link_or_conflict(path, key, text, fields, description, body)
         note_id = f"mem_{mig.new_ulid()}"
         target = self.repo / "notes" / f"{mig.slugify(fields['name'])}--{note_id}.md"
-        note = mig.render(fields, note_id, description, self.args.host, key, False) + body.lstrip("\n")
+        note = mig.render(fields, note_id, description, self.args.host, key, False,
+                          agent=self.args.agent) + body.lstrip("\n")
         return self.checked(path, target, note, key, text, note_id, "")
 
     def unchanged_since_read(self) -> bool:
@@ -315,7 +409,9 @@ class Run:
                        check=True, capture_output=True, text=True)
         paths = notes + ["MEMORY.md"]
         git(self.repo, "add", "--", "MEMORY.md")
-        msg = f"sync({self.args.host}): {len(batch)} notes from agent memory, batch {number} (WP-589 F29)"
+        msg = f"sync({self.args.host}): {len(batch)} notes from agent memory, batch {number}"
+        if self.args.wp:
+            msg += f" ({self.args.wp})"
         before = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         res = git(self.repo, "commit", "-q", "-m", msg, "--", *paths, check=False)
         if res.returncode != 0:
@@ -339,6 +435,7 @@ class Run:
         """One pass over the memory folder. Returns (stop reason, push was rejected)."""
         self.report = {"warning": self.warnings, "sent": [], "linked": [], "skipped": [], "quarantine": [],
                        "conflict": []}
+        self.conflicts = {}
         self.expected_head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         self.existing = existing_notes(self.repo)
         items = [p for p in (self.prepare(f, canon) for f in sorted(self.args.src.glob("*.md"))) if p]
@@ -393,12 +490,86 @@ class Run:
         for _ in range(PUSH_ATTEMPTS):
             stop, rejected = self.attempt(canon)
             if not rejected:
+                if not stop and not self.args.dry_run:
+                    save_state(self.conflicts_file, self.conflicts, CONFLICT_FIELDS)
                 return stop
             # Another host pushed first: drop this run's commits, take the fresh branch, run again.
             stop = self.precheck()
             if stop:
                 return stop
         return f"push rejected {PUSH_ATTEMPTS} times, commits discarded, next run retries"
+
+    def accept_upstream(self, names: list[str] | None) -> str | None:
+        """Let the draft take the PD-memory version of notes in conflict; names None means all of them."""
+        stop = self.precheck()
+        if stop:
+            return stop
+        self.expected_head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        conflicts = load_state(self.conflicts_file, CONFLICT_FIELDS)
+        prefix = f"{self.args.host}:"
+        wanted = sorted(s for s in conflicts if s.startswith(prefix)) if names is None else [prefix + n for n in names]
+        self.report = {"accepted": [], "refused": []}
+        for source in wanted:
+            reason = self.accept_one(source, conflicts.get(source))
+            name = source.split(":", 1)[1]
+            if reason:
+                self.report["refused"].append(f"{name}: {reason}")
+                continue
+            self.report["accepted"].append(name)
+            del conflicts[source]
+            save_state(self.conflicts_file, conflicts, CONFLICT_FIELDS)
+        refused = len(self.report["refused"])
+        return f"{refused} notes not accepted" if refused else None
+
+    def accept_one(self, source: str, conflict: dict | None) -> str | None:
+        if not conflict or conflict["kind"] != CHANGED_UPSTREAM:
+            return "no conflict of this kind in the last completed run"
+        row = self.state.get(source)
+        if not row or row["note_path"] != conflict["note_path"]:
+            return "sync state does not match the conflict"
+        draft = self.args.src / source.split(":", 1)[1]
+        tmp = draft.with_name(f".{draft.name}.accept")
+        try:
+            return self.replace_draft(source, conflict, row, draft, tmp)
+        except (OSError, UnicodeDecodeError) as exc:
+            return f"cannot read or write ({type(exc).__name__}); nothing accepted"
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"pd-memory accept: temporary file {tmp.name} left behind ({type(exc).__name__})",
+                      file=sys.stderr)
+
+    def replace_draft(self, source: str, conflict: dict, row: dict, draft: Path, tmp: Path) -> str | None:
+        target = self.repo / conflict["note_path"]
+        if not draft.is_file() or not target.is_file():
+            return "draft or note is missing"
+        text = draft.read_text(encoding="utf-8", errors="replace")
+        note = target.read_text(encoding="utf-8")
+        if sha(text) != conflict["src_sha"]:
+            return "draft changed after the conflict was reported; run the sync again"
+        if sha(note) != conflict["note_sha"]:
+            return "note changed in PD-memory after the conflict was reported; run the sync again"
+        if not self.unchanged_since_read():
+            return "the clone changed after it was read (another writer)"
+        try:
+            new_text = draft_from_note(text, note)
+        except ValueError as exc:
+            return str(exc)
+        # The memory folder keeps no history: the replaced draft is kept beside the sync state.
+        backup = self.args.state / "accepted-backup" / f"{draft.name}.{conflict['src_sha'][:12]}"
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.write_bytes(draft.read_bytes())
+        tmp.write_text(new_text, encoding="utf-8")
+        if sha(draft.read_text(encoding="utf-8", errors="replace")) != conflict["src_sha"]:
+            return "draft changed while accepting; nothing written"
+        tmp.replace(draft)
+        # Another writer may have replaced the draft right after us: the state then must not claim our text.
+        if sha(draft.read_text(encoding="utf-8", errors="replace")) != sha(new_text):
+            return "draft changed right after accepting; state left unchanged, run the sync again"
+        self.state[source] = dict(row, src_sha=sha(new_text), note_sha=conflict["note_sha"])
+        save_state(self.state_file, self.state)
+        return None
 
     def write_report(self, stop: str | None) -> None:
         mode = " (dry run, nothing written)" if self.args.dry_run else ""
@@ -416,11 +587,16 @@ class Run:
 
 def main() -> int:
     root = iwe_root()
-    host = socket.gethostname().split(".")[0]
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True, help="agent memory folder")
     ap.add_argument("--repo", type=Path, default=Path(os.environ.get("IWE_MEMORY_REPO", root / "PD-memory")))
-    ap.add_argument("--host", default=host)
+    ap.add_argument("--host", default=None, help="machine label; default: the label file, see the module doc")
+    ap.add_argument("--agent", default="claude-code", help="agent whose memory folder this is (author of notes)")
+    ap.add_argument("--wp", default="", help="work product reference for commit messages, e.g. 'WP-589 F29'")
+    ap.add_argument("--accept-upstream", action="append", default=[], metavar="NAME",
+                    help="draft file name in conflict: take the PD-memory version")
+    ap.add_argument("--accept-upstream-all", action="store_true",
+                    help="take the PD-memory version for every conflict of this host from the last run")
     ap.add_argument("--state", type=Path, default=None)
     ap.add_argument("--canon-dir", type=Path, default=root / ".claude" / "memory-canon")
     ap.add_argument("--owner-emails", type=Path,
@@ -430,18 +606,32 @@ def main() -> int:
     ap.add_argument("--once-a-day", action="store_true")
     ap.add_argument("--lock-wait", type=float, default=30.0, help="seconds to wait for the clone lock")
     args = ap.parse_args()
-    args.state = args.state or root / ".iwe-runtime" / "pd-memory-sync" / args.host
+    accepting = bool(args.accept_upstream) or args.accept_upstream_all
+    if accepting and args.dry_run:
+        ap.error("--accept-upstream writes the draft and the state; it has no dry run")
+    if args.host is not None and not HOST_LABEL.fullmatch(args.host):
+        ap.error("--host: letters, digits, dot, dash and underscore, starting with a letter or digit")
     if not (args.repo / "MEMORY.md").is_file():
         print(f"pd-memory sync: no PD-memory clone at {args.repo}, nothing to do")
         return 0
+    args.host = args.host or host_label(Path(os.environ.get(
+        "IWE_MEMORY_HOST_FILE", Path.home() / ".config" / "iwe" / "pd-memory-host")))
+    args.state = args.state or root / ".iwe-runtime" / "pd-memory-sync" / args.host
     lock = take_lock(args.repo, args.lock_wait)
     if lock is None:
         print(f"pd-memory sync: the clone lock is still held after {args.lock_wait:.0f} s, nothing to do")
         return 0
-    if args.once_a_day and ran_today(args.state):
-        return 0
-    args.state.mkdir(parents=True, exist_ok=True)
-    run = Run(args)
+    with lock:
+        if args.once_a_day and not accepting and ran_today(args.state):
+            return 0
+        args.state.mkdir(parents=True, exist_ok=True)
+        run = Run(args)
+        if accepting:
+            return accept_main(run, None if args.accept_upstream_all else args.accept_upstream)
+        return sync_main(run)
+
+
+def sync_main(run: Run) -> int:
     try:
         stop = run.execute()
     except subprocess.CalledProcessError as exc:
@@ -449,6 +639,18 @@ def main() -> int:
         what = " ".join(Path(str(c)).name for c in exc.cmd[:5] if not str(c).startswith("-C"))
         stop = f"{what} failed (exit {exc.returncode}): " + (exc.stderr or "").strip()[-200:]
     run.write_report(stop)
+    return 1 if stop else 0
+
+
+def accept_main(run: Run, names: list[str] | None) -> int:
+    try:
+        stop = run.accept_upstream(names)
+    except subprocess.CalledProcessError as exc:
+        stop = f"git failed (exit {exc.returncode}): " + (exc.stderr or "").strip()[-200:]
+    for key in ("accepted", "refused"):
+        for item in run.report.get(key, []):
+            print(f"{key}: {item}")
+    print(f"pd-memory accept: {'stopped: ' + stop if stop else 'completed'}")
     return 1 if stop else 0
 
 

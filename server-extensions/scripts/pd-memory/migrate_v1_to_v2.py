@@ -46,13 +46,21 @@ def slugify(name: str) -> str:
     return text[:64].strip("-") or "note"
 
 
+def scalar(raw: str) -> str:
+    """A one-line YAML scalar as text: one pair of quotes removed and its escapes undone, else as is."""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r'\\(["\\])', r"\1", value[1:-1])
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
 def split_frontmatter(text: str) -> tuple[dict, str]:
     m = re.match(r"^---\n(.*?)\n---\n?", text, re.S)
     if not m:
         return {}, text
-    fields = {}
-    for key, value in re.findall(r"^([A-Za-z_]+):[ \t]*(.*)$", m.group(1), re.M):
-        fields[key] = value.strip().strip('"').strip("'")
+    fields = {key: scalar(value) for key, value in re.findall(r"^([A-Za-z_]+):[ \t]*(.*)$", m.group(1), re.M)}
     return fields, text[m.end():]
 
 
@@ -115,7 +123,8 @@ def yaml_str(value: str) -> str:
 
 
 def render(fields: dict, note_id: str, description: str, host: str, source_ref: str, bundle: bool,
-           version: int = 1, created_at: str | None = None, updated_at: str | None = None) -> str:
+           version: int = 1, created_at: str | None = None, updated_at: str | None = None,
+           agent: str = "claude-code") -> str:
     domains = fields["domains"].strip("[]")
     tags = [t.strip().strip('"') for t in domains.split(",") if t.strip()]
     status = fields["status"]
@@ -127,9 +136,11 @@ def render(fields: dict, note_id: str, description: str, host: str, source_ref: 
     lines = [
         "---", "schema_version: 2", f"id: {note_id}", f"name: {yaml_str(fields['name'])}",
         f"description: {yaml_str(description)}", f"type: {fields['type']}", f"horizon: {fields['horizon']}",
-        "domains: [" + ", ".join(tags) + "]", f"status: {status}", f"valid_from: {fields['valid_from']}",
+        "domains: [" + ", ".join(tags) + "]", f"status: {status}",
+        *([f"superseded_by: {fields['superseded_by']}"] if fields.get("superseded_by") else []),
+        f"valid_from: {fields['valid_from']}",
         f"version: {version}", f"created_at: {created_at}", f"updated_at: {updated_at}",
-        f"author: {{ agent: \"claude-code\", host: \"{host}\" }}",
+        f"author: {{ agent: {yaml_str(agent)}, host: {yaml_str(host)} }}",
         f"source: {{ channel: \"import\", ref: {yaml_str(source_ref)} }}",
         "sensitivity: internal", "refs: []", "owner: user", "---", "",
     ]

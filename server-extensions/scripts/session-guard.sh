@@ -10517,6 +10517,13 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
       echo "claim-proof-trace: $repo_name $commit_sha -> OK via review-pr" >&2
       continue
     fi
+    # WP-561 F114: an open PR handed to another WP (its inbox entry from this
+    # WP names the PR) is the end of this session's delivery, merged or not.
+    if _publication_receipt_tool verify-handed-off-pr "$semaphore" "$repo_dir" "$repo_name" "$commit_sha" \
+        --workspace "$IWE_ROOT"; then
+      echo "claim-proof-trace: $repo_name $commit_sha -> OK via handed-off-pr" >&2
+      continue
+    fi
     # isolate-push delivers linear commits by cherry-picking them onto fresh
     # origin/main, so the published commit has a different SHA.  Require the
     # same remote-first patch-equivalence proof used by commit-push.sh; merge

@@ -107,7 +107,9 @@ SHORTHAND_WHOLE_RE = re.compile(r"^\W*(п?сз)\W*$", re.IGNORECASE)
 # word counts; the «субагентом ...» tail needs a connective word before the shorthand.
 SHORTHAND_TRAILING_RE = re.compile(
     r"(?:(?:^|[.,;:!—–\n-])\s*(п?сз)(?!\w)(?:\W*(?:пожалуйста|спасибо))?"
-    r"|(?<!\w)(?:и|а|то|потом|затем|далее|после\s+этого|в\s+конце)\s*(п?сз)(?!\w)" + SHORTHAND_TAIL + r")\W*$",
+    # WP-561 F110, И-54: typos of «потом»/«затем» ("и пото ПСЗ", 10.12) are connectives too.
+    r"|(?<!\w)(?:и|а|то|потом|пото|птом|потм|затем|зате|затм|далее|после\s+этого|в\s+конце)\s*(п?сз)(?!\w)"
+    + SHORTHAND_TAIL + r")\W*$",
     re.IGNORECASE,
 )
 # «ПСЗ» as the FIRST word with an allowed tail ("ПСЗ субагентом Fable", "ПСЗ, остальное

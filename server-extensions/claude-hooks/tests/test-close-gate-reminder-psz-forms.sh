@@ -36,6 +36,8 @@ class ShorthandForms(unittest.TestCase):
             "если все ок, то ПСЗ",
             "если тут все. то ПСЗ субагентом fable",
             "вноси и потом ПСЗ",
+            "доделай хвосты и пото ПСЗ",  # WP-561 F110, И-54: typo of «потом»
+            "доделай зате ПСЗ",
         ):
             with self.subTest(text=text):
                 self.assertEqual(a12.pilot_shorthand(text)[0], "psz")
@@ -59,6 +61,11 @@ class ShorthandForms(unittest.TestCase):
             "stdout:\nkind=psz form=trailing\nПСЗ субагентом kimi",
             "объясни разницу между СЗ и ПСЗ",
             "А тут все? если да, то сделай ПСЗ",
+            "наводнение потоп ПСЗ",
+            "учти затраты ПСЗ",
+            "сделаем потому ПСЗ",
+            "сделаем зато ПСЗ",
+            "сделай без пото ПСЗ",
         ):
             with self.subTest(text=text):
                 self.assertEqual(a12.pilot_shorthand(text), ("", ""))

@@ -531,49 +531,58 @@ def verify_product(repo: Path, semaphore: Path, name: str, source: str, root: Pa
     return False
 
 
-def verify_review_pr(repo: Path, semaphore: Path, name: str, source: str,
-                     root: Path) -> bool:
-    """A live draft PR is delivery evidence for an explicitly claimed product commit.
+def _claimed_pr_scope(repo: Path, semaphore: Path, name: str, source: str,
+                      root: Path) -> tuple[bytes, str, str] | None:
+    """Shared preconditions of the PR delivery proofs: (raw, agent, wp) or None.
 
-    This does not attest deployment or merge. Both GitHub's current PR record
-    and the remote Git ref must still point at the exact claimed commit.
+    The commit is claimed by this session, the checkout is an own GitHub
+    repository of the workspace, and it is neither the governance nor the
+    sessions repository (those always need main).
     """
     raw = snapshot(semaphore)
     if source not in claims(raw, name, repo):
-        return False
+        return None
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", source):
-        return False
+        return None
     root = root.resolve(strict=True)
     common, origin = repository_identity(repo)
     common = common.resolve(strict=True)
     if (common.name != ".git" or common.parent.name != name
             or common.parent.parent not in {root, root / "DS-MCP", root / "DS-IT-systems"}
             or origin != "github.com/TserenTserenov/" + name):
-        return False
+        return None
     for key in ("governance_worktree", "orz_sessions_dir"):
         protected = Path(field(raw, key))
         if not protected.is_absolute():
-            return False
+            return None
         other_common, other_origin = repository_identity(protected.resolve(strict=True))
         if common == other_common or origin == other_origin:
-            return False
+            return None
     if oid(repo, source + "^{commit}") != source:
-        return False
-
+        return None
     agent = field(raw, "agent")
     wp = field(raw, "wp")
     if not re.fullmatch(r"[a-z][a-z0-9-]*", agent) or not re.fullmatch(r"WP-[0-9]+", wp):
-        return False
-    endpoint = "repos/TserenTserenov/" + name + "/commits/" + source + "/pulls"
-    result = subprocess.run(["gh", "api", "--paginate", "--slurp", endpoint],
-                            env=git_env(), stdout=subprocess.PIPE,
+        return None
+    return raw, agent, wp
+
+
+def _gh_json(endpoint: str, paginate: bool = False):
+    args = ["gh", "api", *(["--paginate", "--slurp"] if paginate else []), endpoint]
+    result = subprocess.run(args, env=git_env(), stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=20)
     if result.returncode != 0 or len(result.stdout) > MAX_BYTES:
-        return False
-    pages = json.loads(result.stdout)
+        return None
+    return json.loads(result.stdout)
+
+
+def _open_prs_with_commit(name: str, source: str) -> list[dict] | None:
+    """Open, unmerged PRs of this repository into main that contain the commit."""
+    pages = _gh_json("repos/TserenTserenov/" + name + "/commits/" + source + "/pulls",
+                     paginate=True)
     if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
-        return False
-    matches = []
+        return None
+    found = []
     for page in pages:
         for pr in page:
             if not isinstance(pr, dict):
@@ -584,26 +593,121 @@ def verify_review_pr(repo: Path, semaphore: Path, name: str, source: str,
             head_repo, base_repo = head.get("repo"), base.get("repo")
             if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
                 continue
-            branch = head.get("ref")
-            if (pr.get("state") == "open" and pr.get("draft") is True
-                    and pr.get("merged_at") is None
+            if (pr.get("state") == "open" and pr.get("merged_at") is None
                     and head_repo.get("full_name") == "TserenTserenov/" + name
                     and base_repo.get("full_name") == "TserenTserenov/" + name
-                    and base.get("ref") == "main" and head.get("sha") == source
-                    and isinstance(branch, str)
-                    and re.fullmatch(r"session-isolate/" + re.escape(agent) + r"-"
-                                     + re.escape(wp.lower().replace("-", ""))
-                                     + r"-[a-zA-Z0-9._/-]+", branch)):
-                matches.append(branch)
-    if len(matches) != 1:
-        return False
+                    and base.get("ref") == "main" and isinstance(head.get("ref"), str)
+                    and isinstance(head.get("sha"), str)):
+                found.append(pr)
+    return found
+
+
+def _remote_branch_is(repo: Path, branch: str, sha: str) -> bool:
     transport_env = {key: value for key, value in os.environ.items()
                      if not key.startswith("GIT_")}
     transport_env["GIT_TERMINAL_PROMPT"] = "0"
-    remote = git(repo, "ls-remote", "origin", "refs/heads/" + matches[0],
+    remote = git(repo, "ls-remote", "origin", "refs/heads/" + branch,
                  env=transport_env).decode().strip()
-    return (remote == source + "\trefs/heads/" + matches[0]
-            and snapshot(semaphore) == raw)
+    return remote == sha + "\trefs/heads/" + branch
+
+
+def verify_review_pr(repo: Path, semaphore: Path, name: str, source: str,
+                     root: Path) -> bool:
+    """A live draft PR is delivery evidence for an explicitly claimed product commit.
+
+    This does not attest deployment or merge. Both GitHub's current PR record
+    and the remote Git ref must still point at the exact claimed commit.
+    """
+    scope = _claimed_pr_scope(repo, semaphore, name, source, root)
+    if scope is None:
+        return False
+    raw, agent, wp = scope
+    prs = _open_prs_with_commit(name, source)
+    if prs is None:
+        return False
+    session_branch = (r"session-isolate/" + re.escape(agent) + r"-"
+                      + re.escape(wp.lower().replace("-", "")) + r"-[a-zA-Z0-9._/-]+")
+    matches = [pr["head"]["ref"] for pr in prs
+               if pr.get("draft") is True and pr["head"]["sha"] == source
+               and re.fullmatch(session_branch, pr["head"]["ref"])]
+    if len(matches) != 1:
+        return False
+    return _remote_branch_is(repo, matches[0], source) and snapshot(semaphore) == raw
+
+
+REPO_SHORT_NAMES = {"FMT-exocortex-template": "FMT"}
+INBOX_ENTRY_RE = re.compile(r"^## И-\d+ · [^\n]*$", re.M)
+
+
+def _wp_number(wp: str) -> str:
+    return wp.removeprefix("WP-")
+
+
+def _handoff_recorded(governance: Path, wp: str, name: str, number: int) -> bool:
+    """Another WP's inbox, as committed in the session governance copy, holds an
+    entry from this session's WP whose pointer names this PR.
+
+    The governance copy itself has to reach main for the close to succeed, so
+    the record is published together with the session, not trusted on its own.
+    """
+    names = "|".join(re.escape(item) for item in {name, REPO_SHORT_NAMES.get(name, name)})
+    pr_ref = re.compile(
+        r"github\.com/TserenTserenov/" + re.escape(name) + r"/pull/" + str(number) + r"(?!\d)"
+        r"|(?<![\w-])(?:" + names + r")\s+(?:PR\s+)?[#№]\s?" + str(number) + r"(?!\d)")
+    sender = re.compile(r"(?<![\w-])(?:WP|РП)-?" + _wp_number(wp) + r"(?!\d)")
+    paths = set(git(governance, "ls-tree", "-r", "--name-only", "HEAD", "--", "inbox").decode().splitlines())
+    for path in sorted(paths):
+        match = re.fullmatch(r"inbox/(WP-\d+)/INBOX\.md", path)
+        # The receiver is a real WP: its card sits next to its inbox (peer review 11.12).
+        if (not match or match.group(1) == wp
+                or f"inbox/{match.group(1)}/{match.group(1)}.md" not in paths):
+            continue
+        text = git(governance, "show", "HEAD:" + path).decode("utf-8", "replace")
+        headers = list(INBOX_ENTRY_RE.finditer(text))
+        for index, header in enumerate(headers):
+            end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+            origin_part = header.group(0).split(" · ")[2:3]
+            if not origin_part or not sender.search(origin_part[0]):
+                continue
+            body = text[header.end():end]
+            pointers = [line for line in body.splitlines() if line.startswith("Указатель:")]
+            if any(pr_ref.search(line) for line in pointers):
+                return True
+    return False
+
+
+def verify_handed_off_pr(repo: Path, semaphore: Path, name: str, source: str,
+                         root: Path) -> bool:
+    """An open PR handed to another WP is delivery evidence for the session's claimed commit.
+
+    WP-561 F114: the session's work ends in a PR that another WP (its inbox
+    entry from this WP names the PR) reviews and merges later, possibly after
+    review commits on top. Neither merge nor deployment is attested: the claim
+    is "handed over, still alive". Holds only while the PR is open, the claimed
+    commit is in it (GitHub's commit-to-PR association plus an ancestry compare
+    against the live head) and its branch on the remote points at that head.
+    """
+    scope = _claimed_pr_scope(repo, semaphore, name, source, root)
+    if scope is None:
+        return False
+    raw, _agent, wp = scope
+    prs = _open_prs_with_commit(name, source)
+    if not prs:
+        return False
+    governance = Path(field(raw, "governance_worktree")).resolve(strict=True)
+    for pr in prs:
+        number, head = pr.get("number"), pr["head"]["sha"]
+        if not isinstance(number, int) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+            continue
+        if head != source:
+            compare = _gh_json("repos/TserenTserenov/" + name + "/compare/" + source + "..." + head)
+            if not isinstance(compare, dict) or compare.get("status") not in {"ahead", "identical"}:
+                continue
+        if (_handoff_recorded(governance, wp, name, number)
+                and _remote_branch_is(repo, pr["head"]["ref"], head)
+                and snapshot(semaphore) == raw):
+            return True
+    return False
 
 
 def receipt(repo: Path, raw: bytes, repo_name: str, source: str, anchor: str,
@@ -892,7 +996,8 @@ def verify_checkout(repo: Path, semaphore: Path, name: str, remote: str) -> bool
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "verify", "verify-checkout", "verify-product",
-                                           "verify-review-pr", "select-checkout"))
+                                           "verify-review-pr", "verify-handed-off-pr",
+                                           "select-checkout"))
     parser.add_argument("semaphore", type=Path)
     parser.add_argument("repo", type=Path)
     parser.add_argument("repo_name")
@@ -917,6 +1022,11 @@ def main() -> int:
                 raise ProofError("review PR proof requires workspace identity")
             return 0 if verify_review_pr(args.repo, args.semaphore, args.repo_name,
                                          args.commit, args.workspace) else 1
+        if args.action == "verify-handed-off-pr":
+            if args.workspace is None:
+                raise ProofError("handed-off PR proof requires workspace identity")
+            return 0 if verify_handed_off_pr(args.repo, args.semaphore, args.repo_name,
+                                             args.commit, args.workspace) else 1
         if args.action == "record":
             if args.target_ref != MAIN_REF or args.workspace is not None:
                 if args.workspace is None:

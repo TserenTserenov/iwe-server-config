@@ -113,6 +113,87 @@ class PublicationReceiptTest(unittest.TestCase):
         self.git("push", "-q", "origin", "--delete", branch)
         self.assertFalse(verify_with([pr]))
 
+    def test_handed_off_pr_proof_requires_open_pr_and_inbox_handoff(self):
+        remote = self.root / "remote.git"
+        subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+        branch = "wp561-feature"
+        self.claim(self.base)
+        review_fix = self.commit("b.txt", "review fix\n")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/" + branch)
+        governance = self.root / "governance"
+        sessions = self.root / "sessions"
+        sessions.mkdir()
+        subprocess.run(["git", "init", "-qb", "main", str(governance)], check=True)
+
+        def inbox(wp, text, card=True):
+            path = governance / "inbox" / wp / "INBOX.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            if card:
+                (path.parent / (wp + ".md")).write_text("---\nwp: " + wp + "\n---\n")
+            subprocess.run(["git", "-C", str(governance), "add", "--", "inbox"], check=True)
+            subprocess.run(["git", "-C", str(governance), "-c", "user.name=T",
+                            "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                            "commit", "-qm", "inbox"], check=True)
+
+        def entry(sender, pointer):
+            return ("# Ящик\n\n## И-1 · 2026-12-10 · из " + sender + " · новое\n"
+                    "Указатель: " + pointer + "\nВыжимка: передано.\n")
+
+        with self.sem.open("a") as out:
+            out.write("governance_worktree: " + str(governance) + "\n")
+            out.write("orz_sessions_dir: " + str(sessions) + "\n")
+        pr = {"number": 1834, "state": "open", "draft": False, "merged_at": None,
+              "head": {"sha": review_fix, "ref": branch,
+                       "repo": {"full_name": "TserenTserenov/repo"}},
+              "base": {"ref": "main", "repo": {"full_name": "TserenTserenov/repo"}}}
+        real_run = subprocess.run
+
+        def verify_with(payload, compare_status="ahead"):
+            def run(args, **kwargs):
+                if args[:2] == ["gh", "api"]:
+                    if "/compare/" in args[-1]:
+                        body = {"status": compare_status}
+                    else:
+                        body = [payload]
+                    return subprocess.CompletedProcess(args, 0, json.dumps(body).encode())
+                return real_run(args, **kwargs)
+
+            def identity(path):
+                if path == self.repo:
+                    return self.repo / ".git", "github.com/TserenTserenov/repo"
+                return path / ".git", "github.com/TserenTserenov/" + path.name
+
+            with (patch.object(receipt, "repository_identity", side_effect=identity),
+                  patch.object(receipt.subprocess, "run", side_effect=run)):
+                return receipt.verify_handed_off_pr(self.repo, self.sem, "repo", self.base, self.root)
+
+        inbox("WP-561", entry("WP-561", "repo #1834"))
+        self.assertFalse(verify_with([pr]), "own WP inbox is not a handoff")
+        inbox("WP-9999", entry("WP-561", "repo #1834"), card=False)
+        self.assertFalse(verify_with([pr]), "an inbox without a WP card is no receiver")
+        inbox("WP-529", entry("WP-592", "repo #1834"))
+        self.assertFalse(verify_with([pr]), "entry from another WP is not this session's handoff")
+        inbox("WP-529", entry("WP-561", "repo #18345"))
+        self.assertFalse(verify_with([pr]), "a different PR number does not match")
+        inbox("WP-529", entry("WP-561", "https://github.com/TserenTserenov/repo/pull/1834"))
+        self.assertTrue(verify_with([pr]))
+        inbox("WP-529", entry("РП-561", "repo #1834"))
+        self.assertTrue(verify_with([pr]))
+        self.assertFalse(verify_with([pr], compare_status="diverged"))
+        for changed in ({**pr, "state": "closed"},
+                        {**pr, "merged_at": "2026-12-10T20:06:31Z"},
+                        {**pr, "head": {**pr["head"], "sha": "0" * 40}},
+                        {**pr, "base": {**pr["base"], "ref": "pilot"}}):
+            self.assertFalse(verify_with([changed]))
+        self.assertFalse(verify_with([]))
+        original = self.sem.read_text()
+        self.sem.write_text(original.replace("commit: repo " + self.base + "\n", ""))
+        self.assertFalse(verify_with([pr]), "unclaimed commit is never proven")
+        self.sem.write_text(original)
+        self.git("push", "-q", "origin", "--delete", branch)
+        self.assertFalse(verify_with([pr]), "deleted PR branch is not alive")
+
     def test_line_superset_proves_only_exact_unique_replacements(self):
         def commit_files(message, inputs):
             for name, content in inputs.items():

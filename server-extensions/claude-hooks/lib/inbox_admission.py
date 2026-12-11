@@ -982,16 +982,29 @@ def deferral_status(runtime_dir, session, wp, fingerprints, transcript):
     ):
         return False, (
             "Отсрочка разбора записана, но её цитата «{}» не найдена в сообщениях "
-            "пилота этой беседы: нужны его собственные слова дословно.".format(
-                _short(quote or "", 80)
+            "пилота этой беседы: нужны его собственные слова дословно; {}.".format(
+                _short(quote or "", 80), DEFERRAL_RULE.format(num=wp[3:])
             )
         )
     return True, ""
 
 
+DEFERRAL_RE = re.compile(
+    r"разбор ящика(?: (?:рп|wp)[-–— ]?(\d+))? отложить"
+    # WP-561 F103, И-51: the pilot may go on in the same line after a comma or
+    # semicolon («…отложить, а также передать проблему в РП-561»). A negated or
+    # questioning continuation never counts as the decision.
+    r"(?:[,;] (?!(?:не|нет)\b)[^?]*)?"
+)
+DEFERRAL_RULE = (
+    "фраза «Разбор ящика РП-{num} отложить» должна начинать строку сообщения; "
+    "продолжение в той же строке допустимо после запятой или точки с запятой"
+)
+
+
 def deferral_phrase(text, wp):
     phrase = _normalize(text).strip(" «»\"'“”„‘’").rstrip(".!")
-    match = re.fullmatch(r"разбор ящика(?: (?:рп|wp)[-–— ]?(\d+))? отложить", phrase)
+    match = DEFERRAL_RE.fullmatch(phrase)
     return bool(
         match and (match.group(1) is None or int(match.group(1)) == int(wp[3:]))
     )
@@ -1085,7 +1098,7 @@ def _ways_out(num, root, copies, session):
     )
     deferral = (
         f"Отсрочка — только по собственному решению пилота (его строка «Разбор ящика РП-{num} отложить», "
-        f'не ваша просьба): bash {declare} WP-{num} --inbox-deferred "<цитата пилота>".'
+        f'не ваша просьба; {DEFERRAL_RULE.format(num=num)}): bash {declare} WP-{num} --inbox-deferred "<цитата пилота>".'
     )
     return [triage, defect, deferral]
 
