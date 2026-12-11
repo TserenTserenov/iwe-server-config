@@ -592,6 +592,13 @@ class DoneLineFormsTests(unittest.TestCase):
     def test_old_done_form_is_still_reviewed(self):
         self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: ничего не жду — объём завершён.")))
 
+    def test_done_form_with_emphasis_or_place_is_reviewed(self):
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: **вы**: решить, что дальше - правка выполнена; я предлагаю замер.")))
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: вы, в новой беседе на РП-5: решить, что дальше - правка выполнена; сессия РП-5 закрыта.")))
+
+    def test_decide_what_to_do_is_not_a_done_line(self):
+        self.assertIsNone(closure_after_failed_tool(self._turn("Дальше: вы: решить, что дальше делать с доступом - после этого я продолжу.")))
+
     def test_action_line_is_not_a_done_line(self):
         self.assertIsNone(closure_after_failed_tool(self._turn("Дальше: вы: дать доступ - после этого я продолжу.")))
 

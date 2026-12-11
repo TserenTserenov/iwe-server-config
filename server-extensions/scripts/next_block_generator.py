@@ -137,8 +137,8 @@ def generate_next_block(
             raise ValueError("concrete external dependency required")
         detail = _description(dependency.get("description"))
         if verdict == "waiting":
-            return f"Дальше: вы: снять ожидание ({detail}) - после этого я продолжу поручение."
-        return f"Дальше: вы: снять блокер ({detail}) - после этого я продолжу поручение."
+            return f"Дальше: вы: ответить - поручение ждёт {detail}; после этого я продолжу его."
+        return f"Дальше: вы: снять блокер - нужно {detail}; после этого я продолжу поручение."
 
     raise ValueError("review does not authorize a final next block")
 

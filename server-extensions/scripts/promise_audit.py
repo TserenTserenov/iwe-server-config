@@ -350,7 +350,7 @@ def closure_after_failed_tool(turn: dict) -> dict | None:
     if not final_lines or not re.match(
         # Rule 6 since 12.12.2026: done work is «вы: решить, что дальше - … выполнено»; the old
         # «ничего не жду» form stays recognised for older journals.
-        r"^Дальше:\s*(?:ничего\s+не\s+жду\b|вы:\s*решить,\s*что\s+дальше\b)", final_lines[-1], re.IGNORECASE
+        r"^Дальше:\s*(?:ничего\s+не\s+жду\b|[*_]*вы[*_]*(?:,[^:]*)?:\s*решить,\s*что\s+дальше\s+-)", final_lines[-1], re.IGNORECASE
     ):
         return None
     final_line = turn.get("final_line")
