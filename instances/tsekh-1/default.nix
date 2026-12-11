@@ -159,9 +159,9 @@ in
     code = pkgs.fetchFromGitHub {
       owner = "iwesys";
       repo = "guide-kit";
-      # WP-521: /v1/context for the gateway tool recommendation_context (guide-kit #21).
-      rev = "8021f877226a67ce48f041f7efcd79efaa273ed1";
-      hash = "sha256-7domQnmzbPXfXxDvHcbgfvnGGcvJrxWf9Uvx6zMxmPA=";
+      # WP-521: recommendation_context keeps the last delivered method after a refusal (guide-kit #22).
+      rev = "c1d6ebd2502034de31a378ad8cccd4b10243db7f";
+      hash = "sha256-JJWa3X7BrnOCi9elyFUIX62AzkoOPV0WcYoHPAx1+/0=";
     };
     port = 18851;
     ownerAccount = values.panelAccountId;
