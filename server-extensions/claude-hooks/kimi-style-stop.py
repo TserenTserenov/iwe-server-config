@@ -24,6 +24,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -148,7 +149,10 @@ def main() -> int:
             text=True,
             timeout=10,
             check=False,
-            env={**os.environ, "STYLE_WRAPPER_EMIT": "0"},
+            # WP-592 F6: the real id lets the core store next-turn remarks for this
+            # conversation; Kimi's prompt-submit hook (style-hint-for-agent.sh) hands them back.
+            env={**os.environ, "STYLE_WRAPPER_EMIT": "0",
+                 "STYLE_SESSION_ID": re.sub(r"[^A-Za-z0-9._-]", "", session_id)},
         )
     except Exception:
         return 0

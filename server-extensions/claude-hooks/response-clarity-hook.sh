@@ -67,7 +67,17 @@ fi
 
 # Guard от рекурсии: если хук уже активен — выходим
 STOP_HOOK_ACTIVE=$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null || echo false)
-if [ "$STOP_HOOK_ACTIVE" = "true" ]; then exit 0; fi
+if [ "$STOP_HOOK_ACTIVE" = "true" ]; then
+  # WP-592 F6 review: the answer is being rewritten at another check's request; the remark
+  # about a missing «Дальше:» stored for the first draft may no longer be true, drop it.
+  _SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9._-')
+  _RF="${CLAUDE_PROJECT_DIR:-$HOME/IWE}/.claude/state/next-turn-remarks-${_SID}"
+  if [ -n "$_SID" ] && [ -f "$_RF" ] && grep -q 'без строки «Дальше:»' "$_RF" 2>/dev/null; then
+    { grep -v 'без строки «Дальше:»' "$_RF" > "$_RF.tmp.$$" || true; } 2>/dev/null
+    if [ -s "$_RF.tmp.$$" ]; then mv -f "$_RF.tmp.$$" "$_RF"; else rm -f "$_RF.tmp.$$" "$_RF"; fi
+  fi
+  exit 0
+fi
 
 TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null || echo "")
 if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then exit 0; fi
@@ -610,18 +620,36 @@ A12_NEXT_NO_WAKE_KIND=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '6p')
 # The return is only marked here and sent at the end of the hook (РП-605 Ф9, review 26.11: an
 # early exit skipped the A7.1 / A13 / A13.1 checks, the violation counter and the place remark).
 A12_RETURN_PENDING=0
+A12_MISSING_REMARK_PENDING=0
+A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Каждый ответ пилоту заканчивается одной строкой «Дальше: кто[, где]: что» в одном из трёх состояний: выполнено, нужно действие (чьё и какое), идёт фоновая работа. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
+# Every exit that does not send the answer back for a rewrite goes through here, so the
+# missing-line remark is stored only when nobody already asked this turn to add the line
+# (WP-592 F6 review: a block text that asks for «Дальше:» plus this remark nagged twice).
 a12_emit_return_if_pending() {
+  if [ "$A12_MISSING_REMARK_PENDING" = 1 ]; then
+    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "$A12_MISSING_REMARK" \
+      && echo "$TIMESTAMP | $AGENT | A12_NEXT_MISSING_REMARK | next-turn | -" >> "$LOG_FILE" 2>/dev/null || true
+    A12_MISSING_REMARK_PENDING=0
+  fi
   [ "$A12_RETURN_PENDING" = 1 ] || return 0
   jq -n --arg r "Строка «Дальше:» начинается с «я», но ничего не запущено и будильника нет: пилот прочтёт её как «работа идёт». Выполни обещанный шаг сейчас, в этом ответе. Если без решения пилота шаг невозможен, напиши ровно одну строку «Дальше: вы: …» и больше ничего. Прошлый ответ не повторяй, пилоту об этом замечании не пиши." \
     '{"decision":"block","reason":$r}'
   exit 0
 }
-if [ "$AGENT" = "claude-code" ] && [ "${STYLE_CONTEXT:-}" != "peer" ]; then
+# WP-592 F6 (11.12.2026, peer session 2026-12-11-17): the remarks below now reach Codex and
+# Kimi too. Their Stop wrappers pass the real conversation id (style-check-text.sh,
+# STYLE_SESSION_ID) and their prompt-submit hook (style-hint-for-agent.sh) already hands
+# stored remarks to the model. A wrapper without a real id keeps the placeholder
+# "style-check-<agent>": nothing can deliver a remark stored under it, so none is stored.
+# The return of the turn (a second answer) stays Claude Code only.
+A12_REAL_SESSION=1
+case "$SESSION_ID" in unknown|style-check-*) A12_REAL_SESSION=0 ;; esac
+if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   [ -z "$A12_NEXT_FAILED" ] || echo "$TIMESTAMP | $AGENT | A12_NEXT_DETECTOR_FAILED | a12-next-block-crashed | -" >> "$LOG_FILE" 2>/dev/null || true
   # The return of the turn is switched by A12_NO_WAKE_BLOCK only; IWE_STYLE_DEFER_REMARK=0
   # switches off the remarks for the next turn (peer review 26.11: the two were tied by mistake).
   A12_REMARKS_ON=0
-  if [ "${IWE_STYLE_DEFER_REMARK:-1}" != "0" ]; then
+  if [ "${IWE_STYLE_DEFER_REMARK:-1}" != "0" ] && [ "$A12_REAL_SESSION" = 1 ]; then
     # shellcheck source=lib/next-turn-remark.sh
     if . "$(dirname "${BASH_SOURCE[0]}")/lib/next-turn-remark.sh" 2>/dev/null; then
       A12_REMARKS_ON=1
@@ -629,13 +657,22 @@ if [ "$AGENT" = "claude-code" ] && [ "${STYLE_CONTEXT:-}" != "peer" ]; then
       echo "$TIMESTAMP | $AGENT | A12_REMARK_LIB_MISSING | next-turn-remark.sh-not-loaded | -" >> "$LOG_FILE" 2>/dev/null || true
     fi
   fi
-  if [ -n "$A12_NEXT_NO_WAKE_LINE" ] && [ "$A12_NEXT_NO_WAKE_KIND" = "FREE" ] && [ "${A12_NO_WAKE_BLOCK:-1}" != "0" ]; then
+  A12_NO_WAKE_AS_REMARK=0
+  if [ -n "$A12_NEXT_NO_WAKE_LINE" ] && [ "$A12_NEXT_NO_WAKE_KIND" = "FREE" ] && [ "${A12_NO_WAKE_BLOCK:-1}" != "0" ] \
+    && [ "$AGENT" = "claude-code" ]; then
     # A step with no condition: the second answer is the work itself. One line per return
     # in the journal, so the share of returns that led to a tool call can be counted.
     echo "$TIMESTAMP | $AGENT | A12_NO_WAKE_RETURN | turn-returned-once | $(redact "$A12_NEXT_NO_WAKE_LINE")" >> "$LOG_FILE" 2>/dev/null || true
     A12_RETURN_PENDING=1
+  elif [ -n "$A12_NEXT_NO_WAKE_LINE" ] && { [ "$AGENT" != "claude-code" ] || [ "$A12_NEXT_NO_WAKE_KIND" = "COND" ]; }; then
+    # Codex and Kimi have no return of the turn: an empty "я" promise of either kind
+    # becomes a remark for the next turn.
+    A12_NO_WAKE_AS_REMARK=1
   fi
-  if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_NO_WAKE_LINE" ] && [ "$A12_NEXT_NO_WAKE_KIND" = "COND" ]; then
+  if [ "$A12_REMARKS_ON" = 1 ] && [ "$A12_NO_WAKE_AS_REMARK" = 1 ] && [ "$A12_NEXT_NO_WAKE_KIND" = "FREE" ]; then
+    # Codex/Kimi: a step with no condition, which Claude would get as a return of the turn.
+    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» начиналась с «я». Если фоновая задача или будильник не запущены, пилот прочтёт её как «работа идёт», а работы нет: обещанный шаг делай в этом же ответе; если без решения пилота он невозможен, пиши «Дальше: вы: …». Если задача действительно идёт, не обращай внимания. Пилоту об этом не пиши." || true
+  elif [ "$A12_REMARKS_ON" = 1 ] && [ "$A12_NO_WAKE_AS_REMARK" = 1 ]; then
     # A step that waits for the pilot's word or a later session is a "вы" line mislabelled "я":
     # no second block, only a hint for the next turn.
     next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» начиналась с «я», но шаг ждёт слова пилота или следующей сессии, а ничего не запущено. Так пиши: «вы: сказать X, после этого я Y» или «следующая сессия по РП-N начнётся с …, запустит её …». «Я» только при запущенной задаче или будильнике. Пилоту об этом не пиши." || true
@@ -643,6 +680,8 @@ if [ "$AGENT" = "claude-code" ] && [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_THIS_CHAT_LINE" ]; then
     next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» назвала шаг «здесь» или «в этом чате». Пиши место, только если это не этот чат. Если сессия уже закрыта, из неё ничего не публикуется: доступное сделай до закрытия, а то, что осталось, называй как «вы, в новой беседе по РП-N: сказать …». Пилоту об этом не пиши." || true
   fi
+  # WP-592 F6: a missing "Дальше:" line was journal-only for every agent; stored at exit.
+  [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_MISSING_LINE" ] && A12_MISSING_REMARK_PENDING=1
 fi
 
 # --- A7.1 (стиль): технический журнал в чат под видом <details> ---
@@ -830,6 +869,8 @@ COUNT=$((COUNT + 1)); echo "$COUNT" > "$COUNT_FILE" 2>/dev/null || true
 # with millions of entries cost 8-45 s on every violation (found 23.10, РП-388 Ф21),
 # longer than the 10 s the Kimi/Codex end-of-reply entries wait.
 find "$COUNT_DIR" -maxdepth 1 -name "style-violations-count-*" -mmin +1440 -delete 2>/dev/null || true
+# Remarks of a conversation that never had a next turn are never taken (WP-592 F6 review).
+find "$COUNT_DIR" -maxdepth 1 -name "next-turn-remarks-*" -mmin +1440 -delete 2>/dev/null || true
 
 # Блокируемые правила высокой уверенности
 BLOCKABLE=""

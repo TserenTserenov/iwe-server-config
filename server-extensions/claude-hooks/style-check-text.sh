@@ -64,13 +64,18 @@ if [ "${STYLE_WRAPPER_EMIT:-0}" = "1" ]; then
   # A14 does not block here until a re-measure reaches precision 0.7 (РП-388 Ф32, pilot decision 24.11:
   # measured 0.23-0.37 on 24.11); the other rules keep blocking. The blocking switch is turned on here, once, for every non-Claude agent; peer
   # adapters (no EMIT) stay log-only. The core prints {} when nothing blocks.
-  printf '{"transcript_path":"%s","session_id":"style-check-%s"}' "$TMP_TRANSCRIPT" "$AGENT_NAME" \
+  # WP-592 F6: the caller's real conversation id (STYLE_SESSION_ID) lets the core store
+  # next-turn remarks that the agent's prompt-submit hook hands back; without it the
+  # placeholder "style-check-<agent>" keeps remarks off (the core skips that id).
+  jq -n --arg t "$TMP_TRANSCRIPT" --arg s "${STYLE_SESSION_ID:-style-check-$AGENT_NAME}" \
+      '{transcript_path: $t, session_id: $s}' \
     | STYLE_AGENT="$AGENT_NAME" STYLE_CONTEXT="$CONTEXT" STYLE_ENFORCE_BLOCK=1 STYLE_BLOCK_A14=0 \
       bash "$HOOK" 2>/dev/null || true
   exit 0
 fi
 
-printf '{"transcript_path":"%s","session_id":"style-check-%s"}' "$TMP_TRANSCRIPT" "$AGENT_NAME" \
+jq -n --arg t "$TMP_TRANSCRIPT" --arg s "${STYLE_SESSION_ID:-style-check-$AGENT_NAME}" \
+    '{transcript_path: $t, session_id: $s}' \
   | STYLE_AGENT="$AGENT_NAME" STYLE_CONTEXT="$CONTEXT" bash "$HOOK" >/dev/null 2>&1 || true
 
 exit 0

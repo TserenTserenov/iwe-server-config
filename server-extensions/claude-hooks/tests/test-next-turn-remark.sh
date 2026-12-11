@@ -101,18 +101,66 @@ run_clarity ask "Сделай правку правила." "Правка вне
 check "ask for «заливай» without the pilot's intent becomes a remark" \
   "$(grep -q 'правила 6.4-6.5' "$TMP/ask/proj/.claude/state/next-turn-remarks-ask" 2>/dev/null && echo yes || echo no)" \
   "$(cat "$TMP/ask/proj/.claude/state/next-turn-remarks-ask" 2>/dev/null)"
-run_clarity told "Проверь и потом ПСЗ." "Проверка чиста. Дальше: вы: сказать «ПСЗ», если согласны."
+run_clarity told "Проверь и потом ПСЗ." "$(printf 'Проверка чиста.\n\nДальше: вы: сказать «ПСЗ», если согласны.')"
 check "no remark when the pilot asked to close himself" \
   "$([ ! -e "$TMP/told/proj/.claude/state/next-turn-remarks-told" ] && echo yes || echo no)" \
   "$(cat "$TMP/told/proj/.claude/state/next-turn-remarks-told" 2>/dev/null)"
-run_clarity named "Что сделано?" "Правило о словах «заливай» внесено. Дальше: поручение «ПСЗ» выполнено и проверено Fable."
+run_clarity named "Что сделано?" "$(printf 'Правило о словах «заливай» внесено.\n\nДальше: поручение «ПСЗ» выполнено и проверено Fable.')"
 check "naming «заливай»/«ПСЗ» in a report is not an ask" \
   "$([ ! -e "$TMP/named/proj/.claude/state/next-turn-remarks-named" ] && echo yes || echo no)" \
   "$(cat "$TMP/named/proj/.claude/state/next-turn-remarks-named" 2>/dev/null)"
-run_clarity report "Что сделано?" "Залил правку, коммит a1b2c3d. Дальше: правка опубликована."
+run_clarity report "Что сделано?" "$(printf 'Залил правку, коммит a1b2c3d.\n\nДальше: правка опубликована.')"
 check "a report about publishing is not an ask" \
   "$([ ! -e "$TMP/report/proj/.claude/state/next-turn-remarks-report" ] && echo yes || echo no)" \
   "$(cat "$TMP/report/proj/.claude/state/next-turn-remarks-report" 2>/dev/null)"
+
+# WP-592 F6: a missing "Дальше:" line becomes a next-turn remark for every agent,
+# through the same wrapper Codex and Kimi use (style-check-text.sh).
+run_wrapper() {  # $1 id, $2 reply, $3 session id or "", $4 context
+  mkdir -p "$TMP/$1/home" "$TMP/$1/proj"
+  printf '%s\n' "$2" > "$TMP/$1/reply.txt"
+  env HOME="$TMP/$1/home" CLAUDE_PROJECT_DIR="$TMP/$1/proj" STYLE_WRAPPER_EMIT=1 \
+    ${3:+STYLE_SESSION_ID="$3"} \
+    bash "$HOOKS/style-check-text.sh" codex "$TMP/$1/reply.txt" "$4" >/dev/null 2>&1
+}
+run_wrapper cxmiss "Готово, всё проверил." thread-1 direct
+check "codex reply without «Дальше:» becomes a remark" \
+  "$(grep -q 'без строки «Дальше:»' "$TMP/cxmiss/proj/.claude/state/next-turn-remarks-thread-1" 2>/dev/null && echo yes || echo no)" \
+  "$(ls "$TMP/cxmiss/proj/.claude/state" 2>/dev/null)"
+run_wrapper cxok "$(printf 'Готово.\n\nДальше: выполнено, проверено тестом.')" thread-2 direct
+check "codex reply with «Дальше:» gives no remark" \
+  "$([ ! -e "$TMP/cxok/proj/.claude/state/next-turn-remarks-thread-2" ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxok/proj/.claude/state/next-turn-remarks-thread-2" 2>/dev/null)"
+run_wrapper cxnoid "Готово, всё проверил." "" direct
+check "no remark without a real conversation id" \
+  "$([ -z "$(ls "$TMP/cxnoid/proj/.claude/state" 2>/dev/null | grep next-turn-remarks)" ] && echo yes || echo no)" \
+  "$(ls "$TMP/cxnoid/proj/.claude/state" 2>/dev/null)"
+run_wrapper cxpeer "Готово, всё проверил." thread-3 peer
+check "no remark for a peer turn" \
+  "$([ ! -e "$TMP/cxpeer/proj/.claude/state/next-turn-remarks-thread-3" ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxpeer/proj/.claude/state/next-turn-remarks-thread-3" 2>/dev/null)"
+# Kimi's entry runs the wrapper without the block mode (STYLE_WRAPPER_EMIT=0).
+mkdir -p "$TMP/kimi/home" "$TMP/kimi/proj"
+printf '%s\n' "Готово, всё проверил." > "$TMP/kimi/reply.txt"
+env HOME="$TMP/kimi/home" CLAUDE_PROJECT_DIR="$TMP/kimi/proj" STYLE_WRAPPER_EMIT=0 STYLE_SESSION_ID=kimi-conv-1 \
+  bash "$HOOKS/style-check-text.sh" kimi "$TMP/kimi/reply.txt" >/dev/null 2>&1
+check "kimi reply without «Дальше:» becomes a remark" \
+  "$(grep -q 'без строки «Дальше:»' "$TMP/kimi/proj/.claude/state/next-turn-remarks-kimi-conv-1" 2>/dev/null && echo yes || echo no)" \
+  "$(ls "$TMP/kimi/proj/.claude/state" 2>/dev/null)"
+# A block that already asks for the line must not leave a second, stale remark.
+run_wrapper cxblock "$(printf 'Готово, проверил файл.\n\nВыполнено, `exit 0`.')" thread-4 direct
+check "no missing-line remark when the answer was sent back for a rewrite" \
+  "$(grep -q 'без строки «Дальше:»' "$TMP/cxblock/proj/.claude/state/next-turn-remarks-thread-4" 2>/dev/null && echo no || echo yes)" \
+  "$(cat "$TMP/cxblock/proj/.claude/state/next-turn-remarks-thread-4" 2>/dev/null)"
+# Another check sent the answer back (stop_hook_active): the stored missing-line remark is dropped.
+mkdir -p "$TMP/stale/proj/.claude/state"
+printf '%s\n' "Прошлый ответ пилоту закончился без строки «Дальше:». X" "Другое замечание." \
+  > "$TMP/stale/proj/.claude/state/next-turn-remarks-stale-1"
+printf '{"session_id":"stale-1","stop_hook_active":true}' \
+  | env HOME="$TMP/stale" CLAUDE_PROJECT_DIR="$TMP/stale/proj" bash "$HOOKS/response-clarity-hook.sh" >/dev/null 2>&1
+check "rewrite drops the stale missing-line remark and keeps the rest" \
+  "$(f="$TMP/stale/proj/.claude/state/next-turn-remarks-stale-1"; ! grep -q 'без строки' "$f" && grep -q 'Другое замечание' "$f" && echo yes || echo no)" \
+  "$(cat "$TMP/stale/proj/.claude/state/next-turn-remarks-stale-1" 2>/dev/null)"
 
 # --- 4. access-claim: block / defer / quote ---
 run_access() {  # $1 id, $2 reply -> hook stdout
