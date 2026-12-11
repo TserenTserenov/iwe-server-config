@@ -15,8 +15,9 @@ blocks of the last assistant message. Two homes, one hook (WP-592 F6, 25.11):
 style-check-text.sh -- this file is the Kimi-side thin entry, not a third
 reimplementation (same shape as .codex/hooks/style_check_stop.py).
 
-The checks are log-only: this hook always exits 0 and never sends the finished
-reply back for regeneration. Fail-open: any error here must not block the turn.
+The checks are log-only and the hook exits 0, with one exception (WP-592 F9, pilot's
+choice 11.12): a «Дальше:» line that misleads about the state of the work is sent back
+once (exit 2, the request on stderr; Kimi Code continues the turn). Fail-open: any error here must not block the turn.
 """
 
 from __future__ import annotations
@@ -32,6 +33,10 @@ import tempfile
 WRAPPER = os.path.expanduser("~/IWE/.claude/hooks/style-check-text.sh")
 ORTHO = os.path.expanduser("~/IWE/.claude/hooks/ortho-check.py")
 CLI_SESSIONS = os.path.expanduser("~/.kimi/sessions")
+# WP-592 F9: one return per turn. Kimi's Stop payload may not say that a rewrite is already
+# running, so the entry keeps its own marker: set when it sends a reply back, removed at the
+# next end of reply (the rewritten one), which is therefore never sent back again.
+STATE_DIR = os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or os.path.expanduser("~/IWE"), ".claude", "state")
 CODE_SESSIONS = os.path.join(os.environ.get("KIMI_CODE_HOME") or os.path.expanduser("~/.kimi-code"), "sessions")
 # Kimi Code journal events that carry a whole chat message under row["message"]["message"].
 CODE_MESSAGE_EVENTS = ("agent.message.appended", "context.append_message")
@@ -100,6 +105,15 @@ def main() -> int:
     session_id = str(payload.get("session_id") or "")
     if not session_id or "/" in session_id or not os.access(WRAPPER, os.X_OK):
         return 0
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "", session_id)
+    returned_marker = os.path.join(STATE_DIR, f"kimi-a12-returned-{safe_id}")
+    may_return = True
+    if os.path.exists(returned_marker):
+        may_return = False  # this is the rewritten reply: check and log it, never send it back
+        try:
+            os.unlink(returned_marker)
+        except OSError as exc:
+            print(f"[kimi-style-stop] marker not removed: {exc}", file=sys.stderr)
     journal = find_journal(session_id)
     if not journal:
         return 0
@@ -107,9 +121,10 @@ def main() -> int:
     if not text:
         return 0
 
-    # Проверки только журналируют находки. Готовый ответ никогда не возвращается
-    # модели на переписывание: повторная генерация дублировала текст и вносила
-    # новые опечатки (решение пилота 27.11.2026).
+    # Проверки стиля только журналируют находки: готовый ответ на переписывание не
+    # возвращается (решение пилота 27.11.2026 — повторная генерация дублировала текст).
+    # Исключение (выбор пилота «А», 11.12, WP-592 Ф9): строка «Дальше», вводящая в
+    # заблуждение о состоянии работы, возвращается один раз — дописать одну строку.
     if os.path.isfile(ORTHO):
         ortho_tmp = None
         try:
@@ -136,12 +151,19 @@ def main() -> int:
                     pass
 
     tmp_path = None
+    return_path = None
+    reason = ""
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", suffix=".txt", delete=False
         ) as fh:
             fh.write(text)
             tmp_path = fh.name
+        env = {**os.environ, "STYLE_WRAPPER_EMIT": "0", "STYLE_SESSION_ID": safe_id}
+        if may_return:
+            fd, return_path = tempfile.mkstemp(suffix=".return")
+            os.close(fd)
+            env["STYLE_A12_RETURN_OUT"] = return_path
         subprocess.run(
             ["bash", WRAPPER, "kimi", tmp_path],
             stdout=subprocess.DEVNULL,
@@ -149,20 +171,34 @@ def main() -> int:
             text=True,
             timeout=10,
             check=False,
-            # WP-592 F6: the real id lets the core store next-turn remarks for this
-            # conversation; Kimi's prompt-submit hook (style-hint-for-agent.sh) hands them back.
-            env={**os.environ, "STYLE_WRAPPER_EMIT": "0",
-                 "STYLE_SESSION_ID": re.sub(r"[^A-Za-z0-9._-]", "", session_id)},
+            # WP-592 F6: the real id lets the core store next-turn remarks for this conversation.
+            env=env,
         )
-    except Exception:
+        if return_path:
+            with open(return_path, encoding="utf-8") as rf:
+                reason = rf.read().strip()
+    except Exception as exc:
+        print(f"[kimi-style-stop] style check failed: {exc}", file=sys.stderr)
         return 0
     finally:
-        if tmp_path:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+        for path in (tmp_path, return_path):
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
+    if reason:
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(returned_marker, "w", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            # Without the marker a second return could follow: better not to return at all.
+            print(f"[kimi-style-stop] marker not written, no return: {exc}", file=sys.stderr)
+            return 0
+        print(reason, file=sys.stderr)
+        return 2  # Kimi continues the turn with this text (probe 11.12)
     return 0
 
 

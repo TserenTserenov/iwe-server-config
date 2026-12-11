@@ -219,5 +219,19 @@ env HOME="$TMP/kimifalse/home" CLAUDE_PROJECT_DIR="$TMP/kimifalse/proj" STYLE_WR
 check "kimi keeps the next-turn remark for «nothing needed»" \
   "$(grep -q 'ещё не слит' "$TMP/kimifalse/proj/.claude/state/next-turn-remarks-kimi-conv-2" 2>/dev/null && echo yes || echo no)" \
   "$(ls "$TMP/kimifalse/proj/.claude/state" 2>/dev/null)"
+# WP-592 F9: Kimi's entry asks for the return through STYLE_A12_RETURN_OUT (Kimi Code continues on exit 2).
+kimi_return() {  # $1 id, $2 reply -> the return request file
+  mkdir -p "$TMP/$1/home" "$TMP/$1/proj"
+  printf '%s\n' "$2" > "$TMP/$1/reply.txt"
+  : > "$TMP/$1/return.txt"
+  env HOME="$TMP/$1/home" CLAUDE_PROJECT_DIR="$TMP/$1/proj" STYLE_WRAPPER_EMIT=0 STYLE_SESSION_ID="$1" \
+    STYLE_A12_RETURN_OUT="$TMP/$1/return.txt" bash "$HOOKS/style-check-text.sh" kimi "$TMP/$1/reply.txt" >/dev/null 2>&1
+}
+kimi_return kret "$(printf 'Открыл черновой запрос №999.\n\nДальше: от вас сейчас ничего не требуется.')"
+check "kimi «nothing needed» with an unmerged pull request asks for a return" \
+  "$(grep -q 'ещё не слит' "$TMP/kret/return.txt" && echo yes || echo no)" "$(cat "$TMP/kret/return.txt")"
+kimi_return kword "готово"
+check "kimi one-word reply asks for no return" \
+  "$([ ! -s "$TMP/kword/return.txt" ] && echo yes || echo no)" "$(cat "$TMP/kword/return.txt")"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

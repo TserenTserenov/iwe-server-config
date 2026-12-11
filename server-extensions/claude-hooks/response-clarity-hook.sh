@@ -627,7 +627,13 @@ A12_MISSING_REMARK="Прошлый ответ пилоту закончился 
 # missing-line remark is stored only when nobody already asked this turn to add the line
 # (WP-592 F6 review: a block text that asks for «Дальше:» plus this remark nagged twice).
 a12_emit_return_if_pending() {
-  if [ -n "$A12_AGENT_RETURN" ]; then
+  if [ -n "$A12_AGENT_RETURN" ] && [ -n "${STYLE_A12_RETURN_OUT:-}" ]; then
+    # Kimi's end-of-reply entry turns this into its own return (exit 2, text on stderr).
+    printf '%s Прошлый ответ не повторяй, пилоту об этом замечании не пиши.\n' "$A12_AGENT_RETURN" \
+      > "$STYLE_A12_RETURN_OUT" 2>/dev/null \
+      && echo "$TIMESTAMP | $AGENT | A12_AGENT_RETURN | turn-returned-once | -" >> "$LOG_FILE" 2>/dev/null || true
+    A12_AGENT_RETURN=""
+  elif [ -n "$A12_AGENT_RETURN" ]; then
     # WP-592 F9: the Codex app runs the prompt-submit hook but does not hand its text to the
     # model (checked live 11.12), so a next-turn remark never arrives; the answer goes back now.
     echo "$TIMESTAMP | $AGENT | A12_AGENT_RETURN | turn-returned-once | -" >> "$LOG_FILE" 2>/dev/null || true
@@ -704,7 +710,10 @@ if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   fi
   # WP-592 F9 (pilot's choice «А», 11.12): Codex gets these «Дальше:» faults back at once, not as a
   # remark it would never see; the remark stored above is dropped (no double nagging).
-  if [ "$AGENT" = "codex" ] && [ "${STYLE_ENFORCE_BLOCK:-0}" = "1" ]; then
+  # Kimi Code continues a turn on a refused end-of-reply check (probe 11.12, pilot's Mac); its
+  # entry (kimi-style-stop.py) asks for the return through STYLE_A12_RETURN_OUT.
+  if { [ "$AGENT" = "codex" ] && [ "${STYLE_ENFORCE_BLOCK:-0}" = "1" ]; } \
+    || { [ "$AGENT" = "kimi" ] && [ -n "${STYLE_A12_RETURN_OUT:-}" ]; }; then
     # A merely missing line is not sent back (pilot 11.12, live check): the Codex app shows the
     # check's text in the chat, the rewrite broke the pilot's own «one word» request and gave an
     # empty «Дальше: ответ дан»; the line is there in ~97 % of Codex replies anyway. Only faults
