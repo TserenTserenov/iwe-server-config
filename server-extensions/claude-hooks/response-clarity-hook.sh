@@ -701,9 +701,15 @@ if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   # same reply says a pull request is still a draft / ready for review, i.e. not merged.
   A12_FALSE_NOTHING=0
   A12_NEXT_TEXT=$(printf '%s\n' "$RESPONSE" | grep -E '^[*_ ]*Дальше:' | tail -1 || true)
-  if [ -n "$A12_NEXT_TEXT" ] \
-    && printf '%s' "$A12_NEXT_TEXT" | grep -qiE 'ничего не (требуется|нужно)|от вас ничего' \
-    && printf '%s\n' "$RESPONSE" | grep -qiE 'черновой запрос|черновик запроса|готов[аоы]? к (рассмотрению|слиянию|ревью)|жд[её]т (слияния|ревью|рассмотрения)|не слит'; then
+  # Matched in Python, not grep -i: under the C locale (Kimi Code on macOS, live 11.12) grep does
+  # not fold Cyrillic case, so «Черновой запрос» at a sentence start slipped through.
+  if [ -n "$A12_NEXT_TEXT" ] && [ "$(A12_NEXT="$A12_NEXT_TEXT" A12_RESP="$RESPONSE" python3 -c '
+import os, re
+nxt, resp = os.environ["A12_NEXT"].lower(), os.environ["A12_RESP"].lower()
+nothing = re.search(r"ничего не (требуется|нужно)|от вас ничего", nxt)
+open_pr = re.search(r"черновой запрос|черновик запроса|готов[аоы]? к (рассмотрению|слиянию|ревью)"
+                    r"|жд[её]т (слияния|ревью|рассмотрения)|не слит", resp)
+print("yes" if nothing and open_pr else "no")' 2>/dev/null)" = yes ]; then
     echo "$TIMESTAMP | $AGENT | A12_NEXT_FALSE_NOTHING_NEEDED | open-pr-but-nothing-needed | $(redact "$A12_NEXT_TEXT")" >> "$LOG_FILE" 2>/dev/null || true
     A12_FALSE_NOTHING=1
     [ "$A12_REMARKS_ON" = 1 ] && { next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» сказала, что от пилота ничего не требуется, а запрос в том же ответе ещё не слит (черновик или «готов к рассмотрению»). Работа не выполнена, пока запрос не слит. Если слияние входит в поручение и решения пилота не требует, слей сам и так и напиши; иначе пиши «Дальше: вы: решить, сливать ли запрос №N». Пилоту об этом замечании не пиши." || true; }

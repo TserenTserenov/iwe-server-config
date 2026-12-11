@@ -54,6 +54,22 @@ def find_journal(session_id: str) -> str:
     return ""
 
 
+LOOP_EVENT = "context.append_loop_event"
+
+
+def _part_text(part) -> str:
+    """Visible text of one content part; thinking parts are not the reply."""
+    if isinstance(part, str):
+        return part
+    if not isinstance(part, dict):
+        return ""
+    kind = str(part.get("type") or "")
+    if "think" in kind or "reason" in kind:
+        return ""
+    text = part.get("text")
+    return text if isinstance(text, str) else ""
+
+
 def _message(row: dict) -> dict:
     """The chat message of a journal row: the row itself (CLI) or the wrapped one (Kimi Code)."""
     if row.get("type") in CODE_MESSAGE_EVENTS:
@@ -69,6 +85,10 @@ def last_assistant_text(journal_path: str) -> str:
     """Text blocks of the last assistant message that has any (tool-call-only
     messages and the thinking blocks are skipped)."""
     last = ""
+    # Kimi Code (seen 11.12 on the pilot's Mac) no longer appends the assistant message whole:
+    # its text arrives as "content.part" loop events tagged with the turn. Collected per turn.
+    turn_parts: dict = {}
+    last_turn = None
     with open(journal_path, encoding="utf-8") as fh:
         for line in fh:
             try:
@@ -76,6 +96,15 @@ def last_assistant_text(journal_path: str) -> str:
             except ValueError:
                 continue
             if not isinstance(row, dict):
+                continue
+            if row.get("type") == LOOP_EVENT:
+                event = row.get("event")
+                if isinstance(event, dict) and event.get("type") == "content.part":
+                    piece = _part_text(event.get("part"))
+                    if piece:
+                        turn = str(event.get("turnId"))
+                        turn_parts.setdefault(turn, []).append(piece)
+                        last_turn = turn
                 continue
             row = _message(row)
             if row.get("role") != "assistant":
@@ -91,6 +120,10 @@ def last_assistant_text(journal_path: str) -> str:
                 )
             if text.strip():
                 last = text
+    if last_turn is not None:
+        # Parts of one turn are separate steps (text before a tool call, the final answer);
+        # joined with a blank line, the reply's last lines stay the final answer's.
+        return "\n\n".join(turn_parts[last_turn])
     return last
 
 

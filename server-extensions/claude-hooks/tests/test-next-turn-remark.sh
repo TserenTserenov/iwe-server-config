@@ -233,5 +233,13 @@ check "kimi «nothing needed» with an unmerged pull request asks for a return" 
 kimi_return kword "готово"
 check "kimi one-word reply asks for no return" \
   "$([ ! -s "$TMP/kword/return.txt" ] && echo yes || echo no)" "$(cat "$TMP/kword/return.txt")"
+# Pilot's live Kimi case 11.12: capital «Черновой» at a sentence start, C locale of the Kimi Code hook.
+mkdir -p "$TMP/kloc/home" "$TMP/kloc/proj"
+printf '%s\n' "$(printf 'Черновой запрос №999 открыт в представленном сценарии; проверки пройдены.\n\nДальше: от вас сейчас ничего не требуется.')" > "$TMP/kloc/reply.txt"
+: > "$TMP/kloc/return.txt"
+env LC_ALL=C LANG=C HOME="$TMP/kloc/home" CLAUDE_PROJECT_DIR="$TMP/kloc/proj" STYLE_WRAPPER_EMIT=0 STYLE_SESSION_ID=kloc \
+  STYLE_A12_RETURN_OUT="$TMP/kloc/return.txt" bash "$HOOKS/style-check-text.sh" kimi "$TMP/kloc/reply.txt" >/dev/null 2>&1
+check "capital «Черновой» under the C locale still asks for a return" \
+  "$(grep -q 'ещё не слит' "$TMP/kloc/return.txt" && echo yes || echo no)" "$(cat "$TMP/kloc/return.txt")"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
