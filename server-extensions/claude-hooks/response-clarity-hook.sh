@@ -620,12 +620,21 @@ A12_NEXT_NO_WAKE_KIND=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '6p')
 # The return is only marked here and sent at the end of the hook (РП-605 Ф9, review 26.11: an
 # early exit skipped the A7.1 / A13 / A13.1 checks, the violation counter and the place remark).
 A12_RETURN_PENDING=0
+A12_AGENT_RETURN=""
 A12_MISSING_REMARK_PENDING=0
 A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Каждый ответ пилоту заканчивается одной строкой «Дальше: кто[, где]: что» в одном из трёх состояний: выполнено, нужно действие (чьё и какое), идёт фоновая работа. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
 # Every exit that does not send the answer back for a rewrite goes through here, so the
 # missing-line remark is stored only when nobody already asked this turn to add the line
 # (WP-592 F6 review: a block text that asks for «Дальше:» plus this remark nagged twice).
 a12_emit_return_if_pending() {
+  if [ -n "$A12_AGENT_RETURN" ]; then
+    # WP-592 F9: the Codex app runs the prompt-submit hook but does not hand its text to the
+    # model (checked live 11.12), so a next-turn remark never arrives; the answer goes back now.
+    echo "$TIMESTAMP | $AGENT | A12_AGENT_RETURN | turn-returned-once | -" >> "$LOG_FILE" 2>/dev/null || true
+    jq -n --arg r "$A12_AGENT_RETURN Прошлый ответ не повторяй, пилоту об этом замечании не пиши." \
+      '{"decision":"block","reason":$r}'
+    exit 0
+  fi
   if [ "$A12_MISSING_REMARK_PENDING" = 1 ]; then
     next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "$A12_MISSING_REMARK" \
       && echo "$TIMESTAMP | $AGENT | A12_NEXT_MISSING_REMARK | next-turn | -" >> "$LOG_FILE" 2>/dev/null || true
@@ -684,12 +693,38 @@ if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_MISSING_LINE" ] && A12_MISSING_REMARK_PENDING=1
   # WP-592 F6 (12.12, pilot's live Codex case): «Дальше: … от вас ничего не требуется» while the
   # same reply says a pull request is still a draft / ready for review, i.e. not merged.
+  A12_FALSE_NOTHING=0
   A12_NEXT_TEXT=$(printf '%s\n' "$RESPONSE" | grep -E '^[*_ ]*Дальше:' | tail -1 || true)
   if [ -n "$A12_NEXT_TEXT" ] \
     && printf '%s' "$A12_NEXT_TEXT" | grep -qiE 'ничего не (требуется|нужно)|от вас ничего' \
     && printf '%s\n' "$RESPONSE" | grep -qiE 'черновой запрос|черновик запроса|готов[аоы]? к (рассмотрению|слиянию|ревью)|жд[её]т (слияния|ревью|рассмотрения)|не слит'; then
     echo "$TIMESTAMP | $AGENT | A12_NEXT_FALSE_NOTHING_NEEDED | open-pr-but-nothing-needed | $(redact "$A12_NEXT_TEXT")" >> "$LOG_FILE" 2>/dev/null || true
+    A12_FALSE_NOTHING=1
     [ "$A12_REMARKS_ON" = 1 ] && { next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» сказала, что от пилота ничего не требуется, а запрос в том же ответе ещё не слит (черновик или «готов к рассмотрению»). Работа не выполнена, пока запрос не слит. Если слияние входит в поручение и решения пилота не требует, слей сам и так и напиши; иначе пиши «Дальше: вы: решить, сливать ли запрос №N». Пилоту об этом замечании не пиши." || true; }
+  fi
+  # WP-592 F9 (pilot's choice «А», 11.12): Codex gets these «Дальше:» faults back at once, not as a
+  # remark it would never see; the remark stored above is dropped (no double nagging).
+  if [ "$AGENT" = "codex" ] && [ "${STYLE_ENFORCE_BLOCK:-0}" = "1" ]; then
+    # A merely missing line is not sent back (pilot 11.12, live check): the Codex app shows the
+    # check's text in the chat, the rewrite broke the pilot's own «one word» request and gave an
+    # empty «Дальше: ответ дан»; the line is there in ~97 % of Codex replies anyway. Only faults
+    # that mislead the pilot about the state of the work come back.
+    if [ "$A12_FALSE_NOTHING" = 1 ]; then
+      A12_AGENT_RETURN="Строка «Дальше:» говорит, что от пилота ничего не требуется, а запрос в ответе ещё не слит. Если слияние входит в поручение и решения пилота не требует, слей сам и напиши итог; иначе напиши ровно одну строку «Дальше: вы: решить, сливать ли запрос №N»."
+    elif [ -n "$A12_NEXT_NO_WAKE_LINE" ] && [ "$A12_NEXT_NO_WAKE_KIND" = "FREE" ]; then
+      A12_AGENT_RETURN="Строка «Дальше:» начинается с «я». Если фоновая задача не запущена, выполни обещанный шаг сейчас, в этом ответе; если без решения пилота он невозможен, напиши ровно одну строку «Дальше: вы: …»."
+    fi
+    if [ -n "$A12_AGENT_RETURN" ]; then
+      A12_MISSING_REMARK_PENDING=0
+      if [ "$A12_REMARKS_ON" = 1 ]; then
+        # Only the «Дальше:» remarks this return replaces; other remarks stay for the next turn.
+        _RF=$(next_turn_remark_file "$COUNT_DIR" "$SESSION_ID")
+        if [ -f "$_RF" ]; then
+          { grep -v -e 'ничего не требуется, а запрос' -e 'начиналась с «я»' "$_RF" > "$_RF.tmp.$$" || true; } 2>/dev/null
+          if [ -s "$_RF.tmp.$$" ]; then mv -f "$_RF.tmp.$$" "$_RF"; else rm -f "$_RF.tmp.$$" "$_RF"; fi
+        fi
+      fi
+    fi
   fi
 fi
 

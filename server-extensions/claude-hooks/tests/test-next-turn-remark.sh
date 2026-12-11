@@ -121,13 +121,25 @@ run_wrapper() {  # $1 id, $2 reply, $3 session id or "", $4 context
   printf '%s\n' "$2" > "$TMP/$1/reply.txt"
   env HOME="$TMP/$1/home" CLAUDE_PROJECT_DIR="$TMP/$1/proj" STYLE_WRAPPER_EMIT=1 \
     ${3:+STYLE_SESSION_ID="$3"} \
-    bash "$HOOKS/style-check-text.sh" codex "$TMP/$1/reply.txt" "$4" >/dev/null 2>&1
+    bash "$HOOKS/style-check-text.sh" codex "$TMP/$1/reply.txt" "$4" > "$TMP/$1/out.json" 2>/dev/null
+}
+# WP-592 F9 (pilot's choice «А»): Codex gets «Дальше:» faults back at once, not as a remark.
+returned() {  # $1 id, $2 text expected in the reason; yes when the answer was sent back with it
+  jq -e --arg t "$2" '.decision == "block" and (.reason | contains($t))' "$TMP/$1/out.json" >/dev/null 2>&1 \
+    && echo yes || echo no
 }
 run_wrapper cxmiss "Готово, всё проверил." thread-1 direct
-check "codex reply without «Дальше:» becomes a remark" \
+# Pilot 11.12: a merely missing line is not sent back (noise in the Codex app chat).
+check "codex reply without «Дальше:» is not sent back" \
+  "$([ "$(jq -r '.decision // "none"' "$TMP/cxmiss/out.json" 2>/dev/null)" != block ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxmiss/out.json")"
+check "codex reply without «Дальше:» keeps the next-turn remark (CLI delivers it)" \
   "$(grep -q 'без строки «Дальше:»' "$TMP/cxmiss/proj/.claude/state/next-turn-remarks-thread-1" 2>/dev/null && echo yes || echo no)" \
   "$(ls "$TMP/cxmiss/proj/.claude/state" 2>/dev/null)"
 run_wrapper cxok "$(printf 'Готово.\n\nДальше: выполнено, проверено тестом.')" thread-2 direct
+check "codex reply with «Дальше:» is not sent back" \
+  "$([ "$(jq -r '.decision // "none"' "$TMP/cxok/out.json" 2>/dev/null)" != block ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxok/out.json")"
 check "codex reply with «Дальше:» gives no remark" \
   "$([ ! -e "$TMP/cxok/proj/.claude/state/next-turn-remarks-thread-2" ] && echo yes || echo no)" \
   "$(cat "$TMP/cxok/proj/.claude/state/next-turn-remarks-thread-2" 2>/dev/null)"
@@ -188,12 +200,24 @@ check "quote line and typographic quotes are not a claim" \
 echo "---"
 # WP-592 F6, 12.12 (pilot's live Codex case): «nothing needed» while the PR is still open.
 run_wrapper cxfalse "$(printf 'Открыл черновой запрос №586 в pilot. Все запущенные проверки GitHub прошли.\n\nДальше: запрос готов к рассмотрению. От вас сейчас ничего не требуется.')" thread-5 direct
-check "«nothing needed» with an unmerged pull request becomes a remark" \
-  "$(grep -q 'ещё не слит' "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null && echo yes || echo no)" \
+check "«nothing needed» with an unmerged pull request is sent back at once" \
+  "$(returned cxfalse 'ещё не слит')" "$(cat "$TMP/cxfalse/out.json")"
+check "and its next-turn remark is dropped" \
+  "$(grep -q 'ещё не слит' "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null && echo no || echo yes)" \
   "$(cat "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null)"
 run_wrapper cxasks "$(printf 'Открыл черновой запрос №586 в pilot. Проверки прошли.\n\nДальше: вы: решить, сливать ли запрос №586.')" thread-6 direct
+check "an honest «вы: решить, сливать ли» is not sent back" \
+  "$([ "$(jq -r '.decision // "none"' "$TMP/cxasks/out.json" 2>/dev/null)" != block ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxasks/out.json")"
 check "an honest «вы: решить, сливать ли» gives no remark" \
   "$([ ! -e "$TMP/cxasks/proj/.claude/state/next-turn-remarks-thread-6" ] && echo yes || echo no)" \
   "$(cat "$TMP/cxasks/proj/.claude/state/next-turn-remarks-thread-6" 2>/dev/null)"
+mkdir -p "$TMP/kimifalse/home" "$TMP/kimifalse/proj"
+printf '%s\n' "$(printf 'Открыл черновой запрос №586.\n\nДальше: от вас ничего не требуется.')" > "$TMP/kimifalse/reply.txt"
+env HOME="$TMP/kimifalse/home" CLAUDE_PROJECT_DIR="$TMP/kimifalse/proj" STYLE_WRAPPER_EMIT=0 STYLE_SESSION_ID=kimi-conv-2 \
+  bash "$HOOKS/style-check-text.sh" kimi "$TMP/kimifalse/reply.txt" >/dev/null 2>&1
+check "kimi keeps the next-turn remark for «nothing needed»" \
+  "$(grep -q 'ещё не слит' "$TMP/kimifalse/proj/.claude/state/next-turn-remarks-kimi-conv-2" 2>/dev/null && echo yes || echo no)" \
+  "$(ls "$TMP/kimifalse/proj/.claude/state" 2>/dev/null)"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
