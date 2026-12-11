@@ -74,6 +74,10 @@
       # Deploy key для GitHub Actions CD (приватный ключ — в SSH_PRIVATE_KEY secret).
       # Используется для git pull + nixos-rebuild + post-deploy health checks + rollback.
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJwvKzFjBaGxrg9lv8favoWVUlH6KMirdf7K8RePVGlL iwe-server-config-deploy@github-actions"
+      # New deploy key (WP-544 Ф28, 11.12.2026): private part only in the GitHub environment
+      # «production» (pilot approval required). The old key above is removed after the first
+      # successful deploy through the environment.
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPAp3/DQCEifuMcc7ddWKYn9QdbvUwFjlVzmNaIxdSk iwe-server-config-deploy-2026-12@github-actions"
     ];
     tseren = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4q8Z+S8CK16KKRRTyr8X6/OP3WFtew+2pud2tUO9DX tserenov1972@gmail.com"
