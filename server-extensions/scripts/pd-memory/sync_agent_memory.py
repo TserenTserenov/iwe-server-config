@@ -26,6 +26,8 @@ What it does, in order (any failure stops the run and is reported, nothing is fo
    change), MEMORY.md is rebuilt, commits go in batches through the PD-memory
    pre-commit hook, then push. A push rejected because another host pushed first
    discards this run's commits and repeats the run on the fresh branch (3 attempts).
+   A description worded as a command to an agent (instruction_scan.py) is listed under
+   «commanding» in the report; the note is still sent.
    An update keeps the owner fields of the note in PD-memory (horizon, status,
    superseded_by): the draft neither raises nor lowers them.
 State (source -> id, hashes) lives outside the repository, per host. A run writes its
@@ -35,7 +37,10 @@ run also writes conflicts.csv: notes changed in PD-memory since the last sync, w
 hashes the human saw in the report.
 
 Accepting the PD-memory version (--accept-upstream NAME... or --accept-upstream-all):
-only conflicts of this host from the last completed run. Under the same lock, after the
+only conflicts of this host from the last completed run, of two kinds: a note changed in
+PD-memory since the last sync, and a draft without sync state here that differs from the note
+of the same file name (a note moved from another machine; accepting links the draft to it,
+as an identical draft would be; several notes of one name stay for the human). Under the same lock, after the
 same precheck, the draft and the note are read again; if either differs from what the
 conflict recorded, the note stays in conflict. Otherwise the draft takes the body, the
 description and the owner fields of the note, so draft and PD-memory agree, and the
@@ -71,12 +76,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import migrate_v1_to_v2 as mig  # noqa: E402
 import personal_scan  # noqa: E402
+import instruction_scan  # noqa: E402
 
 INDEX_NAMES = {"MEMORY.md", "MEMORY-warm.md"}
 STATE_FIELDS = ["source", "src_sha", "id", "note_path", "note_sha", "adopted"]
-CONFLICT_FIELDS = ["source", "src_sha", "note_path", "note_sha", "kind"]
+CONFLICT_FIELDS = ["source", "src_sha", "note_path", "note_sha", "kind", "id", "adopted"]
 CHANGED_UPSTREAM = "changed_upstream"
 MISSING_UPSTREAM = "missing_upstream"
+# A draft without sync state on this host differs from the PD-memory note of the same file name.
+UNLINKED_DIFFERS = "unlinked_differs"
+ACCEPTABLE = {CHANGED_UPSTREAM, UNLINKED_DIFFERS}
 HOST_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 COMPARED_FIELDS = ("name", "description", "type")
 # Set by the memory owner in PD-memory; an update from the draft keeps them.
@@ -328,6 +337,9 @@ class Run:
             return ("link", None, None, row)
         # Without state nobody can tell whether the shared note was edited by another agent: the human decides.
         self.report["conflict"].append(f"{path.name} -> {match['note_path']}: differs from the note of {match['ref']}")
+        self.conflicts[key] = {"source": key, "src_sha": sha(text), "note_path": match["note_path"],
+                               "note_sha": sha(match["text"]), "kind": UNLINKED_DIFFERS,
+                               "id": match["id"], "adopted": row["adopted"]}
         return None
 
     def updated(self, path: Path, key: str, text: str, fields: dict, description: str, body: str,
@@ -373,6 +385,12 @@ class Run:
         if reason:
             self.report["skipped"].append(f"{path.name}: {reason}")
             return None
+        # Reported, not blocked: a note gets into every agent's core only when its owner makes it hot,
+        # and the loader drops a hot line worded as a command anyway (WP-589 F29 D11).
+        commanding = instruction_scan.findings(f"{fields['name']} {description}")
+        if commanding:
+            self.report["commanding"].append(f"{path.name}: {', '.join(commanding)}; rewrite the description "
+                                             "as a statement, not a command to an agent")
         findings = findings_in(text, self.owner)
         if findings:
             self.report["quarantine"].append(f"{path.name}: {', '.join(findings)}")
@@ -434,7 +452,7 @@ class Run:
     def attempt(self, canon: set[str]) -> tuple[str | None, bool]:
         """One pass over the memory folder. Returns (stop reason, push was rejected)."""
         self.report = {"warning": self.warnings, "sent": [], "linked": [], "skipped": [], "quarantine": [],
-                       "conflict": []}
+                       "conflict": [], "commanding": []}
         self.conflicts = {}
         self.expected_head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         self.existing = existing_notes(self.repo)
@@ -522,10 +540,16 @@ class Run:
         return f"{refused} notes not accepted" if refused else None
 
     def accept_one(self, source: str, conflict: dict | None) -> str | None:
-        if not conflict or conflict["kind"] != CHANGED_UPSTREAM:
+        if not conflict or conflict["kind"] not in ACCEPTABLE:
             return "no conflict of this kind in the last completed run"
         row = self.state.get(source)
-        if not row or row["note_path"] != conflict["note_path"]:
+        if conflict["kind"] == UNLINKED_DIFFERS:
+            # Accepting links the draft to the note it was compared with, as an identical draft would be.
+            if row or not conflict["id"]:
+                return "sync state does not match the conflict"
+            row = {"source": source, "src_sha": "", "id": conflict["id"], "note_path": conflict["note_path"],
+                   "note_sha": "", "adopted": conflict["adopted"]}
+        elif not row or row["note_path"] != conflict["note_path"]:
             return "sync state does not match the conflict"
         draft = self.args.src / source.split(":", 1)[1]
         tmp = draft.with_name(f".{draft.name}.accept")
