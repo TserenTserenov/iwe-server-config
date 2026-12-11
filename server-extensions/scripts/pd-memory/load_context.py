@@ -53,6 +53,10 @@ try:
     import instruction_scan  # shipped next to this file
 except ImportError:  # a partial delivery must not stop the session; hot rules are then withheld, see hot_rules
     instruction_scan = None
+try:
+    import provenance  # shipped next to this file
+except ImportError:  # warning mode only: without it the core is the same, the leak line is just missing
+    provenance = None
 
 TITLE = "## ИнфоЯдро для агентов"
 OUTPUT_CHAR_CAP = 7000
@@ -192,10 +196,23 @@ def persona_card(persona: Path) -> tuple[str, str]:
     return f"\n## Кто вы (из персоны: PD-persona/{CARD_PATH})\n{body}\n", ""
 
 
-def hot_rules(memory: Path) -> tuple[int, list[tuple[str, str]], list[str], list[str]]:
-    """Hot active notes as one line each; unreadable notes and notes worded as commands are named and skipped."""
+def leaks(name: str, description: str, fname: str) -> bool:
+    """Warning-mode check of one hot line; any failure of it leaves the core unchanged."""
+    if provenance is None:
+        return False
+    try:
+        return bool(provenance.projection_findings(
+            {"name": name, "description": description, "path": f"notes/{fname}"}, "local_core"))
+    except Exception:  # a session must start: a broken check costs only the leak line
+        return False
+
+
+def hot_rules(memory: Path) -> tuple[int, list[tuple[str, str]], list[str], list[str], list[str]]:
+    """Hot active notes as one line each; unreadable notes and notes worded as commands are named and skipped.
+    Lines whose name or description carry internal identifiers (WP numbers, session ids, internal
+    addresses) are listed too but still shown: the provenance rule is in warning mode (format v2)."""
     paths = sorted((memory / "notes").glob("*.md"))
-    hot, unreadable, commanding = [], [], []
+    hot, unreadable, commanding, leaky = [], [], [], []
     for path in paths:
         try:
             fields, _body = split_note(path.read_text(encoding="utf-8"))
@@ -209,15 +226,18 @@ def hot_rules(memory: Path) -> tuple[int, list[tuple[str, str]], list[str], list
                 commanding.append(path.name)
                 continue
             name = unframed(fields.get("name") or path.stem)
-            line = f"- **{name}** — {unframed(fields.get('description', ''))} (notes/{path.name})\n"
+            description = unframed(fields.get("description", ""))
+            if leaks(name, description, path.name):
+                leaky.append(path.name)
+            line = f"- **{name}** — {description} (notes/{path.name})\n"
             hot.append((path.name, line))
-    return len(paths), hot, unreadable, commanding
+    return len(paths), hot, unreadable, commanding, leaky
 
 
 def core(memory: Path | None, persona: Path | None, warning: str | None, cap: int = OUTPUT_CHAR_CAP) -> str:
     """Header, the persona card, as many hot rules as fit under cap, the names of the rest and the end frame."""
     cap -= len(END_FRAME)
-    total, hot, unreadable, commanding = hot_rules(memory) if memory else (0, [], [], [])
+    total, hot, unreadable, commanding, leaky = hot_rules(memory) if memory else (0, [], [], [], [])
     card, card_note = persona_card(persona) if persona else ("", "")
     out = header(memory, total, warning)
     if card_note:
@@ -229,6 +249,10 @@ def core(memory: Path | None, persona: Path | None, warning: str | None, cap: in
     elif commanding:
         out += (f"⚠️ Не показаны горячие правила с текстом в виде команды агенту: {len(commanding)} "
                 f"(например, notes/{commanding[0]}); владельцу памяти — переписать описательно.\n")
+    if leaky:
+        out += (f"ℹ️ Внутренние номера (РП, сессии, адреса) в горячих правилах: {len(leaky)} "
+                f"(например, notes/{leaky[0]}); при включении обязательной проверки такие строки "
+                f"не будут показаны — владельцу памяти переписать описание.\n")
     out += card
     if hot:
         out += "\n## Как с вами работать (горячие правила из общей памяти: PD-memory/notes)\n"

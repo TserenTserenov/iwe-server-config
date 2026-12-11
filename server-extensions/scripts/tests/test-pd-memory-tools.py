@@ -5,8 +5,10 @@ Each case builds a throwaway git repository shaped like PD-memory.
 Run: python3 scripts/tests/test-pd-memory-tools.py
 """
 import csv
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,17 @@ version: 1
 ---
 {body}
 """
+
+
+SESSION = "8cdf1929-b470-481e-91b5-8c3afec10141"
+sys.path.insert(0, str(TOOLS))
+import provenance  # noqa: E402
+
+
+def note_field(path, key):
+    """The raw value of one header line of a note."""
+    [value] = re.findall(rf"^{key}: (.*)$", path.read_text(encoding="utf-8").split("\n---", 1)[0], re.M)
+    return value
 
 
 def git(repo, *args, check=True, env=None):
@@ -164,6 +177,40 @@ class Migration(unittest.TestCase):
             self.assertEqual(run(*args, "lessons_one.md").returncode, 0)
             self.assertEqual(read_ids(id_map), [first_id])
 
+    def test_import_carries_the_session_named_by_the_source_and_marks_the_wp_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "lessons_one.md").write_text(
+                "---\nname: one\ndescription: факт\nvalid_from: 2026-06-01\n"
+                f"originSessionId: {SESSION}\n---\nТело\n", encoding="utf-8")
+            out = Path(tmp) / "notes"
+            out.mkdir()
+            res = run(TOOLS / "migrate_v1_to_v2.py", "--src", src, "--out", out, "--id-map", Path(tmp) / "m.csv",
+                      "--host", "test", "--source-label", "src", "lessons_one.md")
+            self.assertEqual(res.returncode, 0, res.stdout)
+            [note] = list(out.glob("one--mem_*.md"))
+            source = provenance.parse_source(note_field(note, "source"))
+            self.assertEqual((source["channel"], source["ref"], source["session"]), ("import", SESSION, SESSION))
+            self.assertEqual(source["context_gaps"],
+                             {"wp": {"status": "unknown", "why": "перенос: номер РП в исходнике не записан"}})
+
+    def test_import_reports_an_untrusted_session_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "lessons_one.md").write_text(
+                "---\nname: one\ndescription: факт\nvalid_from: 2026-06-01\noriginSessionId: WP-272\n---\nТело\n",
+                encoding="utf-8")
+            out = Path(tmp) / "notes"
+            out.mkdir()
+            res = run(TOOLS / "migrate_v1_to_v2.py", "--src", src, "--out", out, "--id-map", Path(tmp) / "m.csv",
+                      "--host", "test", "--source-label", "src", "lessons_one.md")
+            self.assertEqual(res.returncode, 0, res.stdout)
+            self.assertIn("PROV_SESSION_FORMAT", res.stdout)
+            [note] = list(out.glob("one--mem_*.md"))
+            self.assertNotIn("session", provenance.parse_source(note_field(note, "source")))
+
 
 class Hook(unittest.TestCase):
     def test_hook_blocks_third_party_email_and_passes_clean_commit(self):
@@ -212,6 +259,17 @@ class Loader(unittest.TestCase):
             self.assertIn("Общая память могла устареть", res.stdout)  # no remote: pull fails
             quiet = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
             self.assertNotIn("Общая память могла устареть", quiet.stdout)
+
+    def test_internal_numbers_in_a_hot_rule_are_reported_but_the_rule_is_still_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            self.hot(r, "a--x.md", "бот тонкий клиент", "Тело", description="логика в сервисе (РП262)")
+            self.hot(r, "b--x.md", "чистое правило", "Тело", description="суть")
+            run(TOOLS / "build_memory_index.py", r.path)
+            res = run(TOOLS / "load_context.py", "--repo", r.path, "--no-pull")
+            self.assertIn("- **бот тонкий клиент** — логика в сервисе (РП262) (notes/a--x.md)", res.stdout)
+            self.assertIn("Внутренние номера (РП, сессии, адреса) в горячих правилах: 1 (например, notes/a--x.md)",
+                          res.stdout)
 
     def test_does_not_touch_the_clone_while_the_sync_holds_its_lock(self):
         import fcntl
@@ -521,6 +579,100 @@ class Sync(unittest.TestCase):
         self.assertIn("style-personal.md: template with unfilled placeholders", report)
         self.assertNotIn(STRANGER, report)
         self.assertNotIn("protocol-open.md", "".join(notes))
+
+    def test_new_note_takes_the_session_from_the_draft_and_an_edit_keeps_the_provenance(self):
+        (self.src / "feedback_ok.md").write_text(
+            f"---\nname: правило\ndescription: одно правило\ntype: feedback\nvalid_from: 2026-11-01\n"
+            f"originSessionId: {SESSION}\nwp: WP-589\n---\nПервая версия\n", encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        source = provenance.parse_source(note_field(self.r.path / note, "source"))
+        self.assertEqual(source, {"channel": "import", "ref": "test:feedback_ok.md", "kind": "note",
+                                  "session": SESSION, "wp": "WP-589"})
+        # The owner records how the note was observed; the next draft edit must not drop it.
+        owned = dict(source, observation={"executor": "человек", "role": "владелец", "method": "проверка, вывод"})
+        text = (self.r.path / note).read_text(encoding="utf-8")
+        (self.r.path / note).write_text(text.replace(note_field(self.r.path / note, "source"),
+                                                     provenance.format_source(owned)), encoding="utf-8")
+        git(self.r.path, "add", note)
+        git(self.r.path, "commit", "-q", "-m", "owner", env=self.env)
+        git(self.r.path, "push", "-q", "origin", "HEAD")
+        draft = (self.src / "feedback_ok.md").read_text(encoding="utf-8")
+        # A draft edit in another conversation: the owner edit makes it a conflict, the owner version wins.
+        (self.src / "feedback_ok.md").write_text(draft.replace(SESSION, "2026-12-11-21-other-talk"), encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host",
+                             "test", "--state", self.state, "--canon-dir", self.canon,
+                             "--accept-upstream", "feedback_ok.md", env=self.env).returncode, 0)
+        draft = (self.src / "feedback_ok.md").read_text(encoding="utf-8")
+        (self.src / "feedback_ok.md").write_text(draft.replace("Первая версия", "Вторая версия"), encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertIn("version: 2", (self.r.path / note).read_text(encoding="utf-8"))
+        self.assertEqual(provenance.parse_source(note_field(self.r.path / note, "source")), owned)
+
+    def test_untrusted_context_in_the_draft_is_reported_and_not_written(self):
+        (self.src / "feedback_ok.md").write_text(
+            "---\nname: правило\ndescription: одно правило\ntype: feedback\nvalid_from: 2026-11-01\n"
+            "originSessionId: WP-272\nwp: 217\n---\nТело\n", encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        source = provenance.parse_source(note_field(self.r.path / note, "source"))
+        self.assertNotIn("session", source)
+        self.assertNotIn("wp", source)
+        report = (self.state / "last-run.md").read_text(encoding="utf-8")
+        self.assertIn("## provenance (1)\n- feedback_ok.md: PROV_SESSION_FORMAT, PROV_WP_FORMAT", report)
+
+    def edit_own_note(self, old_line, new_line):
+        """Replace the source line of the only note as an earlier writer left it; the sync state stays in step."""
+        [note] = self.remote_notes()
+        path = self.r.path / note
+        path.write_text(path.read_text(encoding="utf-8").replace(old_line, new_line), encoding="utf-8")
+        git(self.r.path, "add", note)
+        git(self.r.path, "commit", "-q", "--no-verify", "-m", "earlier writer", env=self.env)
+        git(self.r.path, "push", "-q", "origin", "HEAD")
+        state = self.state / "state.csv"
+        with state.open(newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        rows[0]["note_sha"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        with state.open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+        return path
+
+    def test_edit_of_an_old_note_keeps_its_source_line_byte_for_byte(self):
+        self.write("feedback_ok.md", body="Первая версия")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        legacy = 'source: { channel: "import", ref: "test:feedback_ok.md" }'
+        path = self.edit_own_note("source: " + note_field(self.r.path / note, "source"), legacy)
+        self.write("feedback_ok.md", body="Вторая версия")
+        self.assertEqual(self.sync().returncode, 0)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("version: 2", text)
+        self.assertIn("\n" + legacy + "\n", text)
+        self.assertIn("## provenance (0)", (self.state / "last-run.md").read_text(encoding="utf-8"))
+
+    def test_unreadable_source_line_is_a_conflict_not_a_rewrite(self):
+        self.write("feedback_ok.md", body="Первая версия")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        broken = "source: { channel: 'import', ref: 'test:feedback_ok.md' }"
+        path = self.edit_own_note("source: " + note_field(self.r.path / note, "source"), broken)
+        self.write("feedback_ok.md", body="Вторая версия")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertIn(broken, path.read_text(encoding="utf-8"))
+        self.assertNotIn("Вторая версия", path.read_text(encoding="utf-8"))
+        self.assertIn("source line unreadable", (self.state / "last-run.md").read_text(encoding="utf-8"))
+
+    def test_draft_without_context_gets_unknown_gaps_and_no_warning(self):
+        self.write("feedback_ok.md")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        source = provenance.parse_source(note_field(self.r.path / note, "source"))
+        self.assertEqual({k: v["status"] for k, v in source["context_gaps"].items()},
+                         {"session": "unknown", "wp": "unknown"})
+        self.assertIn("## provenance (0)", (self.state / "last-run.md").read_text(encoding="utf-8"))
 
     def test_rerun_is_idempotent_change_bumps_version_foreign_edit_is_conflict(self):
         self.write("feedback_ok.md", body="Первая версия")

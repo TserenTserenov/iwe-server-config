@@ -77,6 +77,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import migrate_v1_to_v2 as mig  # noqa: E402
 import personal_scan  # noqa: E402
 import instruction_scan  # noqa: E402
+import provenance  # noqa: E402
 
 INDEX_NAMES = {"MEMORY.md", "MEMORY-warm.md"}
 STATE_FIELDS = ["source", "src_sha", "id", "note_path", "note_sha", "adopted"]
@@ -94,7 +95,6 @@ OWNER_FIELDS = ("horizon", "status", "superseded_by")
 ACCEPTED_FIELDS = ("name", "description", "type") + OWNER_FIELDS
 QUOTED_FIELDS = {"name", "description"}
 PUSH_ATTEMPTS = 3
-SOURCE_REF = re.compile(r'^source:.*\bref: "((?:[^"\\]|\\.)*)"', re.M)
 
 
 def sha(text: str) -> str:
@@ -167,20 +167,18 @@ def platform_names(canon_dir: Path) -> set[str]:
     return {p.name for p in canon_dir.rglob("*.md")} if canon_dir.is_dir() else set()
 
 
-def unescape(value: str) -> str:
-    return value.replace('\\"', '"').replace("\\\\", "\\")
-
-
 def existing_notes(repo: Path) -> dict[str, list[dict]]:
     """Notes already in PD-memory by source file name: {file name: [{ref, note_path, id, text}]}."""
     found: dict[str, list[dict]] = {}
     for path in sorted((repo / "notes").glob("*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
         fm, _body = mig.split_frontmatter(text)
-        m = SOURCE_REF.search(text[:text.find("\n---", 4)])
-        if not m or ":" not in m.group(1):
+        try:
+            ref = provenance.parse_source(fm.get("source", "")).get("ref", "")
+        except provenance.SourceError:
             continue
-        ref = unescape(m.group(1))
+        if not isinstance(ref, str) or ":" not in ref:
+            continue
         found.setdefault(ref.split(":", 1)[1], []).append(
             {"ref": ref, "note_path": str(path.relative_to(repo)), "id": fm.get("id", ""), "text": text})
     return found
@@ -222,6 +220,15 @@ def same_content(fields: dict, description: str, body: str, note_text: str) -> b
     mine = {"name": fields["name"], "description": description, "type": fields["type"]}
     return (all(same_value(fm.get(k, ""), mine[k]) for k in COMPARED_FIELDS)
             and note_body.strip() == body.strip())
+
+
+def sync_source(key: str, draft_fm: dict) -> dict:
+    """Provenance of a new note from an agent draft: the session id Claude Code writes into the draft
+    (originSessionId) and a WP number only when the draft header names one; nothing is guessed from the body."""
+    return provenance.build_source(
+        "import", key, session=draft_fm.get("originSessionId", ""), wp=draft_fm.get("wp", ""),
+        gaps={"session": {"status": "unknown", "why": "черновик не указывает сессию"},
+              "wp": {"status": "unknown", "why": "черновик не указывает РП"}})
 
 
 def classify(path: Path, text: str, canon: set[str]) -> tuple[dict | None, str, str]:
@@ -355,11 +362,28 @@ class Run:
                                    "note_sha": sha(current), "kind": kind}
             return None
         old, _ = mig.split_frontmatter(current)
+        try:
+            source = provenance.parse_source(old.get("source", ""))
+        except provenance.SourceError as exc:
+            # The provenance of the previous version is kept, never rebuilt: the owner repairs the line.
+            self.report["conflict"].append(f"{path.name} -> {row['note_path']}: source line unreadable ({exc})")
+            return None
+        self.note_provenance(path, source)
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        note = mig.render(with_owner_fields(fields, old), row["id"], description, self.args.host, key, False,
+        note = mig.render(with_owner_fields(fields, old), row["id"], description, self.args.host, source, False,
                           version=int(old.get("version", "1")) + 1, created_at=old.get("created_at"), updated_at=now,
                           agent=self.args.agent)
         return self.checked(path, target, note + body.lstrip("\n"), key, text, row["id"], "")
+
+    def note_provenance(self, path: Path, source: dict, extra: list[str] | None = None) -> None:
+        """Warning mode (format v2, «Приёмка реализации»): codes go to the report, the note is written as is."""
+        codes = list(extra or [])
+        try:
+            codes += provenance.review(source)
+        except Exception as exc:  # warning mode: a broken check must not stop the run
+            codes.append(f"PROV_CHECK_FAILED ({type(exc).__name__})")
+        if codes:
+            self.report["provenance"].append(f"{path.name}: {', '.join(codes)}")
 
     def checked(self, path: Path, target: Path, note: str, key: str, text: str, note_id: str,
                 adopted: str) -> tuple | None:
@@ -395,7 +419,7 @@ class Run:
         if findings:
             self.report["quarantine"].append(f"{path.name}: {', '.join(findings)}")
             return None
-        _fm, body = mig.split_frontmatter(text)
+        draft_fm, body = mig.split_frontmatter(text)
         if row and row["adopted"]:
             self.report["conflict"].append(f"{path.name} -> {row['note_path']}: note of another host, edit it there")
             return None
@@ -405,7 +429,10 @@ class Run:
             return self.link_or_conflict(path, key, text, fields, description, body)
         note_id = f"mem_{mig.new_ulid()}"
         target = self.repo / "notes" / f"{mig.slugify(fields['name'])}--{note_id}.md"
-        note = mig.render(fields, note_id, description, self.args.host, key, False,
+        source = sync_source(key, draft_fm)
+        self.note_provenance(path, source, provenance.input_codes(draft_fm.get("originSessionId", ""),
+                                                                  draft_fm.get("wp", "")))
+        note = mig.render(fields, note_id, description, self.args.host, source, False,
                           agent=self.args.agent) + body.lstrip("\n")
         return self.checked(path, target, note, key, text, note_id, "")
 
@@ -452,7 +479,7 @@ class Run:
     def attempt(self, canon: set[str]) -> tuple[str | None, bool]:
         """One pass over the memory folder. Returns (stop reason, push was rejected)."""
         self.report = {"warning": self.warnings, "sent": [], "linked": [], "skipped": [], "quarantine": [],
-                       "conflict": [], "commanding": []}
+                       "conflict": [], "commanding": [], "provenance": []}
         self.conflicts = {}
         self.expected_head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         self.existing = existing_notes(self.repo)

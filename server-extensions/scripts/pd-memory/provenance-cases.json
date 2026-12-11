@@ -1,0 +1,236 @@
+{
+  "about": "Contract cases of the provenance rule (format v2, WP-616 F23 option B; WP-589 F29 D17). Both write paths (computer: scripts/pd-memory; platform: before the queue) must give the same codes and projections. Warning mode until the five acceptance trials pass.",
+  "source_cases": [
+    {
+      "name": "trial 1: new note with known context",
+      "source": "{ channel: \"import\", ref: \"mac:feedback_x.md\", kind: \"note\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", wp: \"WP-589\" }",
+      "legacy": false,
+      "codes": []
+    },
+    {
+      "name": "trial 2: conversation outside a WP",
+      "source": "{ channel: \"editor\", ref: \"mac:feedback_y.md\", kind: \"note\", session: \"2026-12-11-20-wp589-provenance-v2\", context_gaps: { wp: { status: \"not_applicable\", why: \"разговор вне РП\" } } }",
+      "legacy": false,
+      "codes": []
+    },
+    {
+      "name": "trial 3: old import, written before the rule",
+      "source": "{ channel: \"import\", ref: \"tsekh-1:lessons_advisory_lock_single_replica.md\" }",
+      "legacy": true,
+      "codes": [
+        "PROV_KIND_INVALID",
+        "PROV_SESSION_MISSING",
+        "PROV_WP_MISSING"
+      ],
+      "review_codes": []
+    },
+    {
+      "name": "conclusion whose observation is read from the record its ref points to: a reviewer confirms it",
+      "source": "{ channel: \"editor\", ref: \"MC-sessions:2026-12/11/x/observation.md\", kind: \"derived\", session: \"2026-12-11-20-wp589-provenance-v2\", wp: \"WP-589\" }",
+      "legacy": false,
+      "codes": [
+        "PROV_DERIVED_OBSERVATION_BY_REF"
+      ]
+    },
+    {
+      "name": "negative: session and WP written as maps",
+      "source": "{ channel: \"import\", ref: \"mac:a.md\", kind: \"note\", session: { a: \"b\" }, wp: { n: \"589\" } }",
+      "legacy": false,
+      "codes": [
+        "PROV_SESSION_FORMAT",
+        "PROV_WP_FORMAT"
+      ]
+    },
+    {
+      "name": "trial 4: new conclusion on an old record, context unknown, stays under review",
+      "source": "{ channel: \"editor\", ref: \"tsekh-1:lessons_advisory_lock_single_replica.md\", kind: \"derived\", observation: { executor: \"claude-code\", role: \"Аудитор\", method: \"сверка журнала\" }, context_gaps: { session: { status: \"unknown\", why: \"старая запись без сессии\" }, wp: { status: \"unknown\", why: \"старая запись без РП\" } } }",
+      "legacy": false,
+      "codes": [
+        "PROV_DERIVED_UNKNOWN_CONTEXT"
+      ]
+    },
+    {
+      "name": "trial 4b: new conclusion with full context and observation",
+      "source": "{ channel: \"editor\", ref: \"MC-sessions:2026-12/11/x/report.md\", kind: \"derived\", session: \"2026-12-11-20-wp589-provenance-v2\", wp: \"WP-589\", observation: { executor: \"codex\", role: \"проверяющий\", method: \"прогон тестов\" } }",
+      "legacy": false,
+      "codes": []
+    },
+    {
+      "name": "reason with delimiters and an escaped quote reads back unchanged",
+      "source": "{ channel: \"import\", ref: \"mac:a.md\", kind: \"note\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", context_gaps: { wp: { status: \"unknown\", why: \"черновик: {без РП}, см. \\\"раздел\\\" \\\\ далее\" } } }",
+      "legacy": false,
+      "codes": []
+    },
+    {
+      "name": "negative: derived without observation and without ref",
+      "source": "{ channel: \"editor\", kind: \"derived\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", wp: \"WP-589\" }",
+      "legacy": false,
+      "codes": [
+        "PROV_REF_MISSING",
+        "PROV_DERIVED_NO_OBSERVATION"
+      ]
+    },
+    {
+      "name": "negative: observation without a method",
+      "source": "{ channel: \"editor\", ref: \"mac:a.md\", kind: \"derived\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", wp: \"WP-589\", observation: { executor: \"kimi\", role: \"критик\" } }",
+      "legacy": false,
+      "codes": [
+        "PROV_OBSERVATION_INCOMPLETE"
+      ]
+    },
+    {
+      "name": "negative: gap with an unknown status and no reason",
+      "source": "{ channel: \"import\", ref: \"mac:a.md\", kind: \"note\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", context_gaps: { wp: { status: \"missing\" } } }",
+      "legacy": false,
+      "codes": [
+        "PROV_WP_GAP_STATUS",
+        "PROV_WP_GAP_REASON"
+      ]
+    },
+    {
+      "name": "negative: malformed session and WP, value and gap together, unknown gap key",
+      "source": "{ channel: \"import\", ref: \"mac:a.md\", kind: \"note\", session: \"вчерашняя беседа\", wp: \"589\", context_gaps: { wp: { status: \"unknown\", why: \"x\" }, host: { status: \"unknown\", why: \"x\" } } }",
+      "legacy": false,
+      "codes": [
+        "PROV_SESSION_FORMAT",
+        "PROV_WP_AND_GAP",
+        "PROV_WP_FORMAT",
+        "PROV_GAP_KEY_UNKNOWN"
+      ]
+    },
+    {
+      "name": "negative: no channel, gaps not a map",
+      "source": "{ ref: \"mac:a.md\", kind: \"note\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", wp: \"WP-589\", context_gaps: \"нет\" }",
+      "legacy": false,
+      "codes": [
+        "PROV_CHANNEL_MISSING",
+        "PROV_GAPS_INVALID"
+      ]
+    },
+    {
+      "name": "negative: session value and session gap together",
+      "source": "{ channel: \"import\", ref: \"mac:a.md\", kind: \"note\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\", wp: \"WP-589\", context_gaps: { session: { status: \"unknown\", why: \"x\" } } }",
+      "legacy": false,
+      "codes": [
+        "PROV_SESSION_AND_GAP"
+      ]
+    },
+    {
+      "name": "negative: session gap with a bad status and no reason",
+      "source": "{ channel: \"import\", ref: \"mac:a.md\", kind: \"note\", wp: \"WP-589\", context_gaps: { session: { status: \"later\", why: \"\" } } }",
+      "legacy": false,
+      "codes": [
+        "PROV_SESSION_GAP_STATUS",
+        "PROV_SESSION_GAP_REASON"
+      ]
+    }
+  ],
+  "unreadable_sources": [
+    "{ channel: \"import\", ref: \"mac:a.md\"",
+    "channel: import",
+    "{ channel: \"import\", channel: \"editor\" }",
+    "{ channel: 'import', ref: 'mac:a.md' }",
+    "{ channel: \"import\", ref: mac:a.md }",
+    "{ channel: \"import\", }",
+    "{ channel: \"import\", \"a b\": \"c\" }"
+  ],
+  "projection_cases": [
+    {
+      "name": "trial 5: external output with a control internal id in a field, a link and the body",
+      "note": {
+        "name": "Бот - тонкий клиент",
+        "description": "Новую логику класть в сервис платформы (РП-73)",
+        "path": "notes/bot-thin-client--mem_01M9FW0S3VXQNVKMF43ESN90M8.md",
+        "source": "{ channel: \"import\", ref: \"tsekh-1:feedback_bot.md\", session: \"8cdf1929-b470-481e-91b5-8c3afec10141\" }",
+        "refs": "[ { type: wp, target: WP-262 } ]",
+        "body": "Решение из сессии 2026-12-11-20-wp589-provenance-v2, см. mem_01M9FW0S3VXQNVKMF43ESN90M8"
+      },
+      "profile": "external",
+      "projection": {
+        "name": "Бот - тонкий клиент",
+        "description": "Новую логику класть в сервис платформы (РП-73)"
+      },
+      "leaks": [
+        "wp_number"
+      ]
+    },
+    {
+      "name": "external output of a clean note leaks nothing",
+      "note": {
+        "name": "Zulip только чтение",
+        "description": "Сообщения публикует только владелец",
+        "path": "notes/zulip--mem_01M9FW1985TXVDK8H2E8H1FFX4.md",
+        "body": "Номер РП-73 и сессия 8cdf1929-b470-481e-91b5-8c3afec10141 остаются в теле"
+      },
+      "profile": "external",
+      "projection": {
+        "name": "Zulip только чтение",
+        "description": "Сообщения публикует только владелец"
+      },
+      "leaks": []
+    },
+    {
+      "name": "local core keeps the relative path and does not count it as a leak",
+      "note": {
+        "name": "Zulip только чтение",
+        "description": "Сообщения публикует только владелец",
+        "path": "notes/zulip--mem_01M9FW1985TXVDK8H2E8H1FFX4.md",
+        "body": "тело"
+      },
+      "profile": "local_core",
+      "projection": {
+        "name": "Zulip только чтение",
+        "description": "Сообщения публикует только владелец",
+        "path": "notes/zulip--mem_01M9FW1985TXVDK8H2E8H1FFX4.md"
+      },
+      "leaks": []
+    }
+  ],
+  "leak_cases": [
+    {
+      "text": "сессия 8cdf1929-b470-481e-91b5-8c3afec10141",
+      "leaks": [
+        "uuid"
+      ]
+    },
+    {
+      "text": "журнал 2026-12-11-20-wp589-provenance-v2",
+      "leaks": [
+        "session_slug"
+      ]
+    },
+    {
+      "text": "см. mem_01M9FW0S3VXQNVKMF43ESN90M8",
+      "leaks": [
+        "memory_id"
+      ]
+    },
+    {
+      "text": "черновик tsekh-1:feedback_bot.md",
+      "leaks": [
+        "host_file"
+      ]
+    },
+    {
+      "text": "файл в /home/someone/IWE/x.md",
+      "leaks": [
+        "internal_path"
+      ]
+    },
+    {
+      "text": "решение РП262 и WP-589, РП №73",
+      "leaks": [
+        "wp_number"
+      ]
+    },
+    {
+      "text": "Созидай системно: время 10:30, счёт 1:0",
+      "leaks": []
+    }
+  ],
+  "bad_paths": [
+    "/home/someone/IWE/PD-memory/notes/a.md",
+    "notes/../secret.md",
+    "MEMORY.md"
+  ]
+}

@@ -25,6 +25,9 @@ import time
 import unicodedata
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import provenance  # noqa: E402
+
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 TYPES = {"user", "feedback", "project", "reference", "lesson", "protocol"}
 HORIZONS = {"hot", "warm", "cold", "archive"}
@@ -111,6 +114,14 @@ def derive(path: Path, fm: dict) -> tuple[dict, list[str]]:
             "origin": fm.get("originSessionId", "")}, notes
 
 
+def import_source(fields: dict, key: str) -> dict:
+    """Provenance of a note carried over from an old store: the session only when the source names it."""
+    return provenance.build_source(
+        "import", fields["origin"] or key, session=fields["origin"],
+        gaps={"session": {"status": "unknown", "why": "в исходнике нет идентификатора сессии"},
+              "wp": {"status": "unknown", "why": "перенос: номер РП в исходнике не записан"}})
+
+
 def load_id_map(path: Path) -> dict:
     if not path.exists():
         return {}
@@ -122,7 +133,7 @@ def yaml_str(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render(fields: dict, note_id: str, description: str, host: str, source_ref: str, bundle: bool,
+def render(fields: dict, note_id: str, description: str, host: str, source: dict, bundle: bool,
            version: int = 1, created_at: str | None = None, updated_at: str | None = None,
            agent: str = "claude-code") -> str:
     domains = fields["domains"].strip("[]")
@@ -141,7 +152,7 @@ def render(fields: dict, note_id: str, description: str, host: str, source_ref: 
         f"valid_from: {fields['valid_from']}",
         f"version: {version}", f"created_at: {created_at}", f"updated_at: {updated_at}",
         f"author: {{ agent: {yaml_str(agent)}, host: {yaml_str(host)} }}",
-        f"source: {{ channel: \"import\", ref: {yaml_str(source_ref)} }}",
+        f"source: {provenance.format_source(source)}",
         "sensitivity: internal", "refs: []", "owner: user", "---", "",
     ]
     return "\n".join(lines)
@@ -183,11 +194,12 @@ def main() -> int:
             refused = True
             print(f"{key}\trefused\tname collision {target.name}")
             continue
-        source_ref = fields["origin"] or key
-        target.write_text(render(fields, note_id, description, args.host, source_ref, fname in args.bundle)
+        target.write_text(render(fields, note_id, description, args.host, import_source(fields, key),
+                                 fname in args.bundle)
                           + body.lstrip("\n"), encoding="utf-8")
         if not row:
             new_rows.append({"source": key, "sha256": hashlib.sha256(text.encode()).hexdigest(), "id": note_id})
+        notes += provenance.input_codes(fields["origin"], "")
         print(f"{key}\tconverted\t{target.name}\t{'; '.join(notes) or '-'}")
     if new_rows:
         exists = args.id_map.exists()
