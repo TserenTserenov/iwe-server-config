@@ -319,6 +319,102 @@ git -C "$RELEASE_WORKTREE" commit -qm "persist runtime journal before isolated c
 [ ! -e "$RELEASE_SEM" ] && [ -f "$RELEASE_SEM.closed" ] && [ ! -e "$RELEASE_WORKTREE" ] \
   || { echo "FAIL: nested verify-r23 release-step proof did not close exact isolated session" >&2; exit 1; }
 
+# WP-484 F361: the runner skipped commit-push and rewrote its card while the
+# first release left a PREPARED transaction. A retry may only verify delivery.
+prepare_isolated_session skipped-push-retry skipped-push-retry-session
+RETRY_SEM="$CASE_SEM"
+RETRY_WORKTREE="$CASE_WORKTREE"
+RETRY_CARD_REL="inbox/agent/tasks/RUN-quick-close-skipped-push-retry.md"
+git -C "$RETRY_WORKTREE" rm -q --cached "$RETRY_CARD_REL"
+git -C "$RETRY_WORKTREE" commit -qm "keep the active runner card out of Git"
+printf 'Work that must reach main.\n' > "$RETRY_WORKTREE/skipped-push-deliverable.md"
+git -C "$RETRY_WORKTREE" add skipped-push-deliverable.md
+git -C "$RETRY_WORKTREE" commit -qm "prepare a deliverable for the retry"
+printf '%s\n' 'file: skipped-push-deliverable.md' >> "$RETRY_SEM"
+
+write_retry_card() {
+  python3 - "$RETRY_WORKTREE/$RETRY_CARD_REL" "$TEST_ROOT/.iwe-runtime/run-card-audit" "$1" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+card, audit = map(Path, sys.argv[1:3])
+resumed = sys.argv[3] == "resumed"
+run_id = "quick-close-skipped-push-retry"
+history = [{"step": "commit-push-gate-fallback", "type": "reflex"}]
+if resumed:
+    history.append({"step": "session-guard-release", "type": "reflex"})
+data = {
+    "kind": "process-run",
+    "process_id": "quick-close",
+    "run_id": run_id,
+    "requested_slug": "skipped-push-retry",
+    "owner_session_id": "skipped-push-retry-session",
+    "status": "running",
+    "current_step": "session-guard-release",
+    "results": {
+        "gather-session-facts": {"wp": "WP-484", "commit_needed": False, "session_file_exists": False},
+        "verify-r23": {"verdict": "pass"},
+    },
+    "history": history,
+}
+body = ("\n# Карточка запуска: quick-close\n\n"
+        "Автоматически обновляется `process-runner.py`. Не редактировать руками -- "
+        "карточка производная, source-of-truth = `~/.iwe/gate-decisions.jsonl` "
+        "и сам раннер (DP.SC.054 инвариант 3).\n")
+raw = ("---\n" + yaml.safe_dump(data) + "---\n" + body).encode("utf-8")
+card.write_bytes(raw)
+if resumed:
+    event = {"actor": "process-runner", "event": "written", "process_id": "quick-close",
+             "run_id": run_id, "status": "running", "card_path": str(card),
+             "sha256": hashlib.sha256(raw).hexdigest()}
+    audit.mkdir(parents=True, exist_ok=True)
+    (audit / f"{run_id}.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+PY
+}
+
+write_retry_card initial
+retry_status=0
+IWE_SESSION_GUARD_FAULT_POINT=after-prepared /bin/bash "$GUARD" close \
+  --wp WP-484 --slug skipped-push-retry --agent fixture >"$TEST_ROOT/retry-prepared.log" 2>&1 \
+  || retry_status=$?
+[ "$retry_status" -eq 99 ] || { cat "$TEST_ROOT/retry-prepared.log" >&2; exit 1; }
+
+write_retry_card resumed
+retry_before=$(git -C "$ORIGIN" rev-parse refs/heads/main)
+idle_before=$(idle_count)
+if /bin/bash "$GUARD" close --wp WP-484 --slug skipped-push-retry --agent fixture >"$TEST_ROOT/retry-undelivered.log" 2>&1; then
+  cat "$TEST_ROOT/retry-undelivered.log" >&2
+  echo "FAIL: skipped-push retry closed without publication proof" >&2
+  exit 1
+fi
+assert_failed_close_preserved_projections "$RETRY_SEM" "$RETRY_WORKTREE" "$idle_before"
+grep -q 'прежняя доставка коммитов и заявок не подтверждена' "$TEST_ROOT/retry-undelivered.log" \
+  || { cat "$TEST_ROOT/retry-undelivered.log" >&2; exit 1; }
+[ "$(git -C "$ORIGIN" rev-parse refs/heads/main)" = "$retry_before" ] \
+  || { echo "FAIL: skipped-push retry sent unpublished commits" >&2; exit 1; }
+if grep -q '^close_publish_proof:' "$RETRY_SEM"; then
+  echo "FAIL: skipped-push retry recorded an unverified publication" >&2
+  exit 1
+fi
+
+# A squash publishes the same final tree under a different commit, leaving
+# the original source commits outside the main ancestry.
+retry_tree=$(git -C "$RETRY_WORKTREE" rev-parse 'HEAD^{tree}')
+retry_published=$(git -C "$RETRY_WORKTREE" commit-tree "$retry_tree" -p "$retry_before" \
+  -m "publish the retry deliverable as one squash commit")
+git -C "$RETRY_WORKTREE" push -q origin "$retry_published:refs/heads/main"
+IWE_TEST_ISOLATE_PUSH_FAIL=1 /bin/bash "$GUARD" close --wp WP-484 --slug skipped-push-retry --agent fixture \
+  >"$TEST_ROOT/retry-delivered.log" 2>&1 || { cat "$TEST_ROOT/retry-delivered.log" >&2; exit 1; }
+[ ! -e "$RETRY_SEM" ] && [ -f "$RETRY_SEM.closed" ] && [ ! -e "$RETRY_WORKTREE" ] &&
+  grep -q '^close_publish_proof:' "$RETRY_SEM.closed" &&
+  [ "$(git -C "$ORIGIN" rev-parse refs/heads/main)" = "$retry_published" ] \
+  || { echo "FAIL: retry did not close with the recorded proof and the published squash intact" >&2; exit 1; }
+echo "PASS: skipped-push retry verifies the published squash and never sends commits"
+
 # WP-561 F90: the runner calls close from its own release step while its card
 # is still non-terminal and, being git-ignored, untracked in the isolated copy.
 # Close allows exactly that card and removes the copy with it; afterwards the

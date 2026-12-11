@@ -12490,8 +12490,8 @@ finally:
 PY
 }
 
-_runner_release_retry_snapshot_sha() {  # <semaphore> <same frozen card path>
-  local semaphore="$1" card="$2" owner wp slug current_sha
+_runner_release_retry_snapshot() {  # <semaphore> <same frozen card path>; prints SHA and delivery mode
+  local semaphore="$1" card="$2" owner wp slug current_sha delivery_mode
   owner=$(_unique_record_field "$semaphore" harness_session_id || true)
   [ -n "$owner" ] || owner=$(_legacy_codex_harness_session_id "$semaphore" || true)
   [ -n "$owner" ] || return 1
@@ -12502,7 +12502,7 @@ _runner_release_retry_snapshot_sha() {  # <semaphore> <same frozen card path>
   # Accept that progress only from its own audited write, after validating
   # the same owner/WP/slug/release gate again. PREPARED bytes stay immutable;
   # source HEAD, scope, claims and fresh main proof remain separate gates.
-  python3 - "$card" "$IWE_ROOT/.iwe-runtime/run-card-audit" <<'PY' || return 1
+  delivery_mode=$(python3 - "$card" "$IWE_ROOT/.iwe-runtime/run-card-audit" <<'PY'
 import hashlib
 import json
 import os
@@ -12546,11 +12546,22 @@ try:
                      "и сам раннер (DP.SC.054 инвариант 3).\n")
     if body != expected_body or doc.get("kind") != "process-run":
         raise ValueError("not a derived runner body")
-    if doc["results"]["commit-push"].get("all_pushed") is not True:
-        raise ValueError("publication did not succeed")
-    if not any(item.get("step") == "session-guard-release" and item.get("type") == "reflex"
-               for item in doc.get("history", [])):
+    history = doc.get("history", [])
+    steps = {item.get("step") for item in history if item.get("type") == "reflex"}
+    if "session-guard-release" not in steps:
         raise ValueError("no previous release attempt")
+    results = doc["results"]
+    if "commit-push" in results:
+        if results["commit-push"].get("all_pushed") is not True:
+            raise ValueError("publication did not succeed")
+        delivery_mode = "pushed"
+    else:
+        facts = results["gather-session-facts"]
+        if (facts.get("commit_needed") is not False or facts.get("session_file_exists") is not False
+                or "commit-push-gate-fallback" not in steps
+                or any(item.get("step") == "commit-push" for item in history)):
+            raise ValueError("publication was not explicitly skipped")
+        delivery_mode = "prior-delivery"
     run_id = doc["run_id"]
     if card.name != "RUN-" + run_id + ".md" or audit_root.is_symlink():
         raise ValueError("audit route changed")
@@ -12560,11 +12571,27 @@ try:
                     sha256=hashlib.sha256(raw).hexdigest())
     if any(event.get(key) != value for key, value in expected.items()):
         raise ValueError("current card is not the runner's audited write")
+    print(delivery_mode)
 except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
     raise SystemExit(1)
 PY
+  ) || return 1
   [ "$(_terminal_card_snapshot_sha "$card" release-step "$owner" "$wp" "$slug" || true)" = "$current_sha" ] || return 1
-  printf '%s\n' "$current_sha"
+  printf '%s %s\n' "$current_sha" "$delivery_mode"
+}
+
+_prepared_skipped_push_has_publish_proof() {  # <semaphore> <worktree>
+  local semaphore="$1" worktree="$2" remote
+  timeout 10 git -C "$worktree" fetch --quiet origin \
+    '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null || return 1
+  remote=$(git -C "$worktree" rev-parse --verify 'refs/remotes/origin/main^{commit}') || return 1
+  # A checkout receipt may stand in for the frozen-set proof only while
+  # the checkout still matches that set.
+  _prepared_source_set_has_publish_proof "$semaphore" "$worktree" || {
+    _prepared_source_worktree_unchanged "$semaphore" "$worktree" \
+      && _receipt_checkout_has_publish_proof "$semaphore" "$worktree" "$remote"
+  } || return 1
+  _claimed_commits_have_publish_proof "$semaphore"
 }
 
 # WP-530 Ф61 G5: the PREPARED snapshot answers two different questions that
@@ -12574,7 +12601,7 @@ PY
 # removing it need both; proving that the frozen set was delivered needs only
 # identity -- the copy may have moved on since (live case WP-600).
 _prepared_source_snapshot_matches() {  # <semaphore> <worktree>
-  _prepared_source_worktree_unchanged "$1" "$2" && _prepared_source_identity_matches "$1" "$2"
+  _prepared_source_worktree_unchanged "$1" "$2" && _prepared_source_identity_matches "$1" "$2" >/dev/null
 }
 
 _prepared_worktree_status_sha() {  # <semaphore> <worktree>: clean-status digest under PREPARED rules, empty if dirty
@@ -12604,10 +12631,11 @@ _prepared_source_worktree_unchanged() {  # <semaphore> <worktree>
   [ -n "$actual_status" ] && [ "$actual_status" = "$expected_status" ]
 }
 
-_prepared_source_identity_matches() {  # <semaphore> <worktree>
+_prepared_source_identity_matches() {  # <semaphore> <worktree>; prints prior-delivery for a proof-only retry
   local semaphore="$1" worktree="$2" expected_head expected_common
   local expected_base expected_commits expected_claims terminal_kind terminal_ref terminal_sha
   local expected_origin expected_target actual_common actual_commits actual_claims actual_terminal actual_origin
+  local retry_snapshot retry_sha retry_delivery
   [ -d "$worktree" ] && [ ! -L "$worktree" ] || return 1
   expected_head=$(_unique_record_field "$semaphore" close_delivery_source_head) || return 1
   expected_common=$(_unique_record_field "$semaphore" close_delivery_common_dir) || return 1
@@ -12635,7 +12663,17 @@ _prepared_source_identity_matches() {  # <semaphore> <worktree>
   [ -n "$actual_terminal" ] || return 1
   if [ "$actual_terminal" != "$terminal_sha" ]; then
     [ "$terminal_kind" = "file" ] || return 1
-    [ "$(_runner_release_retry_snapshot_sha "$semaphore" "$terminal_ref" || true)" = "$actual_terminal" ] || return 1
+    retry_snapshot=$(_runner_release_retry_snapshot "$semaphore" "$terminal_ref") || return 1
+    read -r retry_sha retry_delivery <<<"$retry_snapshot"
+    [ "$retry_sha" = "$actual_terminal" ] || return 1
+    if [ "$retry_delivery" = "prior-delivery" ]; then
+      _prepared_skipped_push_has_publish_proof "$semaphore" "$worktree" >/dev/null || {
+        echo "PREPARED: отправку пропустили, прежняя доставка коммитов и заявок не подтверждена" >&2
+        return 1
+      }
+      [ "$(_terminal_proof_snapshot_sha "$terminal_kind" "$terminal_ref" || true)" = "$actual_terminal" ] || return 1
+      printf '%s\n' "$retry_delivery"
+    fi
     printf 'Session CLOSE: повторный release подтверждён записью раннера; PREPARED сохранён, current terminal=%s\n' "$actual_terminal" >&2
   fi
 }
@@ -12781,7 +12819,7 @@ _range_commits_have_publish_proof() {  # <worktree> <fresh remote OID> <excluded
 
 _prepared_worktree_removal_proof() {  # <semaphore> <worktree>: a copy that left its PREPARED snapshot holds only delivered work
   local semaphore="$1" worktree="$2" remote head branch tip
-  _prepared_source_identity_matches "$semaphore" "$worktree" || {
+  _prepared_source_identity_matches "$semaphore" "$worktree" >/dev/null || {
     echo "Session CLOSE: PREPARED identity (repo/range/claims/terminal) не совпадает" >&2
     _prepared_source_identity_explain "$semaphore" "$worktree"; return 1; }
   [ -n "$(_prepared_worktree_status_sha "$semaphore" "$worktree" || true)" ] || {
@@ -13828,7 +13866,8 @@ _close_delivery_and_transition() {
         delivery_state="published"
         echo "⚠️  session-guard: PREPARED-снимок закрыт ВРУЧНУЮ (--abandon-prepared), без криптографического proof доставки. Коммиты: ${ABANDON_SOURCE_COMMITS[*]}${ABANDON_ATTEST_CLAIMS[*]:+; дополнительные заявки: ${ABANDON_ATTEST_CLAIMS[*]}}. close_publish_proof=manual-abandon-attestation/v1 в семафоре — постоянный видимый в аудите след." >&2
       else
-        _prepared_source_identity_matches "$SEM_FILE" "$CLOSING_WORKTREE" \
+        local retry_delivery
+        retry_delivery=$(_prepared_source_identity_matches "$SEM_FILE" "$CLOSING_WORKTREE") \
           || { _prepared_source_identity_explain "$SEM_FILE" "$CLOSING_WORKTREE"
                fail "close retry: PREPARED source/head/scope/terminal snapshot изменился; push запрещён" 7; }
         # WP-530 Ф61 G5: a copy that moved away from its PREPARED snapshot
@@ -13836,16 +13875,18 @@ _close_delivery_and_transition() {
         # is never pushed from. Its frozen set can only be proven already
         # delivered, commit by commit, below.
         if _prepared_source_worktree_unchanged "$SEM_FILE" "$CLOSING_WORKTREE"; then
-          isolate_push_script="$IWE_ROOT/$GOV_REPO/scripts/isolate-push.sh"
-          [ -x "$isolate_push_script" ] \
-            || fail "close retry: isolate-push.sh недоступен; PREPARED сохранён" 7
-          push_status=0
-          _publish_prepared_source "$SEM_FILE" "$CLOSING_WORKTREE" "$isolate_push_script" \
-            || push_status=$?
-          [ "$push_status" -eq 0 ] \
-            || fail "close retry: exact prepared commit set не опубликован (код $push_status); PREPARED/worktree сохранены" 7
-          _prepared_source_snapshot_matches "$SEM_FILE" "$CLOSING_WORKTREE" \
-            || fail "close: source/head/scope/terminal изменился во время isolate-push; publish receipt не пишу" 7
+          if [ "$retry_delivery" != "prior-delivery" ]; then
+            isolate_push_script="$IWE_ROOT/$GOV_REPO/scripts/isolate-push.sh"
+            [ -x "$isolate_push_script" ] \
+              || fail "close retry: isolate-push.sh недоступен; PREPARED сохранён" 7
+            push_status=0
+            _publish_prepared_source "$SEM_FILE" "$CLOSING_WORKTREE" "$isolate_push_script" \
+              || push_status=$?
+            [ "$push_status" -eq 0 ] \
+              || fail "close retry: exact prepared commit set не опубликован (код $push_status); PREPARED/worktree сохранены" 7
+            _prepared_source_snapshot_matches "$SEM_FILE" "$CLOSING_WORKTREE" \
+              || fail "close: source/head/scope/terminal изменился во время isolate-push; publish receipt не пишу" 7
+          fi
         else
           prepared_worktree_drifted=1
           echo "Session CLOSE: рабочая копия ушла от PREPARED-снимка (HEAD или чистота); push из неё не делаю, проверяю только прямую доставку каждого PREPARED-коммита" >&2

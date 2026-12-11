@@ -511,12 +511,16 @@ class DeclaredTerminalProofTests(unittest.TestCase):
                 "Автоматически обновляется `process-runner.py`. Не редактировать руками -- "
                 "карточка производная, source-of-truth = `~/.iwe/gate-decisions.jsonl` "
                 "и сам раннер (DP.SC.054 инвариант 3).\n")
-        helpers = ["_unique_record_field", "_terminal_card_snapshot_sha", "_runner_release_retry_snapshot_sha"]
+        helpers = ["_unique_record_field", "_terminal_card_snapshot_sha", "_runner_release_retry_snapshot"]
         script = "\n".join(function_source(name) for name in helpers)
         script += "\nIWE_ROOT=" + shlex.quote(str(self.root))
-        script += "\n_runner_release_retry_snapshot_sha " + shlex.join([str(semaphore), str(card)])
-        for variant in ("valid", "inline_delimiter", "owner", "wp", "slug", "waiting", "failed_verdict",
-                        "unpublished", "no_previous_release", "body", "missing_audit",
+        script += "\n_runner_release_retry_snapshot " + shlex.join([str(semaphore), str(card)])
+        accepted_modes = {"valid": "pushed", "inline_delimiter": "pushed", "skipped": "prior-delivery"}
+        refused_skips = ("skipped_without_gate", "failed_push_on_skip_route", "skipped_commit_needed",
+                         "skipped_session_file_exists", "skipped_push_in_history")
+        for variant in (*accepted_modes, "owner", "wp", "slug", "waiting", "failed_verdict",
+                        "unpublished", *refused_skips,
+                        "no_previous_release", "body", "missing_audit",
                         "wrong_audit_hash", "wrong_audit_path", "symlink_audit"):
             with self.subTest(variant=variant):
                 doc = dict(kind="process-run", process_id="quick-close", run_id="quick-close-fixture",
@@ -536,6 +540,19 @@ class DeclaredTerminalProofTests(unittest.TestCase):
                     doc["results"]["verify-r23"]["verdict"] = "fail"
                 if variant == "unpublished":
                     doc["results"]["commit-push"]["all_pushed"] = False
+                if variant == "skipped" or variant in refused_skips:
+                    doc["results"]["gather-session-facts"].update(
+                        commit_needed=(variant == "skipped_commit_needed"),
+                        session_file_exists=(variant == "skipped_session_file_exists"),
+                    )
+                    if variant == "failed_push_on_skip_route":
+                        doc["results"]["commit-push"]["all_pushed"] = False
+                    else:
+                        del doc["results"]["commit-push"]
+                    if variant != "skipped_without_gate":
+                        doc["history"].insert(0, {"step": "commit-push-gate-fallback", "type": "reflex"})
+                    if variant == "skipped_push_in_history":
+                        doc["history"].insert(0, {"step": "commit-push", "type": "reflex"})
                 if variant == "no_previous_release":
                     doc["history"] = []
                 card.write_text("---\n" + yaml.safe_dump(doc, allow_unicode=True) + "---\n"
@@ -559,11 +576,11 @@ class DeclaredTerminalProofTests(unittest.TestCase):
                     audit.symlink_to(moved)
                 before = semaphore.read_bytes()
                 result = self.shell(script)
-                self.assertEqual(result.returncode == 0, variant in ("valid", "inline_delimiter"), result.stderr)
+                self.assertEqual(result.returncode == 0, variant in accepted_modes, result.stderr)
                 self.assertEqual(semaphore.read_bytes(), before)
-                if variant in ("valid", "inline_delimiter"):
+                if variant in accepted_modes:
                     expected = hashlib.sha256(b"file\0" + str(card).encode() + b"\0" + card.read_bytes()).hexdigest()
-                    self.assertEqual(result.stdout.strip(), expected)
+                    self.assertEqual(result.stdout.strip(), f"{expected} {accepted_modes[variant]}")
 
     def test_audited_retry_cannot_mask_changed_prepared_source(self):
         import yaml
@@ -613,7 +630,7 @@ class DeclaredTerminalProofTests(unittest.TestCase):
         before = semaphore.read_bytes()
         helpers = ["_unique_record_field", "normalize_remote_url", "_worktree_clean_status_sha",
                    "_isolated_source_commits_json", "_session_commit_claims_json", "_terminal_proof_snapshot_sha",
-                   "_terminal_card_snapshot_sha", "_runner_release_retry_snapshot_sha", "_prepared_worktree_status_sha",
+                   "_terminal_card_snapshot_sha", "_runner_release_retry_snapshot", "_prepared_worktree_status_sha",
                    "_prepared_source_worktree_unchanged", "_prepared_source_identity_matches",
                    "_prepared_source_snapshot_matches"]
         script = "\n".join(function_source(name) for name in helpers)
