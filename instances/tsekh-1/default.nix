@@ -35,6 +35,8 @@ in
     ../../modules/bitcoind-ots-verify.nix  # WP-455 Ф11 hardening 27.07 — независимая верификация OTS-якорей
     ../../modules/personal-guide.nix
     ../../modules/plan-bridge.nix  # WP-561 Ф55 — приёмник запросов плана (включён в блоке tsekh.planBridge)
+    ../../modules/github-app-agents.nix  # WP-544 Ф28 — GitHub для агентов через приложение
+
     ./hardware-configuration.nix # генерируется при первой установке
   ];
 
@@ -268,6 +270,13 @@ in
 
   tsekh.calendarSecrets = {
     enable = true;
+  };
+
+  # WP-544 Ф28: agents reach GitHub through the App «tsekh-agents-tseren», not the owner's login.
+  tsekh.githubAppAgents = {
+    enable = true;
+    appId = 6169734;
+    keyFile = "/home/tseren/.secrets/github-app-tsekh-agents.pem";
   };
 
   tsekh.claudeSubscriptionSecret = {
