@@ -30,6 +30,19 @@ STYLE_CHECKS = "style-checks-total.log"
 STYLE_VIOLATIONS = "style-violations.log"
 ADMISSION = "agent-admission.log"
 NEXT_TARGET, NEXT_INTERIM = 99.0, 97.0
+# Refusal bases written by .claude/hooks/lib/agent_admission.py, in plain words.
+REASON_NAMES = {
+    "no_session": "нет открытой сессии",
+    "identity_override": "подменён номер беседы",
+    "ritual_reminder": "нет согласования Ритуала (напоминание)",
+    "ritual_full": "нет согласования Ритуала (полный)",
+}
+
+
+def reason_name(basis):
+    if basis in REASON_NAMES:
+        return REASON_NAMES[basis]
+    return "не разобрана почта РП" if basis.startswith("inbox_") else basis
 MIN_CHANGES = 50
 
 
@@ -67,6 +80,7 @@ def next_line_stats(sources, since):
 
 
 def admission_stats(sources, since):
+    """Per agent: outcome counts, refusal reasons, and conversations with and without refusals."""
     stats = {}
     for path in find_logs(sources, ADMISSION):
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -84,7 +98,14 @@ def admission_stats(sources, since):
                 outcome = row.get("outcome", "?")
                 if outcome == "allow" and not str(row.get("basis", "")).startswith("admitted_"):
                     continue  # allowed, but not a change admitted by an open session
-                stats.setdefault(row.get("agent", "?"), Counter())[outcome] += 1
+                agent = stats.setdefault(row.get("agent", "?"),
+                                         {"outcomes": Counter(), "reasons": Counter(), "convs": set(), "refused_convs": set()})
+                agent["outcomes"][outcome] += 1
+                conv = str(row.get("conversation") or "?")
+                agent["convs"].add(conv)
+                if outcome in ("would_deny", "deny"):
+                    agent["reasons"][str(row.get("basis", "?"))] += 1
+                    agent["refused_convs"].add(conv)
     return stats
 
 
@@ -106,17 +127,22 @@ def report(sources, days):
     for agent, (n, miss) in sorted(stats.items()):
         share = max(0.0, 100.0 * (n - miss) / n)
         out.append(f"   {agent:12} ответов {n:5}  без «Дальше» {miss:4}  с «Дальше» {share:5.1f} %  — {verdict_next(share)}")
-    out += ["", f"2. Изменения в открытой сессии (Codex и Kimi; нужно ≥{MIN_CHANGES} изменений и ручной разбор каждого отказа)"]
+    out += ["", f"2. Изменения, допущенные проверкой открытия сессии (Codex и Kimi; нужно ≥{MIN_CHANGES} изменений и ручной разбор каждого отказа)"]
     adm = admission_stats(sources, since_utc)
     if not adm:
         out.append("   данных нет")
-    for agent, c in sorted(adm.items()):
+    for agent, a in sorted(adm.items()):
+        c = a["outcomes"]
         refused = c["would_deny"] + c["deny"]
         total = c["allow"] + refused
         share = f"{100.0 * c['allow'] / total:5.1f} %" if total else "  —  "
         enough = "выборка достаточна" if total >= MIN_CHANGES else f"мало данных ({total} из {MIN_CHANGES})"
-        out.append(f"   {agent:12} изменений {total:4}  в сессии {c['allow']:4}  без сессии {refused:4}"
+        out.append(f"   {agent:12} изменений {total:4}  допущено {c['allow']:4}  запрет остановил бы {refused:4}"
                    f"  сбоев проверки {c['check_failed']:3}  доля {share} — {enough}")
+        out.append(f"   {'':12} бесед {len(a['convs'])}, из них с такими правками {len(a['refused_convs'])}")
+        if a["reasons"]:
+            reasons = ", ".join(f"{reason_name(r)} {n}" for r, n in a["reasons"].most_common())
+            out.append(f"   {'':12} причины: {reasons}")
     return "\n".join(out)
 
 

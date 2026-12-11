@@ -186,5 +186,14 @@ check "quote line and typographic quotes are not a claim" \
   "$([ "$(printf '%s' "$out" | jq -r '.decision // empty')" != block ] && [ ! -e "$TMP/quoted/proj/.claude/state/next-turn-remarks-quoted" ] && echo yes || echo no)" "$out"
 
 echo "---"
+# WP-592 F6, 12.12 (pilot's live Codex case): «nothing needed» while the PR is still open.
+run_wrapper cxfalse "$(printf 'Открыл черновой запрос №586 в pilot. Все запущенные проверки GitHub прошли.\n\nДальше: запрос готов к рассмотрению. От вас сейчас ничего не требуется.')" thread-5 direct
+check "«nothing needed» with an unmerged pull request becomes a remark" \
+  "$(grep -q 'ещё не слит' "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null && echo yes || echo no)" \
+  "$(cat "$TMP/cxfalse/proj/.claude/state/next-turn-remarks-thread-5" 2>/dev/null)"
+run_wrapper cxasks "$(printf 'Открыл черновой запрос №586 в pilot. Проверки прошли.\n\nДальше: вы: решить, сливать ли запрос №586.')" thread-6 direct
+check "an honest «вы: решить, сливать ли» gives no remark" \
+  "$([ ! -e "$TMP/cxasks/proj/.claude/state/next-turn-remarks-thread-6" ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxasks/proj/.claude/state/next-turn-remarks-thread-6" 2>/dev/null)"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

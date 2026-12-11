@@ -682,6 +682,15 @@ if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   fi
   # WP-592 F6: a missing "Дальше:" line was journal-only for every agent; stored at exit.
   [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_MISSING_LINE" ] && A12_MISSING_REMARK_PENDING=1
+  # WP-592 F6 (12.12, pilot's live Codex case): «Дальше: … от вас ничего не требуется» while the
+  # same reply says a pull request is still a draft / ready for review, i.e. not merged.
+  A12_NEXT_TEXT=$(printf '%s\n' "$RESPONSE" | grep -E '^[*_ ]*Дальше:' | tail -1 || true)
+  if [ -n "$A12_NEXT_TEXT" ] \
+    && printf '%s' "$A12_NEXT_TEXT" | grep -qiE 'ничего не (требуется|нужно)|от вас ничего' \
+    && printf '%s\n' "$RESPONSE" | grep -qiE 'черновой запрос|черновик запроса|готов[аоы]? к (рассмотрению|слиянию|ревью)|жд[её]т (слияния|ревью|рассмотрения)|не слит'; then
+    echo "$TIMESTAMP | $AGENT | A12_NEXT_FALSE_NOTHING_NEEDED | open-pr-but-nothing-needed | $(redact "$A12_NEXT_TEXT")" >> "$LOG_FILE" 2>/dev/null || true
+    [ "$A12_REMARKS_ON" = 1 ] && { next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» сказала, что от пилота ничего не требуется, а запрос в том же ответе ещё не слит (черновик или «готов к рассмотрению»). Работа не выполнена, пока запрос не слит. Если слияние входит в поручение и решения пилота не требует, слей сам и так и напиши; иначе пиши «Дальше: вы: решить, сливать ли запрос №N». Пилоту об этом замечании не пиши." || true; }
+  fi
 fi
 
 # --- A7.1 (стиль): технический журнал в чат под видом <details> ---
