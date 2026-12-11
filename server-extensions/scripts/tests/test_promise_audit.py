@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from promise_audit import (
+    closure_after_failed_tool,
     apply_reviews,
     audit,
     classify,
@@ -576,6 +577,23 @@ class PromiseAuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apply_reviews(audit(bundle), bundle, reviews)
 
+
+
+class DoneLineFormsTests(unittest.TestCase):
+    """Rule 6 since 12.12.2026: the done line is «вы: решить, что дальше - …»; old journals keep «ничего не жду»."""
+
+    def _turn(self, line):
+        # A call without a line number is uncertain, so a recognised done line asks for review.
+        return {"final_text": f"Отчёт.\n{line}", "final_line": 10, "tools": [{"id": "t1"}]}
+
+    def test_new_done_form_is_reviewed(self):
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: вы: решить, что дальше - правка выполнена; я предлагаю замер.")))
+
+    def test_old_done_form_is_still_reviewed(self):
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: ничего не жду — объём завершён.")))
+
+    def test_action_line_is_not_a_done_line(self):
+        self.assertIsNone(closure_after_failed_tool(self._turn("Дальше: вы: дать доступ - после этого я продолжу.")))
 
 if __name__ == "__main__":
     unittest.main()

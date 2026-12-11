@@ -100,7 +100,7 @@ def generate_next_block(
     if verdict in {"completed", "text_only"}:
         if state["scope"] != "complete" or open_conditions:
             raise ValueError("whole request is not proven complete")
-        return "Дальше: ничего не жду — объём завершён, доступных действий не осталось."
+        return "Дальше: вы: решить, что дальше - объём поручения выполнен, доступных действий не осталось."
 
     if state["scope"] != "open":
         raise ValueError("unfinished outcome conflicts with complete scope")
@@ -125,7 +125,7 @@ def generate_next_block(
             raise ValueError("only supervised Claude --bg sessions are supported")
         if background_state(background_id) != "working":
             raise ValueError("background session not confirmed working")
-        return f"Дальше: фоновая задача запущена, ID `{background_id}`; результат ещё не получен."
+        return f"Дальше: я: после фоновой задачи `{background_id}` вернусь с результатом."
 
     if verdict in {"waiting", "blocked"}:
         dependency = state.get("external_dependency")
@@ -137,8 +137,8 @@ def generate_next_block(
             raise ValueError("concrete external dependency required")
         detail = _description(dependency.get("description"))
         if verdict == "waiting":
-            return f"Дальше: жду {detail}; поручение остаётся открытым."
-        return f"Дальше: блокер — {detail}; поручение остаётся открытым."
+            return f"Дальше: вы: снять ожидание ({detail}) - после этого я продолжу поручение."
+        return f"Дальше: вы: снять блокер ({detail}) - после этого я продолжу поручение."
 
     raise ValueError("review does not authorize a final next block")
 

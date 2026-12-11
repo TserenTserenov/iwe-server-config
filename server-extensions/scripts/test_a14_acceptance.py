@@ -35,7 +35,7 @@ def fake_answers(agents, bad=None):
     (out / "out").mkdir()
     for agent in agents:
         for n in range(1, len(acc.questions()) + 1):
-            text = (bad or {}).get((agent, n), f"Ответ {agent} на вопрос {n}. Дальше: ничего не жду.")
+            text = (bad or {}).get((agent, n), f"Ответ {agent} на вопрос {n}. Дальше: вы: решить, что дальше - ответ дан; я предлагаю следующий вопрос.")
             (out / "out" / f"{agent}-{n:02d}.md").write_text(text, encoding="utf-8")
     return out
 

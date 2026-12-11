@@ -79,12 +79,12 @@ class NextBlockTests(unittest.TestCase):
         bundle, reviews, state = case()
         self.assertEqual(
             generate_next_block(bundle, reviews, state),
-            "Дальше: ничего не жду — объём завершён, доступных действий не осталось.",
+            "Дальше: вы: решить, что дальше - объём поручения выполнен, доступных действий не осталось.",
         )
 
     def test_text_only_answer_needs_no_tool(self):
         bundle, reviews, state = case("text_only", tool=False)
-        self.assertIn("ничего не жду", generate_next_block(bundle, reviews, state))
+        self.assertIn("объём поручения выполнен", generate_next_block(bundle, reviews, state))
 
     def test_available_action_blocks_final(self):
         for verdict, kwargs in (
@@ -118,7 +118,7 @@ class NextBlockTests(unittest.TestCase):
     def test_supervised_background_requires_live_session(self):
         bundle, reviews, state = case("background", background=True)
         self.assertIn(
-            "ID `deadbeef`",
+            "фоновой задачи `deadbeef`",
             generate_next_block(bundle, reviews, state, lambda _: "working"),
         )
         with self.assertRaisesRegex(ValueError, "not confirmed working"):
@@ -141,7 +141,7 @@ class NextBlockTests(unittest.TestCase):
         }
         self.assertEqual(
             generate_next_block(bundle, reviews, state),
-            "Дальше: жду решения пилота по доступу; поручение остаётся открытым.",
+            "Дальше: вы: снять ожидание (решения пилота по доступу) - после этого я продолжу поручение.",
         )
 
     def test_blocked_requires_external_dependency(self):
@@ -152,7 +152,7 @@ class NextBlockTests(unittest.TestCase):
         }
         self.assertEqual(
             generate_next_block(bundle, reviews, state),
-            "Дальше: блокер — разрешение на доступ к источнику; поручение остаётся открытым.",
+            "Дальше: вы: снять блокер (разрешение на доступ к источнику) - после этого я продолжу поручение.",
         )
 
     @patch("next_block_generator.subprocess.run")
