@@ -157,6 +157,15 @@ check "kimi code: unconfirmed background promise warns against relaunch" grep -F
 check "kimi code: background correction keeps the same-step rule" grep -Fq "$SAME_STEP" "$TMP/stderr"
 check "kimi code: background correction does not require the prefix again" lacks "$REPEAT_LINE" <"$TMP/stderr"
 
+kimi_code_journal 'Результат сборки ещё предстоит получить.'
+kimi_code_hook true; rc=$?
+check "kimi code: explicit continuation does not ask for a second correction" test "$rc" -eq 0
+check "kimi code: explicit continuation leaves no second reason" test ! -s "$TMP/stderr"
+kimi_code_journal $'Выгрузка отчёта.\n\nДальше: я: после завершения задачи bash-ab12cdef сообщу итог.'
+kimi_code_hook false; rc=$?
+check "kimi code: next turn still returns an unconfirmed background promise" test "$rc" -eq 2
+check "kimi code: next turn has its own correction reason" grep -Fq 'не запускай её повторно' "$TMP/stderr"
+
 A14_BAD='ИИ-агент — это система. В ней есть:
 
 - **Модель** — понимает запрос.

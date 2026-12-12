@@ -155,6 +155,21 @@
       ]
     },
     {
+      "name": "external description with a nested host file reference",
+      "note": {
+        "name": "Учебное правило",
+        "description": "См. toy-host:folder/inner/example.md"
+      },
+      "profile": "external",
+      "projection": {
+        "name": "Учебное правило",
+        "description": "См. toy-host:folder/inner/example.md"
+      },
+      "leaks": [
+        "host_file"
+      ]
+    },
+    {
       "name": "external output of a clean note leaks nothing",
       "note": {
         "name": "Zulip только чтение",
@@ -210,6 +225,16 @@
       "leaks": [
         "host_file"
       ]
+    },
+    {
+      "text": "см. toy-host:folder/inner/example.md",
+      "leaks": [
+        "host_file"
+      ]
+    },
+    {
+      "text": "общедоступная страница https://example.com/folder/example.md",
+      "leaks": []
     },
     {
       "text": "файл в /home/someone/IWE/x.md",

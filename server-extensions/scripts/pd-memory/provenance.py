@@ -34,7 +34,7 @@ LEAKS = {
     "uuid": re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"),
     "session_slug": re.compile(r"\b\d{4}-\d{2}-\d{2}-\d{2,}-[a-z0-9]"),
     "memory_id": re.compile(r"\bmem_[0-9A-Z]{26}\b"),
-    "host_file": re.compile(r"\b[\w.-]+:[\w.-]+\.md\b"),
+    "host_file": re.compile(r"\b[\w.-]+:(?:[\w.-]+/)*[\w.-]+\.md\b"),
     "internal_path": re.compile(r"(?:~/|/home/|/Users/|/root/|\.iwe-runtime/|\bnotes/[^\s)]+\.md)"),
     "wp_number": re.compile(r"(?<![\w-])(?:WP|РП)[- ]?№?\s?\d+", re.IGNORECASE),
 }

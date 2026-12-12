@@ -36,8 +36,8 @@ WRAPPER = HOOKS_DIR / "style-check-text.sh"
 ORTHO = HOOKS_DIR / "ortho-check.py"
 CLI_SESSIONS = os.path.expanduser("~/.kimi/sessions")
 # WP-592 F9: one return per turn. Kimi's Stop payload may not say that a rewrite is already
-# running, so the entry keeps its own marker: set when it sends a reply back, removed at the
-# next end of reply (the rewritten one), which is therefore never sent back again.
+# running, so the entry keeps its own marker. Consume it at the next Stop even when
+# Kimi explicitly identifies the rewrite, so the following independent turn is checked.
 STATE_DIR = os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or os.path.expanduser("~/IWE"), ".claude", "state")
 CODE_SESSIONS = os.path.join(os.environ.get("KIMI_CODE_HOME") or os.path.expanduser("~/.kimi-code"), "sessions")
 # Kimi Code journal events that carry a whole chat message under row["message"]["message"].
@@ -134,8 +134,8 @@ def main() -> int:
         payload = json.load(sys.stdin)
     except ValueError:
         return 0
-    if not isinstance(payload, dict) or payload.get("stop_hook_active"):
-        return 0  # a rewrite was already requested this turn: never ask twice
+    if not isinstance(payload, dict):
+        return 0
 
     session_id = str(payload.get("session_id") or "")
     if not session_id or "/" in session_id or not os.access(WRAPPER, os.X_OK):
@@ -149,6 +149,8 @@ def main() -> int:
             os.unlink(returned_marker)
         except OSError as exc:
             print(f"[kimi-style-stop] marker not removed: {exc}", file=sys.stderr)
+    if payload.get("stop_hook_active"):
+        return 0  # Kimi has already corrected this reply.
     journal = find_journal(session_id)
     if not journal:
         return 0
