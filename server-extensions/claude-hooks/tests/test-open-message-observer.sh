@@ -109,7 +109,8 @@ check "skipped: guard session not settled" no "$([ -f "$TMP_DIR/open-message/sid
 # The retry passes even if the block is not in the transcript yet (one stop per session)
 OUT=$(run_hook conv-1 "$TMP_DIR/t-skip.jsonl" Write "$WRITE_INPUT")
 check "retry: allowed" allow "$(decision "$OUT")"
-check "retry: logged as unconfirmed" "blocked passed_unconfirmed" "$(jq -r '.event' "$TMP_DIR/log.jsonl" | paste -sd' ')"
+check "retry: logged as unconfirmed" '["blocked","passed_unconfirmed"]' \
+  "$(jq -sc 'map(.event)' "$TMP_DIR/log.jsonl")"
 check "retry: guard session settled" yes "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
 reset_gate() { rm -f "$TMP_DIR/open-message/sid-1.done" "$TMP_DIR/open-message/sid-1.denied"; }
 

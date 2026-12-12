@@ -20,19 +20,25 @@ cp "$SRC_DIR/lib/ledger_path.py" "$SRC_DIR/lib/ledger-event-diff.py" "$FAKE_ROOT
 
 fail=0
 check_record() { # $1 = prompt, $2 = expected skip (true|false), $3 = expected raw_text
-  local prompt="$1" record sid
+  local prompt="$1" sid
   case_no=$((case_no + 1))
   sid="$SID_BASE-$case_no"
   python3 -c 'import json,sys; print(json.dumps({"prompt": sys.argv[1], "session_id": sys.argv[2]}))' \
     "$prompt" "$sid" \
     | CLAUDE_PROJECT_DIR="$FAKE_ROOT" IWE_ROOT="$FAKE_ROOT" env -u CLAUDE_CODE_SESSION_ID bash "$HOOK" >/dev/null
-  record="$FAKE_ROOT/.iwe-runtime/close-intent-records/$(printf '%s' "$sid" | sha256sum | cut -c1-32).json"
-  [ -f "$record" ] || record=""
-  [ -n "$record" ] || { echo "FAIL: «$prompt»: no close-intent record written"; fail=1; return; }
-  python3 - "$record" "$2" "$3" "$prompt" <<'PY' || fail=1
-import json, sys
-path, skip, raw, prompt = sys.argv[1:]
-data = json.load(open(path))
+  python3 - "$FAKE_ROOT" "$sid" "$2" "$3" "$prompt" <<'PY' || fail=1
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+root, sid, skip, raw, prompt = sys.argv[1:]
+sid_hash = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:32]
+path = Path(root) / ".iwe-runtime" / "close-intent-records" / f"{sid_hash}.json"
+try:
+    data = json.loads(path.read_text(encoding="utf-8"))
+except FileNotFoundError:
+    sys.exit(f"FAIL: «{prompt}»: no close-intent record written")
 if data["skip_reflection"] is not (skip == "true") or data["raw_text"] != raw:
     print(f"FAIL: «{prompt}»: skip_reflection={data['skip_reflection']!r} raw_text={data['raw_text']!r}, "
           f"expected {skip} / {raw!r}")

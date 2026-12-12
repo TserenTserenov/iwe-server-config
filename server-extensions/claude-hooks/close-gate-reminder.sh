@@ -441,6 +441,10 @@ _record_close_intent() {
     fi
   fi
 
+  # WP-484 F361 (10.12): a skipped reflection has no text. The tail after the matched
+  # stem of «без рефлексии» is a word fragment («ии»), not an answer.
+  [ "$skip_reflection" = "true" ] && raw_text=""
+
   # WP-484 F337: a repeated close word keeps an earlier recorded skip unless this very
   # message talks about reflection (then the pilot may be asking for it back).
   local keep_skip="true"
