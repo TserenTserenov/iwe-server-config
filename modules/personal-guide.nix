@@ -38,10 +38,26 @@ let
     git -C "$RUNTIME_DIRECTORY/repo" config remote.origin.promisor true
     git -C "$RUNTIME_DIRECTORY/repo" config remote.origin.partialclonefilter blob:none
     git -C "$RUNTIME_DIRECTORY/repo" fetch --quiet --no-tags --depth=1 --filter=blob:none origin HEAD
+    # Trees arrive with the commit, so listing the path needs no blob download.
+    entry=$(git -C "$RUNTIME_DIRECTORY/repo" ls-tree FETCH_HEAD -- "guide/$day.md")
+    if [ -z "$entry" ]; then
+      # Not published yet is the normal state before the nightly build; it must not fail activation.
+      echo "guide/$day.md is not published yet; next timer run will retry"
+      if [ -z "$(find "${materials}" -maxdepth 1 -name '*.md' -type f -mmin -2880 -print -quit)" ]; then
+        printf '<4>%s\n' "no guide material newer than 48 hours: publication may have stopped"
+      fi
+      find "${materials}" -maxdepth 1 -name '*.md' -type f -mtime +2 -delete
+      exit 0
+    fi
+    meta=''${entry%%$'\t'*}
+    case "$meta" in
+      "100644 blob "*|"100755 blob "*) ;;
+      *) echo "guide/$day.md is not a regular file: $meta" >&2; exit 1 ;;
+    esac
     out=$(mktemp "${materials}/.current.XXXXXX")
     trap 'rm -f "$out"' EXIT
     git -C "$RUNTIME_DIRECTORY/repo" show "FETCH_HEAD:guide/$day.md" > "$out"
-    test -s "$out"
+    test -s "$out" || { echo "guide/$day.md is empty" >&2; exit 1; }
     chmod 0640 "$out"
     mv -f "$out" "${materials}/$day.md"
     find "${materials}" -maxdepth 1 -name '*.md' -type f -mtime +2 -delete
