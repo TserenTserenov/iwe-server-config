@@ -16801,6 +16801,41 @@ print(os.path.relpath(f, r))
       echo "note-file: WARNING — '$REL_PATH' пока не существует в репо '$REPO_NAME' (ни на диске, ни в индексе, ни в HEAD); записан как будущий файл. Если это опечатка — scope gate не пропустит staged-файл." >&2
     fi
   fi
+  # Both PostToolUse hook registrations (including old project snapshots)
+  # reach note-file. Keep /verify scratch local, preserving existing claims.
+  case "$REL_PATH" in
+    .iwe-runtime/verify/*.condition.txt|.iwe-runtime/verify/*.answer.md|.iwe-runtime/verify/*.evidence.txt)
+      if python3 - "$IWE_ROOT" "$REPO_ROOT" "$FILE_PATH" "$REL_PATH" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root, repo, file_path, relative = sys.argv[1:]
+workspace = Path(os.path.abspath(root))
+canonical = workspace.resolve()
+scratch = Path(".iwe-runtime/verify")
+source = Path(os.path.abspath(file_path))
+if (Path(repo).resolve() != canonical or Path(relative).parent != scratch
+        or source.parent not in (workspace / scratch, canonical / scratch)
+        or source.is_symlink() or not source.is_file()):
+    sys.exit(1)
+
+# Accept one exact ignored entry only. A staged change (including removal
+# from the index) is working scope even if the remaining file is ignored.
+status = subprocess.run(
+    ["git", "--no-optional-locks", "--literal-pathspecs", "-C", repo,
+     "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--", relative],
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+)
+sys.exit(status.returncode != 0 or status.stdout != b"!! " + os.fsencode(relative) + b"\0")
+PY
+      then
+        echo "note-file: временный файл проверки остаётся локальным: $REL_PATH"
+        exit 0
+      fi
+      ;;
+  esac
   # A directory is registered as a directory (QUICKCLOSE-GAPS1 п.2): the trailing
   # slash is what tells the scope gate to cover everything underneath, including
   # files this session has not written yet. Without it a peer session had to
