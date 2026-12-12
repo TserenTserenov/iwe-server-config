@@ -29,9 +29,11 @@ import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
-WRAPPER = os.path.expanduser("~/IWE/.claude/hooks/style-check-text.sh")
-ORTHO = os.path.expanduser("~/IWE/.claude/hooks/ortho-check.py")
+HOOKS_DIR = Path(__file__).resolve().parent
+WRAPPER = HOOKS_DIR / "style-check-text.sh"
+ORTHO = HOOKS_DIR / "ortho-check.py"
 CLI_SESSIONS = os.path.expanduser("~/.kimi/sessions")
 # WP-592 F9: one return per turn. Kimi's Stop payload may not say that a rewrite is already
 # running, so the entry keeps its own marker: set when it sends a reply back, removed at the
@@ -192,7 +194,8 @@ def main() -> int:
         ) as fh:
             fh.write(text)
             tmp_path = fh.name
-        env = {**os.environ, "STYLE_WRAPPER_EMIT": "0", "STYLE_SESSION_ID": safe_id}
+        env = {**os.environ, "STYLE_WRAPPER_EMIT": "0", "STYLE_SESSION_ID": safe_id,
+               "STYLE_KIMI_JOURNAL": journal}
         if may_return:
             fd, return_path = tempfile.mkstemp(suffix=".return")
             os.close(fd)

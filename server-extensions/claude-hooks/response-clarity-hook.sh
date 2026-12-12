@@ -595,7 +595,8 @@ fi
 # A crashed detector prints nothing, which must not read as "the line was shown" in the
 # block text below (РП-605 Ф6, review 05.11): remember the crash separately.
 A12_NEXT_FAILED=
-A12_NEXT_RESULT=$(python3 "$(dirname "${BASH_SOURCE[0]}")/a12-next-block.py" "$TRANSCRIPT_PATH" 2>/dev/null) \
+A12_NEXT_RESULT=$(python3 "$(dirname "${BASH_SOURCE[0]}")/a12-next-block.py" \
+  "$TRANSCRIPT_PATH" "$AGENT" "$SESSION_ID" "${STYLE_KIMI_JOURNAL:-}" 2>/dev/null) \
   || { A12_NEXT_FAILED=1; A12_NEXT_RESULT=$(printf '\n\n\n\n\n\n\n'); }
 A12_NEXT_MISSING_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '1p')
 A12_NEXT_EMPTY_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '2p')
@@ -624,6 +625,7 @@ A12_NEXT_NO_WHO_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '7p')
 # early exit skipped the A7.1 / A13 / A13.1 checks, the violation counter and the place remark).
 A12_RETURN_PENDING=0
 A12_AGENT_RETURN=""
+A12_RETURN_NEXT_NOTE="Если пилот уже видел строку «Дальше:» и следующий шаг тот же, уточни действие обычным предложением без префикса «Дальше:». Ошибка в формулировке сама по себе не меняет следующий шаг. Новая строка «Дальше:» нужна, если прежнюю строку пилот ещё не видел или если изменился следующий шаг."
 A12_MISSING_REMARK_PENDING=0
 A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Каждый ответ пилоту заканчивается одной строкой «Дальше:», и сразу после неё стоит, чей ход: «вы: <действие> - после этого я <что сделаю>» (выполненная работа: «вы: решить, что дальше - <что> выполнено; я предлагаю <шаг>») или «я: …» только при запущенной задаче. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
 # Every exit that does not send the answer back for a rewrite goes through here, so the
@@ -632,7 +634,7 @@ A12_MISSING_REMARK="Прошлый ответ пилоту закончился 
 a12_emit_return_if_pending() {
   if [ -n "$A12_AGENT_RETURN" ] && [ -n "${STYLE_A12_RETURN_OUT:-}" ]; then
     # Kimi's end-of-reply entry turns this into its own return (exit 2, text on stderr).
-    printf '%s Прошлый ответ не повторяй, пилоту об этом замечании не пиши.\n' "$A12_AGENT_RETURN" \
+    printf '%s %s Прошлый ответ не повторяй, пилоту об этом замечании не пиши.\n' "$A12_AGENT_RETURN" "$A12_RETURN_NEXT_NOTE" \
       > "$STYLE_A12_RETURN_OUT" 2>/dev/null \
       && echo "$TIMESTAMP | $AGENT | A12_AGENT_RETURN | turn-returned-once | -" >> "$LOG_FILE" 2>/dev/null || true
     A12_AGENT_RETURN=""
@@ -640,7 +642,7 @@ a12_emit_return_if_pending() {
     # WP-592 F9: the Codex app runs the prompt-submit hook but does not hand its text to the
     # model (checked live 11.12), so a next-turn remark never arrives; the answer goes back now.
     echo "$TIMESTAMP | $AGENT | A12_AGENT_RETURN | turn-returned-once | -" >> "$LOG_FILE" 2>/dev/null || true
-    jq -n --arg r "$A12_AGENT_RETURN Прошлый ответ не повторяй, пилоту об этом замечании не пиши." \
+    jq -n --arg r "$A12_AGENT_RETURN $A12_RETURN_NEXT_NOTE Прошлый ответ не повторяй, пилоту об этом замечании не пиши." \
       '{"decision":"block","reason":$r}'
     exit 0
   fi
@@ -731,9 +733,9 @@ print("yes" if nothing and open_pr else "no")' 2>/dev/null)" = yes ]; then
     # empty «Дальше: ответ дан»; the line is there in ~97 % of Codex replies anyway. Only faults
     # that mislead the pilot about the state of the work come back.
     if [ "$A12_FALSE_NOTHING" = 1 ]; then
-      A12_AGENT_RETURN="Строка «Дальше:» говорит, что от пилота ничего не требуется, а запрос в ответе ещё не слит. Если слияние входит в поручение и решения пилота не требует, слей сам и напиши итог; иначе напиши ровно одну строку «Дальше: вы: решить, сливать ли запрос №N»."
+      A12_AGENT_RETURN="Строка «Дальше:» говорит, что от пилота ничего не требуется, а запрос в ответе ещё не слит. Если слияние входит в поручение и решения пилота не требует, слей сам и сообщи итог. Если решение за пилотом, ясно скажи, что ему нужно решить, сливать ли запрос №N."
     elif [ -n "$A12_NEXT_NO_WAKE_LINE" ] && [ "$A12_NEXT_NO_WAKE_KIND" = "FREE" ]; then
-      A12_AGENT_RETURN="Строка «Дальше:» начинается с «я». Если фоновая задача не запущена, выполни обещанный шаг сейчас, в этом ответе; если без решения пилота он невозможен, напиши ровно одну строку «Дальше: вы: …»."
+      A12_AGENT_RETURN="Строка «Дальше:» начинается с «я». Проверка не получила подтверждения запуска. Если задача действительно запущена, не запускай её повторно и уточни, какого события и результата ждать. Иначе выполни обещанный шаг сейчас либо ясно назови необходимое решение пилота."
     fi
     if [ -n "$A12_AGENT_RETURN" ]; then
       A12_MISSING_REMARK_PENDING=0
@@ -962,7 +964,11 @@ ESC_NOTE=""
 # дать её заново «короткой фразой» -- пилот видел строку дважды. Теперь редакцию
 # выбирает хук по факту, а не агент по суждению о «том же шаге».
 if [ -z "$A12_NEXT_MISSING_LINE" ] && [ -z "$A12_NEXT_FAILED" ]; then
-  NEXT_NOTE="Строку «Дальше:» пилот уже видел в показанном сообщении: в этом ответе её не пиши, показанный текст не стирай и не переписывай. Исключение: нарушение было в самой строке или следующий шаг стал другим, тогда ровно одна новая строка «Дальше: …» в конце этого ответа."
+  if [ "$AGENT" = "codex" ] || [ "$AGENT" = "kimi" ]; then
+    NEXT_NOTE="$A12_RETURN_NEXT_NOTE"
+  else
+    NEXT_NOTE="Строку «Дальше:» пилот уже видел в показанном сообщении: в этом ответе её не пиши, показанный текст не стирай и не переписывай. Исключение: нарушение было в самой строке или следующий шаг стал другим, тогда ровно одна новая строка «Дальше: …» в конце этого ответа."
+  fi
   HAD_NEXT_LINE=yes
 else
   NEXT_NOTE="В показанном сообщении строки «Дальше:» не было: ровно одна строка «Дальше: …» в конце этого ответа."

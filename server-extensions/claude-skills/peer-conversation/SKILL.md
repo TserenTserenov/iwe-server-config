@@ -2,7 +2,7 @@
 name: peer-conversation
 description: Многотуровый диалог писателя (Claude) с одним или несколькими напарниками (любой набор из kimi/codex/hermes/claude-headless/grok) по задаче пилота (DP.SC.154). Ведёт turn-loop (2 участника) или round-loop (3+, WP-509), обнаруживает CONSENSUS/ESCALATE, после консенсуса — Decision Gate (зафиксировать vs реализовать → ревью → проверить → задеплоить), синтезирует report.md через Agent tool.
 argument-hint: "[--review] <описание задачи> [--peer kimi|codex|hermes|claude|grok[,vendor2,...]] | --list | --interrupt <session_id> | --finalize <session_id>"
-version: 1.9.0
+version: 1.10.0
 layer: L1
 status: active
 browser_safe: false
@@ -365,6 +365,8 @@ writer_model_recommended: "sonnet"  # informational — pilot selects model at s
 # Если не задал — initiator в ход 0 заполняет `proposed_roles` в frontmatter 00-writer.md;
 #                  после согласования (ход 2) переноси в `roles`.
 roles: {}            # финальное: {agent_id: [DP.ROLE.NNN, ...]} после consensus
+roles_set_by_pilot: false  # WP-524 H-288 (пилот 12.12): true — только если пилот назвал или подтвердил ВЕСЬ набор ролей до первого содержательного хода/раунда; иначе false (роли предложили писатель или напарники). Без поля H-288 непроверяема: по файлам не отличить роли пилота от предложенных.
+invitations: []      # WP-524 H-288 (§3и): [{round, inviter, invitee, reason, accepted, failure}] — КАЖДАЯ попытка позвать участника посреди сессии, включая отказ и сбой; пишется сразу, не в конце
 discovery_turns: 0   # сколько ходов ушло на role-discovery (не считается в turns_limit)
 # Двухосная модель (WP-367 Ф5, DP.SC.154 v4):
 ad_hoc_roles: {}     # {role_name: {agent_id, rationale, first_used_turn}} — для каскада audit
@@ -508,6 +510,7 @@ discovery_turns: 1   # сколько дополнительных проход�
 Обновить `meta.yaml`:
 ```yaml
 roles: { "claude-code": ["<writer_role>"], "<PEER_AGENT_ID>": ["<role_name>"], ... }
+roles_set_by_pilot: <true только если пилот сам назвал или подтвердил весь этот набор до раунда 1>
 discovery_turns: <N>
 ```
 
@@ -557,6 +560,7 @@ consensus: none | proposed | reached | escalate
 Маркеры (строго в начале строки):
 CONSENSUS: <резюме> — если считаешь что договорились
 ESCALATE_TO_USER: <причина> — если писатель игнорирует существенное возражение
+REQUEST_PARTICIPANT: <vendor> — <причина> — если для задачи нужен ещё один участник (vendor из списка: kimi, codex, hermes, claude, grok)
 ```
 
 Вызов напарника через Bash — флаги зависят от вендора (таблица §0в):
@@ -637,6 +641,8 @@ fi
 Прочитать `$PEER_FILE`. Вывести ключевые тезисы напарника (не всю реплику дословно — краткое резюме + цитаты ключевых позиций).
 
 ### 3.3 Проверить маркеры
+
+**REQUEST_PARTICIPANT** (у напарника или в последней реплике писателя) → §3и, до проверки CONSENSUS.
 
 **ESCALATE_TO_USER:**
 Если `grep -q "^ESCALATE_TO_USER:" "$PEER_FILE"`:
@@ -754,6 +760,7 @@ ESCALATE_TO_USER: <причина> — если есть проигнориро�
 OFFER_HANDOFF: <agent_id> — <причина> — если хочешь предложить свой write token другому (только если ты сейчас держатель)
 ACCEPT_HANDOFF — если принимаешь предложенный тебе OFFER_HANDOFF
 REQUEST_HANDOFF: <причина> — необязывающая просьба к держателю
+REQUEST_PARTICIPANT: <vendor> — <причина> — если для задачи нужен ещё один участник, которого нет в сессии (vendor из списка: kimi, codex, hermes, claude, grok)
 ```
 
 **Разогрев после смены роли (WP-481 Ф24, пятый семинар FPF, 11.08).** Первая реплика участника сразу после подтверждённого `ACCEPT_HANDOFF`/смены роли — короткое подтверждение новой роли (1-2 предложения: «принимаю роль X»), не засчитывается как содержательный ход раунда. Причина: участник по инерции первую реплику часто пишет ещё в старой роли. Процедурное правило, без новых полей в схеме.
@@ -863,6 +870,7 @@ fi
 Применяется к репликам напарников этого раунда (3р.1) **и**, при возврате из 3р.4, к реплике писателя того же раунда — обработка маркеров одинаковая для обеих ролей, разница только в том, что писатель пишет последним в раунде.
 
 - `ESCALATE_TO_USER` у любого участника (включая писателя) → тот же процесс, что в §3.3 (запись `escalation-NN.md`, пауза на ответ пилота).
+- `REQUEST_PARTICIPANT` у любого участника (включая писателя) → §3и, до проверки `CONSENSUS`: раунд с принятым приглашением не закрывается, пока приглашённый не высказался.
 - `OFFER_HANDOFF`/`ACCEPT_HANDOFF`/`REQUEST_HANDOFF` у любого участника → при подтверждённом `ACCEPT_HANDOFF` (реплика-адресат отвечает на `OFFER_HANDOFF` предыдущей реплики) — append `{round, from, to, reason}` в `meta.yaml.handoff_history` И обновить `meta.yaml.write_token_holder` на нового держателя. `REQUEST_HANDOFF` без ответного `OFFER_HANDOFF` держателя — не меняет ничего, просьба зафиксирована в реплике и всё.
 - `CONSENSUS` — «консенсус раунда»: учитываются только участники со статусом `active` (не `round_skips` этого раунда и не `participant_status == failed`). `DONE=true`, если у каждого активного участника есть либо `CONSENSUS`, либо `PASS` без встречных возражений в теле реплики. Хотя бы один содержательный контраргумент без `CONSENSUS` у активного участника → раунд не закрыт. **Проверка поведенческих утверждений — та же, что в §3.3** (цитата file:line/правила обязательна для любого «уже делает X» в резюме консенсуса, иначе не факт, DONE не выставлять).
   - Если все активные участники поставили `CONSENSUS`/`PASS` → `result_class` для report.md = `agreed`.
@@ -880,6 +888,23 @@ fi
 Иначе, если `ROUND >= rounds_limit` (default 6) → к 3р.5 (спор без консенсуса).
 
 Иначе — `ROUND += 1` → 3р.1.
+
+### 3и. Приглашение участника посреди сессии (`REQUEST_PARTICIPANT`, WP-524 H-288)
+
+> **Зачем:** результат РП-524 — «агенты сами зовут недостающего участника». До 12.12 способа не было: передача права записи (OFFER/ACCEPT_HANDOFF) действует только между уже присутствующими. Без механизма вторая половина H-288 непроверяема. Выбор варианта и ограничения — независимый проверяющий Fable по поручению пилота 12.12 (пир-сессия 2026-12-12-09-wp524-peer-adapters-roles).
+
+Маркер в начале строки реплики любого участника, писателя тоже: `REQUEST_PARTICIPANT: <vendor> — <причина>`. Писатель обрабатывает его до проверки CONSENSUS.
+
+1. **Сразу записать попытку** в `meta.yaml.invitations`, до любых проверок, чтобы отказ тоже остался в журнале (передачи права записи шли мимо журнала в 481 сессии из 481, урок Fable 12.12): `{round: <ROUND|TURN>, inviter: <agent_id>, invitee: <vendor>, reason: "<причина>", accepted: pending, failure: ""}`.
+2. **Проверки — любая не прошла → `accepted: false`, `failure: <причина>`, участник не зовётся, писатель коротко говорит об этом в своей следующей реплике:**
+   - `vendor` есть в реестре §0в и проходит проверку доступности §0в.2; иначе `failure: not_registered | unavailable`. Нового вендора зовёт только пилот.
+   - `vendor` ещё не участник сессии; иначе `failure: already_present`.
+   - Лимиты: не больше 2 принятых приглашений на сессию и не больше одного на вендора. Сверх лимита — `failure: limit` и `ESCALATE_TO_USER` с просьбой пилота (как в §3.3).
+3. **Прошли все проверки → вызвать адаптер** приглашённого (§3р.1) с той же минимальной текстовой проекцией, что у остальных участников, не шире. В начале промпта: кто и зачем позвал (inviter, причина), предложенная роль (её предлагает inviter или писатель) и правило разогрева (§3р.1: первая реплика подтверждает роль). Ответ — по §3р.1а. Код ≠ 0 или реплика невалидна после `max_peer_attempts` → `accepted: false`, `failure: adapter_error | invalid_reply`.
+4. **Ответил валидно → `accepted: true`:** добавить vendor в `PEER_VENDORS` и `round_order` в конец, в `peer_agents`/`peer_cmds` в `meta.yaml`, его роль — в `roles`; `roles_set_by_pilot` не меняется. Если сессия шла turn-loop (`PEER_COUNT == 1`), со следующего раунда она идёт round-loop (§3р), счёт раундов продолжает счёт ходов, `rounds_limit` не сбрасывается.
+5. **Сверка при финализации (§4.1):** число строк `^REQUEST_PARTICIPANT:` во всех репликах сессии равно длине `invitations`. Расхождение — одна строка в §5 отчёта, не молча.
+
+Отсчёт десяти сессий для сверки H-288 начинается с выхода этого раздела в шаблон (запись в журнале гипотез 12.12).
 
 ### 3р.5 Спор между 3+ позициями (после исчерпания rounds_limit без консенсуса)
 
@@ -1231,6 +1256,12 @@ sed "s/^status:.*/status: \"completed\"/" "$SESSION_DIR/meta.yaml" |
   sed "s/^turns_count:.*/turns_count: $TURNS_DONE/" |
   sed "s/^escalations_count:.*/escalations_count: $ESCALATIONS/" > "$tmpf"
 mv "$tmpf" "$SESSION_DIR/meta.yaml"
+
+# §3и step 5: every REQUEST_PARTICIPANT marker in a reply must have its invitations record.
+MARKERS=$(cat "$SESSION_DIR"/[0-9][0-9]-*.md 2>/dev/null | grep -c '^REQUEST_PARTICIPANT:' || true)
+RECORDS=$(python3 -c 'import sys, yaml; print(len((yaml.safe_load(open(sys.argv[1])) or {}).get("invitations") or []))' "$SESSION_DIR/meta.yaml" 2>&1) \
+  || RECORDS="unreadable: $RECORDS"
+[ "$MARKERS" = "$RECORDS" ] || echo "INVITATIONS-MISMATCH: markers=$MARKERS records=$RECORDS — write one line in report §5"
 ```
 
 ### 4.2 Синтез report-draft.md (не report.md — см. 4.2a)
@@ -1378,6 +1409,8 @@ Omit если `implementation_pipeline: false` в meta.yaml.
 ## 7. Метаданные и навигация
 - **Журнал:** ссылки на все NN-writer.md / NN-peer.md (или NN-peer-<vendor>.md при PEER_COUNT>=2) по порядку
 - **Связанные артефакты:** Pack-IDs, файлы (PR, спецификации) — если упоминались
+- **Роли:** заданы пилотом / предложены участниками (по `meta.yaml.roles_set_by_pilot`)
+- **Приглашения** (только при непустом `meta.yaml.invitations`): раунд → кто позвал → кого → причина → принято или причина отказа — omit если пусто
 - **Пропуски раундов** (только при PEER_COUNT>=2 и непустом `meta.yaml.round_skips`): кто и в каком раунде не ответил — omit если пусто
 - **Передача write token** (только при PEER_COUNT>=2 и непустом `meta.yaml.handoff_history`): раунд → от кого → к кому → причина, по каждой записи — omit если пусто
 - **Стоимость:** $X (источник: api / estimated / missing) — omit если missing

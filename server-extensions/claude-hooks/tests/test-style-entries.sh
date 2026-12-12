@@ -1,8 +1,8 @@
 #!/bin/bash
 # test-style-entries.sh — thin end-of-reply entries of Kimi and Codex (РП-388 Ф21).
 # Both route a finished reply through the shared core behind style-check-text.sh.
-# Kimi is log-only; Codex still returns the block decision. Run in an isolated
-# HOME that links ~/IWE to this checkout, so the live hooks are not touched.
+# Kimi returns only misleading A12 replies; Codex also returns other blockable
+# style violations. The isolated HOME links ~/IWE to this checkout.
 #
 # Run: bash .claude/hooks/tests/test-style-entries.sh
 
@@ -21,6 +21,7 @@ check() {  # check <name> <command...>: passes when the command succeeds
   local name="$1"; shift
   if "$@"; then PASS=$((PASS+1)); echo "ok   $name"; else FAIL=$((FAIL+1)); echo "FAIL $name"; fi
 }
+lacks() { ! grep -Fq -- "$1"; }
 
 # A10 (bare English status marker) is a blockable rule; A13.1 became warn-only on 30.10.
 BAD=$'Итог проверки.\n\nPASS\n\nДальше: жду ответа.'
@@ -48,7 +49,7 @@ def appended(role, content):
 rows = [{"type": "metadata", "protocol_version": "1.5"},
         appended("user", [{"type": "text", "text": "q"}]),
         {"type": "context.append_loop_event", "event": {"type": "content.part",
-         "part": {"type": "text", "text": "noise that is not a message"}}},
+         "turnId": "fixture-turn", "part": {"type": "think", "text": "not visible to the user"}}},
         appended("assistant", [{"type": "think", "think": "x"}, {"type": "text", "text": os.environ["TEXT"]}]),
         # a later tool-call-only message carries no text and must not hide the reply
         appended("assistant", [{"type": "think", "think": "y"}])]
@@ -102,6 +103,59 @@ out=$(codex_hook "$BAD" true)
 check "codex: loop guard returns empty object" test "$out" = "{}"
 out=$(codex_hook "$GOOD" false)
 check "codex: clean reply returns empty object" test "$out" = "{}"
+
+OPEN_REQUEST=$'Запрос №701 готов к рассмотрению, решение о слиянии за вами.\n\nДальше: вы: ничего не требуется.'
+CORRECTED_REQUEST='Вам нужно решить, сливать ли запрос №701.'
+STILL_MISLEADING=$'Запрос №701 готов к слиянию.\n\nДальше: вы: от вас ничего не нужно.'
+UNCONFIRMED_WAKE=$'Сборка проверочного отчёта.\n\nДальше: я: после сигнала о завершении сборки вернусь с карточкой результата.'
+SAME_STEP='обычным предложением без префикса «Дальше:»'
+CHANGED_STEP='если изменился следующий шаг'
+REPEAT_LINE='напиши ровно одну строку «Дальше:'
+
+out=$(codex_hook "$BAD" false)
+check "codex: general return carries the same-step rule" grep -Fq "$SAME_STEP" <<<"$out"
+check "codex: general return allows a new line for a changed step" grep -Fq "$CHANGED_STEP" <<<"$out"
+check "codex: a wording violation alone does not permit repetition" lacks 'Исключение: нарушение было в самой строке' <<<"$out"
+
+out=$(codex_hook $'Итог проверки.\n\nPASS' false)
+check "codex: general return still asks for the missing line" grep -Fq 'строки «Дальше:» не было: ровно одна строка' <<<"$out"
+
+out=$(codex_hook "$OPEN_REQUEST" false)
+check "codex: misleading open request still returns the reply" grep -q '"decision": "block"' <<<"$out"
+check "codex: open request correction makes the merge decision explicit" grep -Fq 'решить, сливать ли запрос' <<<"$out"
+check "codex: open request correction keeps the same-step rule" grep -Fq "$SAME_STEP" <<<"$out"
+check "codex: open request correction does not require the prefix again" lacks "$REPEAT_LINE" <<<"$out"
+
+out=$(codex_hook "$UNCONFIRMED_WAKE" false)
+check "codex: unconfirmed background promise still returns the reply" grep -q '"decision": "block"' <<<"$out"
+check "codex: unconfirmed background promise warns against relaunch" grep -Fq 'не запускай её повторно' <<<"$out"
+check "codex: background correction keeps the same-step rule" grep -Fq "$SAME_STEP" <<<"$out"
+check "codex: background correction does not require the prefix again" lacks "$REPEAT_LINE" <<<"$out"
+
+kimi_journal "$OPEN_REQUEST"
+kimi_hook false; rc=$?
+check "kimi: misleading open request still returns the reply" test "$rc" -eq 2
+check "kimi: open request correction keeps the same-step rule" grep -Fq "$SAME_STEP" "$TMP/stderr"
+check "kimi: changed step allows a new line" grep -Fq "$CHANGED_STEP" "$TMP/stderr"
+kimi_journal "$CORRECTED_REQUEST"
+kimi_hook false; rc=$?
+check "kimi: corrected reply without the prefix is accepted" test "$rc" -eq 0
+check "kimi: corrected reply has no extra return reason" test ! -s "$TMP/stderr"
+
+kimi_journal "$OPEN_REQUEST"
+kimi_hook false; rc=$?
+check "kimi: a new misleading reply re-arms the check" test "$rc" -eq 2
+kimi_journal "$STILL_MISLEADING"
+kimi_hook false; rc=$?
+check "kimi: loop guard stops a second return even if the rewrite text differs" test "$rc" -eq 0
+check "kimi: loop guard leaves no second reason" test ! -s "$TMP/stderr"
+
+kimi_code_journal "$UNCONFIRMED_WAKE"
+kimi_code_hook false; rc=$?
+check "kimi code: unconfirmed background promise still returns the reply" test "$rc" -eq 2
+check "kimi code: unconfirmed background promise warns against relaunch" grep -Fq 'не запускай её повторно' "$TMP/stderr"
+check "kimi code: background correction keeps the same-step rule" grep -Fq "$SAME_STEP" "$TMP/stderr"
+check "kimi code: background correction does not require the prefix again" lacks "$REPEAT_LINE" <"$TMP/stderr"
 
 A14_BAD='ИИ-агент — это система. В ней есть:
 

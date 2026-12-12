@@ -39,6 +39,9 @@ import re
 import sys
 from pathlib import Path
 
+from lib.background_wake import TASK_ID, pending
+from lib.kimi_background import KIMI_TASK_ID, pending_kimi_task
+
 _SPEC = importlib.util.spec_from_file_location(
     "a12_unsolicited_close", Path(__file__).parent / "a12-unsolicited-close.py"
 )
@@ -274,11 +277,23 @@ def has_wake_source(rows):
     return bool(pending) or cron_alive or wakeup_set
 
 
-def i_without_wake_line(next_line, rows):
+def i_without_wake_line(next_line, rows, agent="", session_id="", kimi_journal=""):
     """The "Дальше:" text if it promises the agent's own step and nothing will wake it."""
-    if I_LINE_RE.search(next_line) and not has_wake_source(rows):
-        return next_line
-    return None
+    if not I_LINE_RE.search(next_line):
+        return None
+    external_ids = set(TASK_ID.findall(next_line)) if agent == "codex" else set()
+    kimi_ids = set(KIMI_TASK_ID.findall(next_line)) if agent == "kimi" else set()
+    if external_ids:
+        confirmed = len(external_ids) <= 4 and all(
+            pending(task_id, agent, session_id) for task_id in external_ids
+        )
+    elif kimi_ids:
+        confirmed = len(kimi_ids) <= 4 and all(
+            pending_kimi_task(kimi_journal, session_id, task_id) for task_id in kimi_ids
+        )
+    else:
+        confirmed = has_wake_source(rows)
+    return None if confirmed else next_line
 
 
 # Two kinds of an empty "я" (РП-605 Ф9, 26.11.2026, review by Fable): a step that waits
@@ -327,7 +342,7 @@ def no_wake_kind(no_wake_line):
     return "COND" if CONDITIONAL_RE.search(no_wake_line) else "FREE"
 
 
-def detect(path):
+def detect(path, agent="", session_id="", kimi_journal=""):
     """Returns (missing, empty_content_line, unnamed_launcher_line, this_chat_line, i_no_wake_line,
     no_who_line)."""
     # Rule 6 covers replies to the pilot only. A peer's turn in a peer
@@ -347,15 +362,15 @@ def detect(path):
         None,
         unnamed_launcher_line(next_line),
         this_chat_place_line(next_line),
-        i_without_wake_line(next_line, rows),
+        i_without_wake_line(next_line, rows, agent, session_id, kimi_journal),
         no_who_line(next_line),
     )
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: a12-next-block.py <transcript.jsonl>")
-    missing, empty_content_line, unnamed_line, this_chat_line, no_wake_line, no_who = detect(sys.argv[1])
+    if len(sys.argv) not in (2, 4, 5):
+        sys.exit("usage: a12-next-block.py <transcript.jsonl> [agent session-id [kimi-journal]]")
+    missing, empty_content_line, unnamed_line, this_chat_line, no_wake_line, no_who = detect(*sys.argv[1:])
     print("MISSING" if missing else "")
     print(empty_content_line or "")
     print(unnamed_line or "")
