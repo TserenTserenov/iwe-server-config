@@ -1047,6 +1047,40 @@ in
       };
     };
 
+    # WP-389 F20 (12.12.2026): once a night, write a reference entry into the mailbox of every WP
+    # whose card has a deadline due today or overdue (code: DS-my-strategy/scripts/deadline-mail.py).
+    # Publication follows the method-card-refresh pattern: a throwaway worktree of origin/main, one
+    # commit of the changed INBOX.md files inside a housekeeping session the job opens and closes,
+    # ds-publish.sh as session-less automation. Failure exits non-zero, iwe-failure-alert fires
+    # (commonUnitConfig), the next night retries. Rollback: delete this service and timer, push.
+    # ds-publish.sh and the session guard need flock (util-linux), hostname (nettools), diff/cmp
+    # (diffutils), ps (procps) and file; commonPath has none of them (see iwe-method-card-refresh).
+    # restartIfChanged = false: activation must not run the job; the timer starts it.
+    systemd.services."iwe-deadline-mail" = {
+      description = "IWE — сроки РП в ящики входящих тех же РП (WP-389 Ф20)";
+      restartIfChanged = false;
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
+        ExecStart = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/deadline-mail-nightly.py";
+        TimeoutSec = 900;
+      };
+      path = commonPath ++ (with pkgs; [ util-linux nettools diffutils procps file ]);
+      environment = commonEnv // {
+        IWE_WORKSPACE = iwe;
+      };
+    };
+
+    systemd.timers."iwe-deadline-mail" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE deadline-mail — daily 00:20 UTC (03:20 Moscow, apart from the 03:40 and 04:00 writers)";
+      timerConfig = {
+        OnCalendar         = "*-*-* 00:20:00 UTC";
+        RandomizedDelaySec = "2min";
+        Persistent         = true;
+      };
+    };
+
     # WP-389 F12 (09.12.2026): project the process catalog into the pilot's
     # «Системные таймеры» Google calendar — one recurring series per daily /
     # weekly / monthly process. Show only: the schedulers run the work.
