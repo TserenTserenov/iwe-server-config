@@ -1081,6 +1081,40 @@ in
       };
     };
 
+    # WP-389 F20 (12.12.2026, peer session 2026-12-12-08): read-only agent checks of due WP
+    # deadlines marked `auto: read-only` (code: DS-my-strategy/scripts/deadline-agent-run.py).
+    # Off unless ~/IWE/.iwe-runtime/deadline-agent-run.enabled exists; limits live in the script
+    # (3 runs/24 h, 10 runs and 1.5M tokens per rolling 7 days, 15 min, haiku|sonnet).
+    # The subscription is not usable from units since 03.09 (WP-538), so claude CLI goes through
+    # the LLM proxy with the shared key, the same way as iwe-rule-classifier.
+    # Runs after iwe-deadline-mail (00:20) so both do not publish at once.
+    systemd.services."iwe-deadline-agent-run" = {
+      description = "IWE — read-only agent checks of due WP deadlines (WP-389 Ф20)";
+      restartIfChanged = false;
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
+        ExecStart = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/deadline-agent-run.py";
+        TimeoutSec = 3300;  # 3 runs x 15 min + publication
+        EnvironmentFile = [ "/etc/iwe/env" "-/home/tseren/.iwe/.proxy-env" ];
+      };
+      path = commonPath ++ (with pkgs; [ util-linux nettools diffutils procps file ]);
+      environment = commonEnv // {
+        IWE_WORKSPACE = iwe;
+        ANTHROPIC_BASE_URL = "https://iwe-llm-proxy-production.up.railway.app";
+      };
+    };
+
+    systemd.timers."iwe-deadline-agent-run" = {
+      wantedBy    = [ "timers.target" ];
+      description = "IWE deadline-agent-run — daily 00:45 UTC (03:45 Moscow), after iwe-deadline-mail";
+      timerConfig = {
+        OnCalendar         = "*-*-* 00:45:00 UTC";
+        RandomizedDelaySec = "2min";
+        Persistent         = true;
+      };
+    };
+
     # WP-389 F12 (09.12.2026): project the process catalog into the pilot's
     # «Системные таймеры» Google calendar — one recurring series per daily /
     # weekly / monthly process. Show only: the schedulers run the work.
