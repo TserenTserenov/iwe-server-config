@@ -1085,8 +1085,10 @@ in
     # deadlines marked `auto: read-only` (code: DS-my-strategy/scripts/deadline-agent-run.py).
     # Off unless ~/IWE/.iwe-runtime/deadline-agent-run.enabled exists; limits live in the script
     # (3 runs/24 h, 10 runs and 1.5M tokens per rolling 7 days, 15 min, haiku|sonnet).
-    # The subscription is not usable from units since 03.09 (WP-538), so claude CLI goes through
-    # the LLM proxy with the shared key, the same way as iwe-rule-classifier.
+    # Pilot 12.12: run on the pilot's Claude subscription, not the shared proxy key. The unit
+    # runs as tseren with HOME set, so claude CLI uses the login in ~/.claude (live probes 12.12
+    # passed that way; the 03.09 subscription block of WP-538 did not reproduce). No proxy env
+    # here on purpose: the script also strips ANTHROPIC_* so an API key never takes over.
     # Runs after iwe-deadline-mail (00:20) so both do not publish at once.
     systemd.services."iwe-deadline-agent-run" = {
       description = "IWE — read-only agent checks of due WP deadlines (WP-389 Ф20)";
@@ -1096,12 +1098,10 @@ in
         WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
         ExecStart = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/deadline-agent-run.py";
         TimeoutSec = 3300;  # 3 runs x 15 min + publication
-        EnvironmentFile = [ "/etc/iwe/env" "-/home/tseren/.iwe/.proxy-env" ];
       };
       path = commonPath ++ (with pkgs; [ util-linux nettools diffutils procps file ]);
       environment = commonEnv // {
         IWE_WORKSPACE = iwe;
-        ANTHROPIC_BASE_URL = "https://iwe-llm-proxy-production.up.railway.app";
       };
     };
 
