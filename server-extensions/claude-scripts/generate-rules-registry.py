@@ -48,7 +48,18 @@ VALID_ENFORCEMENT_CLASSES = {"enforced", "unsupported", "unknown"}
 # Reference to a rule of another pack (e.g. DP.M.020). Any other id that is not a rule of
 # this pack is an error, so that a typo in an AR.* id is still caught.
 EXTERNAL_REF_RE = re.compile(r"DP\.[A-Z]+\.[0-9]+")
-REGISTRY_SCHEMA_VERSION = "1.1"
+# WP-592 F12: which agents a rule actually holds for. Pilot decision 13.12: a rule applies
+# to every agent by default, exceptions are explicit. The rule file states a status per
+# agent; an agent left out is `unknown` (not checked), never assumed covered. Statuses:
+#   enforced     - a check wired for this agent runs on the rule's situation
+#   partial      - a wired check covers only part of the rule
+#   not_enforced - nothing wired for this agent checks it (the rule may still be in its text)
+#   not_needed   - deliberate exception; `reason` is required
+AGENT_NAMES = ("claude", "codex", "kimi")
+AGENT_UNKNOWN = "unknown"
+VALID_AGENT_STATUSES = ("enforced", "partial", "not_enforced", "not_needed")
+AGENT_TEXT_FIELDS = ("via", "note", "reason")
+REGISTRY_SCHEMA_VERSION = "1.2"
 # WP-7 F292: policy refusal, distinct from 1 (failure) and 2 (validation/argparse).
 SYMLINK_REFUSAL_EXIT = 3
 
@@ -113,6 +124,50 @@ def derive_lock(rule):
     if enforcement and all(e["class"] == "unsupported" for e in enforcement):
         return LOCK_UNSUPPORTED
     return LOCK_UNKNOWN
+
+
+def validate_agents(rule, filename):
+    """Errors in the optional `agents` block. A wrong shape is an error, never silently
+    turned into `unknown`: only an agent that is left out means "not checked"."""
+    agents = rule.get("agents")
+    if agents is None:
+        return []
+    if not isinstance(agents, dict):
+        return [f"{filename}: agents must be a mapping of {list(AGENT_NAMES)}, got {type(agents).__name__}"]
+    errors = []
+    for name, entry in agents.items():
+        if name not in AGENT_NAMES:
+            errors.append(f"{filename}: agents: unknown agent {name!r}, expected one of {list(AGENT_NAMES)}")
+            continue
+        if not isinstance(entry, dict):
+            errors.append(f"{filename}: agents.{name} must be a mapping with 'status'")
+            continue
+        status = entry.get("status")
+        if status not in VALID_AGENT_STATUSES:
+            errors.append(f"{filename}: agents.{name}.status must be one of {list(VALID_AGENT_STATUSES)}, "
+                          f"got {status!r} (leave the agent out for '{AGENT_UNKNOWN}')")
+        for key in entry:
+            if key != "status" and key not in AGENT_TEXT_FIELDS:
+                errors.append(f"{filename}: agents.{name}: unknown key {key!r}")
+            elif key != "status" and not (isinstance(entry[key], str) and entry[key].strip()):
+                errors.append(f"{filename}: agents.{name}.{key} must be a non-empty string")
+        if status == "not_needed" and not entry.get("reason"):
+            errors.append(f"{filename}: agents.{name}: not_needed requires a reason")
+    return errors
+
+
+def derive_agents(rule):
+    """Status of every known agent for a rule that passed validate_agents."""
+    stated = rule.get("agents") or {}
+    result = {}
+    for name in AGENT_NAMES:
+        entry = stated.get(name)
+        if entry is None:
+            result[name] = {"status": AGENT_UNKNOWN}
+            continue
+        result[name] = {"status": entry["status"]}
+        result[name].update({k: entry[k].strip() for k in AGENT_TEXT_FIELDS if k in entry})
+    return result
 
 
 def validate_rule(rule, filename):
@@ -241,6 +296,7 @@ def build_registry(skip_invalid=False, external_refs=None):
     регенерацию всего реестра — генератор был мёртв с 8 мая (WP-419, peer-session 2026-06-14-03)."""
     rules = []
     invalid_errors = []   # per-file: невалидный файл пропускается
+    agent_warnings = []   # broken agents block: rule kept, agents reset to unknown
 
     if not PACK_DIR.exists():
         print(f"ERROR: PACK-agent-rules/rules/ not found at {PACK_DIR}", file=sys.stderr)
@@ -256,6 +312,15 @@ def build_registry(skip_invalid=False, external_refs=None):
         if errors:
             invalid_errors.extend(errors)
             continue
+        # The agents block is descriptive: in generate mode a broken one must not drop the
+        # rule (that would switch off its lock), only reset every agent to `unknown`.
+        agent_errors = validate_agents(fm, rule_file.name)
+        if agent_errors and not skip_invalid:
+            invalid_errors.extend(agent_errors)
+            continue
+        if agent_errors:
+            agent_warnings.extend(agent_errors)
+            fm = {k: v for k, v in fm.items() if k != "agents"}
 
         # `related` иногда оформлено списком вместо словаря — нормализуем, иначе .get() падает.
         related = fm.get("related", {})
@@ -273,6 +338,7 @@ def build_registry(skip_invalid=False, external_refs=None):
             "exceptions": fm.get("exceptions", []),
             "hook": hook_binding(fm),
             "lock": derive_lock(fm),
+            "agents": derive_agents(fm),
             "pre_conditions": fm.get("pre_conditions", []),
             "post_conditions": fm.get("post_conditions", []),
             "conflicts_with": related.get("conflicts_with", []),
@@ -305,6 +371,10 @@ def build_registry(skip_invalid=False, external_refs=None):
             print(f"⚠️  пропущено невалидных правил: {len(invalid_errors)} (см. ниже; чинятся отдельно — ресинк реестра правил)", file=sys.stderr)
             for e in invalid_errors:
                 print(f"  (skipped) {e}", file=sys.stderr)
+        if agent_warnings:
+            print(f"⚠️  блок agents сброшен в unknown у правил: {len(agent_warnings)} ошибок (правило в реестре осталось)", file=sys.stderr)
+            for e in agent_warnings:
+                print(f"  (agents reset) {e}", file=sys.stderr)
         if ref_errors:
             print(f"⚠️  cross-ref/cycle предупреждений: {len(ref_errors)} (ссылка на пропущенное правило — не блок)", file=sys.stderr)
             for e in ref_errors:
@@ -371,6 +441,14 @@ def print_lock_counts(registry):
     print("     lock: " + ", ".join(f"{state} {n}" for state, n in counts.items()))
 
 
+def print_agent_counts(registry):
+    for name in AGENT_NAMES:
+        counts = {status: 0 for status in VALID_AGENT_STATUSES + (AGENT_UNKNOWN,)}
+        for r in registry["rules"]:
+            counts[r["agents"][name]["status"]] += 1
+        print(f"     {name}: " + ", ".join(f"{status} {n}" for status, n in counts.items()))
+
+
 def parse_args(argv):
     # Arguments are parsed before anything is built or written: --help and unknown flags
     # must leave the live registry untouched (WP-7 F290, 04.11: "--help" overwrote it).
@@ -412,6 +490,7 @@ def main(argv=None):
     if args.validate:
         print(f"OK: {registry['rule_count']} rules validated")
         print_lock_counts(registry)
+        print_agent_counts(registry)
         return
 
     output = args.output
@@ -422,6 +501,7 @@ def main(argv=None):
     print(f"OK: registry generated → {output}")
     print(f"     {registry['rule_count']} rules")
     print_lock_counts(registry)
+    print_agent_counts(registry)
     types = {}
     for r in registry["rules"]:
         types[r["type"]] = types.get(r["type"], 0) + 1
