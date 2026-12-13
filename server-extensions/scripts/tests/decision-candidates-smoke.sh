@@ -65,4 +65,29 @@ grep -q '"status":"duplicate"' "$TMP/capture.log" || fail "the repeat must be lo
 transcript "Посмотри, пожалуйста, журнал проверок"
 [ -z "$(detect)" ] || fail "a request without a decision must stay quiet"
 
+# 4. A message typed while the agent works exists only as a queued_command attachment.
+transcript "Посмотри журнал"
+jq -cn '{type: "attachment", uuid: "att-1", timestamp: "2026-12-13T15:05:00Z", attachment: {type: "queued_command", commandMode: "prompt", source_uuid: "u-queued", prompt: [{type: "text", text: "Решили: откладываем подключение"}]}}' >> "$TMP/transcript.jsonl"
+[ "$(detect | jq -r '.payload.message_uuid')" = u-queued ] || fail "a queued message must be seen, with its source uuid"
+
+# 5. Words inside pasted material are not the pilot's decision; the pilot's own text is.
+transcript '<pasted_content id="p1">
+Принято: берём вариант Б
+</pasted_content id="p1">'
+[ -z "$(detect)" ] || fail "decision words only inside a paste must stay quiet"
+transcript '<pasted_content id="p3">
+лог: принято, берём вариант Б'
+[ -z "$(detect)" ] || fail "an unclosed paste is cut to the end of the block"
+transcript '<pasted_content id="p2">
+лог проверки
+</pasted_content id="p2">
+Принято, откладываем это до понедельника'
+[ "$(detect | jq -r '.payload.message_uuid')" = u-last ] || fail "the pilot's text after a paste must be caught"
+
+# 6. A broken line in the candidates file does not switch off the duplicate check.
+printf '{"broken\n' >> "$FILE"
+transcript "Принято: берём вариант Б и откладываем остальное"
+detect | bash "$WRITER"
+[ "$(grep -c '"u-last"' "$FILE")" = 1 ] || fail "duplicate written after a broken line: $(cat "$FILE")"
+
 echo "PASS: decision detector files candidates from the last genuine user message"

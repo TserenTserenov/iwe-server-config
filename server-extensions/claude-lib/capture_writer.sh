@@ -56,8 +56,9 @@ if [ "$EVENT_TYPE" = "decision_user" ]; then
   MESSAGE_UUID=$(echo "$EVENT" | jq -r '.payload.message_uuid // empty')
   mkdir -p "$CANDIDATES_DIR"
   # A Stop hook can fire twice on one turn; the message uuid keeps one line per message.
+  # Lines are parsed one by one (fromjson?), so a broken line cannot switch this off.
   if [ -n "$MESSAGE_UUID" ] && [ -f "$CANDIDATES_FILE" ] \
-     && jq -e --arg u "$MESSAGE_UUID" 'select(.payload.message_uuid == $u)' "$CANDIDATES_FILE" >/dev/null 2>&1; then
+     && jq -R --arg u "$MESSAGE_UUID" 'fromjson? | select(.payload.message_uuid == $u)' "$CANDIDATES_FILE" 2>/dev/null | grep -q .; then
     log_jsonl "$LOG_FILE" \
       detector="${CAPTURE_DETECTOR_NAME:-unknown}" \
       event_type="$EVENT_TYPE" \

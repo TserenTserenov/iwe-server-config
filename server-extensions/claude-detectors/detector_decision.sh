@@ -81,23 +81,40 @@ if [ -z "$TARGET_REPO_HINT" ]; then
 fi
 
 # ── Последнее настоящее сообщение пользователя ──────────────────────────────
-# Claude Code пишет его строкой {"type":"user","message":{"content":...}}. Не сообщения
-# человека: служебные вставки (isMeta: письма агентов, тексты навыков), сводка после
-# сжатия беседы, ветки помощников, результаты инструментов и блоки, начинающиеся с «<»
-# (уведомления задач, system-reminder, выделение в редакторе).
+# Claude Code пишет его строкой {"type":"user","message":{"content":...}}, а сообщение,
+# набранное, пока агент работает, — строкой {"type":"attachment","attachment":
+# {"type":"queued_command","commandMode":"prompt","prompt":...}} (часто без строки user;
+# если строка user тоже есть, source_uuid совпадает с её uuid, и писатель берёт одну).
+# Не сообщения человека: служебные вставки (isMeta: письма агентов, тексты навыков),
+# сводка после сжатия беседы, ветки помощников, результаты инструментов и блоки,
+# начинающиеся с «<» (уведомления задач, system-reminder, выделение в редакторе).
+# Вставленный материал (<pasted_content id=…>…</pasted_content id=…>; Claude Code ставит
+# номер и в закрывающую метку; незакрытая вставка режется до конца блока) вырезается, а текст
+# пилота вокруг него остаётся: слова внутри вставки — не его решение.
 LAST_USER=$(jq -c '
-  select(.type == "user"
-         and (.isMeta // false) == false
-         and (.isCompactSummary // false) == false
-         and (.isVisibleInTranscriptOnly // false) == false
-         and (.isSidechain // false) == false)
-  | {uuid: (.uuid // ""), ts: (.timestamp // ""),
-     text: ([.message.content
-             | if type == "string" then .
-               elif type == "array" then (.[] | select(.type == "text") | .text)
-               else empty end
-             | select(test("^\\s*<") | not)] | join("\n"))}
-  | select(.text | test("\\S"))
+  def blocks: if type == "string" then .
+              elif type == "array" then (.[] | select(.type == "text") | .text)
+              else empty end;
+  # A paste-only message is still the last human message (with no own text), so the
+  # message is kept when it has any human block and only its own text is matched.
+  def human_blocks: [blocks | select(test("\\S") and ((test("^\\s*<") | not) or test("^\\s*<pasted_content")))];
+  def own_text: [human_blocks[]
+                 | gsub("<pasted_content[^>]*>[\\s\\S]*?(</pasted_content[^>]*>|$)"; "")] | join("\n");
+  if .type == "user"
+     and (.isMeta // false) == false
+     and (.isCompactSummary // false) == false
+     and (.isVisibleInTranscriptOnly // false) == false
+     and (.isSidechain // false) == false then
+    {uuid: (.uuid // ""), ts: (.timestamp // ""), human: (.message.content | human_blocks | length),
+     text: (.message.content | own_text)}
+  elif .type == "attachment"
+       and (.isSidechain // false) == false
+       and .attachment.type == "queued_command"
+       and .attachment.commandMode == "prompt" then
+    {uuid: (.attachment.source_uuid // .uuid // ""), ts: (.timestamp // ""),
+     human: (.attachment.prompt | human_blocks | length), text: (.attachment.prompt | own_text)}
+  else empty end
+  | select(.human > 0)
 ' "$TRANSCRIPT_PATH" 2>/dev/null | tail -1)
 
 [ -z "$LAST_USER" ] && exit 0
