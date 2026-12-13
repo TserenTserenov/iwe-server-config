@@ -27,6 +27,10 @@
 # Лимит: не более MAX_DECISIONS решений за одну Stop-сессию (защита от шума).
 
 set -uo pipefail
+# GNU tr leaves Cyrillic capitals as is, so on tsekh-1 "Продолжаем?" was missed while the
+# Mac (BSD tr) caught it (WP-592 F12, 13.12.2026); same fix as detector_access_claim.sh.
+# shellcheck source=../hooks/lib/text-lower.sh
+. "${BASH_SOURCE[0]%/*}/../hooks/lib/text-lower.sh" 2>/dev/null || lower_text() { tr '[:upper:]' '[:lower:]'; }
 export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
 MAX_DECISIONS=5  # warn-before-block: консервативный лимит v1
@@ -102,7 +106,7 @@ fi
 detect_decisions() {
   local msg="$1"
   local msg_lower
-  msg_lower=$(echo "$msg" | tr '[:upper:]' '[:lower:]')
+  msg_lower=$(echo "$msg" | lower_text)
 
   # decision_approve — пользователь явно принял архитектурное/стратегическое решение
   if echo "$msg_lower" | grep -qE \

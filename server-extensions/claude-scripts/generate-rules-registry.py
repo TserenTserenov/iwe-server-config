@@ -13,6 +13,7 @@ Output: ~/IWE/.claude/rules-registry.yaml (по умолчанию)
 """
 
 import argparse
+import datetime
 import os
 import re
 import sys
@@ -59,6 +60,13 @@ AGENT_NAMES = ("claude", "codex", "kimi")
 AGENT_UNKNOWN = "unknown"
 VALID_AGENT_STATUSES = ("enforced", "partial", "not_enforced", "not_needed")
 AGENT_TEXT_FIELDS = ("via", "note", "reason")
+# Pilot decision 13.12: a new rule must state every agent, or the parity gap WP-592 closes
+# grows back with every rule. "New" = numbered above the last rule of 13.12 (AR.344), or a
+# valid `created` date from AGENTS_REQUIRED_FROM: most rule files carry no `created`, so the
+# number is the main test. Older rules are the known backlog. Warning, not error.
+AGENTS_REQUIRED_FROM = datetime.date(2026, 12, 14)
+AGENTS_REQUIRED_ABOVE_ID = 344
+RULE_NUMBER_RE = re.compile(r"AR\.(\d+)")
 REGISTRY_SCHEMA_VERSION = "1.2"
 # WP-7 F292: policy refusal, distinct from 1 (failure) and 2 (validation/argparse).
 SYMLINK_REFUSAL_EXIT = 3
@@ -154,6 +162,43 @@ def validate_agents(rule, filename):
         if status == "not_needed" and not entry.get("reason"):
             errors.append(f"{filename}: agents.{name}: not_needed requires a reason")
     return errors
+
+
+def created_date(rule):
+    """The `created` field as a date, or None when absent or not an ISO date."""
+    created = rule.get("created")
+    # YAML gives a date for an unquoted value (a datetime is a date too) and a string for
+    # a quoted one; anything else (TBD, a number, a list) is no date.
+    if isinstance(created, datetime.date):
+        return created if not isinstance(created, datetime.datetime) else created.date()
+    if isinstance(created, str):
+        try:
+            return datetime.date.fromisoformat(created.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def is_new_rule(rule):
+    number = RULE_NUMBER_RE.fullmatch(str(rule.get("id", "")))
+    if number and int(number.group(1)) > AGENTS_REQUIRED_ABOVE_ID:
+        return True
+    created = created_date(rule)
+    return created is not None and created >= AGENTS_REQUIRED_FROM
+
+
+def missing_agents_warning(rule, filename):
+    """A warning when a new rule (see is_new_rule) leaves any agent out of its agents block.
+
+    Call it only for a well-formed block: a broken one is reported by validate_agents."""
+    if not is_new_rule(rule):
+        return None
+    stated = rule.get("agents") or {}
+    missing = [name for name in AGENT_NAMES if name not in stated]
+    if not missing:
+        return None
+    return (f"{filename}: new rule, agents not stated: {', '.join(missing)} "
+            f"(they stay unknown; see PACK-agent-rules README, adding a rule)")
 
 
 def derive_agents(rule):
@@ -297,6 +342,7 @@ def build_registry(skip_invalid=False, external_refs=None):
     rules = []
     invalid_errors = []   # per-file: невалидный файл пропускается
     agent_warnings = []   # broken agents block: rule kept, agents reset to unknown
+    missing_agents = []   # new rule leaving an agent out: reported in both modes
 
     if not PACK_DIR.exists():
         print(f"ERROR: PACK-agent-rules/rules/ not found at {PACK_DIR}", file=sys.stderr)
@@ -321,6 +367,10 @@ def build_registry(skip_invalid=False, external_refs=None):
         if agent_errors:
             agent_warnings.extend(agent_errors)
             fm = {k: v for k, v in fm.items() if k != "agents"}
+        else:
+            missing = missing_agents_warning(fm, rule_file.name)
+            if missing:
+                missing_agents.append(missing)
 
         # `related` иногда оформлено списком вместо словаря — нормализуем, иначе .get() падает.
         related = fm.get("related", {})
@@ -354,6 +404,14 @@ def build_registry(skip_invalid=False, external_refs=None):
         if fm.get("execution_mode"):
             rule_entry["execution_mode"] = fm["execution_mode"]
         rules.append(rule_entry)
+
+    # Printed before the strict exit below: a warning must not hide behind another error.
+    if missing_agents:
+        print(f"⚠️  новые правила без отметок агентов: {len(missing_agents)} "
+              f"(номер выше AR.{AGENTS_REQUIRED_ABOVE_ID} или созданы с {AGENTS_REQUIRED_FROM}; "
+              f"неотмеченные агенты в реестре unknown)", file=sys.stderr)
+        for e in missing_agents:
+            print(f"  (no agents) {e}", file=sys.stderr)
 
     # Cross-ref + cycle: считаются только по собранным валидным правилам.
     # depends_on на пропущенное (невалидное) правило → предупреждение, не блок (в skip-режиме).

@@ -26,6 +26,10 @@
 # Порог для behaviour-report: ≥3 за месяц → 🔴 критический.
 
 set -uo pipefail
+# GNU tr leaves Cyrillic capitals as is, so on tsekh-1 "Продолжаем?" was missed while the
+# Mac (BSD tr) caught it (WP-592 F12, 13.12.2026); same fix as detector_access_claim.sh.
+# shellcheck source=../hooks/lib/text-lower.sh
+. "${BASH_SOURCE[0]%/*}/../hooks/lib/text-lower.sh" 2>/dev/null || lower_text() { tr '[:upper:]' '[:lower:]'; }
 export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
 INPUT=$(cat)
@@ -108,7 +112,7 @@ fi
 detect_p5() {
   local msg="$1"
   local msg_lower
-  msg_lower=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')
+  msg_lower=$(printf '%s' "$msg" | lower_text)
 
   # FP-фильтр: убрать содержимое кавычек/гильметов/code-блоков ДО regex.
   # Цитата маркера («хотите?», "продолжить?") — это описание правила,
@@ -134,7 +138,7 @@ detect_p5() {
   # message with either word (WP-484 Ф47, 04.08); the remaining markers are
   # compound phrases specific to the Ritual announcement format.
   local ctx_lower
-  ctx_lower=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]')
+  ctx_lower=$(printf '%s' "$msg" | lower_text)
   if echo "$ctx_lower" | grep -qE '(wp gate|шаг 1 wp gate|create-wp|create_wp|роль / работа / артефакт|класс верификации|рп gate|ритуал gate)'; then
     return 1
   fi
@@ -151,7 +155,7 @@ detect_p5() {
   if [ -n "$qclauses" ]; then
     # Группа A: явные запросы разрешения/подтверждения
     if echo "$qclauses" | grep -qE \
-      '(разреш|можно (ли|мне|я)|хотите (чтобы|чтоб)|вы хотите|нужно ли|стоит ли|следует ли|продолжить|продолжаем|переходим|начинаем|записать|сохранить|применить|выполнить|запустить|добавить|создать|удалить|исправить)'; then
+      '(разреш|можно (ли|мне|я)|хотите,? (чтобы|чтоб)|вы хотите|нужно ли|стоит ли|следует ли|продолжить|продолжаем|переходим|начинаем|записать|сохранить|применить|выполнить|запустить|добавить|создать|удалить|исправить)'; then
       return 0
     fi
 
@@ -170,7 +174,7 @@ detect_p5() {
   # somewhere before more trailing text (peer session with Codex, WP-484
   # Ф47, 04.08).
   local tail_lines
-  tail_lines=$(echo "$msg" | tail -3 | tr '[:upper:]' '[:lower:]')
+  tail_lines=$(echo "$msg" | tail -3 | lower_text)
   if echo "$tail_lines" | grep -qE \
     '(продолжим|продолжаем|переходим|приступаем|начнём|начнем).{0,10}\?[[:space:]]*$'; then
     return 0

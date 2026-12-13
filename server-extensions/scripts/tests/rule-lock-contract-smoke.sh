@@ -185,4 +185,44 @@ expect_agents_invalid "not_needed with blank reason" 'agents: {kimi: {status: no
 expect_agents_invalid "empty via" 'agents: {claude: {status: enforced, via: ""}}'
 expect_agents_invalid "unknown key in agent entry" 'agents: {claude: {status: enforced, by: x}}'
 
+# A new rule (number above AR.344, or a valid `created` from 2026-12-14) that leaves any
+# agent out is reported in both modes and blocks nothing. Old, undated, garbage-dated and
+# fully marked rules are not; a broken block is reported once, as a reset.
+reset_pack
+rule AR.010 behavioural 6 'created: 2026-12-14'
+rule AR.011 behavioural 6 'created: "2026-12-20"'
+rule AR.345 behavioural 6
+rule AR.346 behavioural 6 'agents: {}'
+rule AR.347 behavioural 6 'agents: {claude: {status: enforced}}'
+rule AR.012 behavioural 6 'created: 2026-12-13'
+rule AR.013 behavioural 6
+rule AR.014 behavioural 6 'created: TBD'
+rule AR.015 behavioural 6 'created: 20261214'
+rule AR.348 behavioural 6 'agents: {claude: {status: enforced}, codex: {status: not_enforced}, kimi: {status: not_needed, reason: no hooks}}'
+rule AR.349 behavioural 6 'agents: [claude]'
+for mode in generate --validate; do
+    if [ "$mode" = generate ]; then gen; else gen --validate; fi
+    rc=$?
+    if [ "$mode" = generate ]; then
+        [ "$rc" -eq 0 ] || fail "missing agents ($mode): must warn, not fail, rc=$rc $(cat "$TMP/err")"
+        grep -q '(agents reset) AR.349.md' "$TMP/err" || fail "missing agents: broken block must be reported as a reset"
+    else
+        rc_validate=$rc   # AR.349 makes strict validation fail; the warning must still be printed
+    fi
+    grep -q 'новые правила без отметок агентов: 5 ' "$TMP/err" || fail "missing agents ($mode): count line wrong: $(cat "$TMP/err")"
+    grep -q '(no agents) AR.010.md: new rule, agents not stated: claude, codex, kimi' "$TMP/err" || fail "missing agents ($mode): unquoted date not reported"
+    grep -q '(no agents) AR.011.md' "$TMP/err" || fail "missing agents ($mode): quoted date not reported"
+    grep -q '(no agents) AR.345.md' "$TMP/err" || fail "missing agents ($mode): undated rule above AR.344 not reported"
+    grep -q '(no agents) AR.346.md: new rule, agents not stated: claude, codex, kimi' "$TMP/err" || fail "missing agents ($mode): empty block not reported"
+    grep -q '(no agents) AR.347.md: new rule, agents not stated: codex, kimi' "$TMP/err" || fail "missing agents ($mode): partial block not reported"
+    for quiet in AR.012 AR.013 AR.014 AR.015 AR.348 AR.349; do
+        ! grep -q "(no agents) $quiet" "$TMP/err" || fail "missing agents ($mode): $quiet must not be reported"
+    done
+done
+[ "$rc_validate" -eq 2 ] || fail "missing agents: strict mode must still fail on the broken block, got $rc_validate"
+gen; grep -q 'rule_count: 11' "$REG" || fail "missing agents: every rule must stay in the registry"
+reset_pack
+rule AR.345 behavioural 6
+gen --validate; [ "$?" -eq 0 ] || fail "missing agents: the warning alone must not fail strict validation"
+
 echo "PASS: rule lock contract (generator + engine)"
