@@ -24,11 +24,26 @@ PAREN_CALL = re.compile(
     r"(?<![\w.])print\s*\("
     r"|(?<![\w.])console\.(?:log|info|warn|error|debug|trace)\s*\("
     # No word character before: "blog.info(" is not a logger, "self.logger.info(" is.
-    r"|(?<!\w)(?:[A-Za-z_]\w*\.)*_?(?i:(?:logger|logging|log)\." + LEVELS + r"f?)\s*\("
+    # A name may carry a prefix joined by "_" (audit_logger, my_log) or be camelCase
+    # (requestLogger); getLogger(...) returns one.
+    r"|(?<!\w)(?:[A-Za-z_]\w*\.)*(?:\w+_|_)?(?i:(?:logger|logging|log)\." + LEVELS + r"f?)\s*\("
+    r"|(?<!\w)(?:[A-Za-z_]\w*\.)*[a-z]\w*Logger\.(?i:" + LEVELS + r"f?)\s*\("
+    r"|getLogger\([^()]*\)\.(?i:" + LEVELS + r")\s*\("
     r"|(?<![\w.])fmt\.(?:Print|Println|Printf|Fprint|Fprintln|Fprintf)\s*\("
     r"|(?<![\w.])log\.(?:Print|Println|Printf|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)\s*\("
+    r"|(?<![\w.])slog\.(?:Debug|Info|Warn|Error)\s*\("
+    # Java/Kotlin, Rust, PHP: the extensions are judged, so their forms are known too.
+    r"|(?<![\w.])System\.(?:out|err)\.print(?:ln|f)?\s*\("
+    r"|(?<![\w.])println\s*\("
+    r"|(?<![\w.])e?println!\s*\(|(?<![\w.])(?:info|warn|error|debug|trace)!\s*\("
+    r"|(?<![\w.])error_log\s*\("
 )
-BARE_CALL = re.compile(r"(?m)^\s*(?:puts|p|echo|printf)\s+(?!=)")
+# A bare call starts a line or follows a shell separator (; && || then do else).
+BARE_CALL = re.compile(r"(?m)(?:^|;|&&|\|\||\bthen\b|\bdo\b|\belse\b)\s*(?:puts|p|echo|printf)\s+(?!=)")
+# Shell output that goes into the next command or overwrites a file is data, not a log
+# line. Still logging: stderr (>&2, 1>&2), appending to a file (>> log) and "||".
+REDIRECTED = re.compile(r"(?<!\|)\|(?!\|)|(?<![>&\d])>(?![>&])")
+SEPARATOR = re.compile(r";|&&|\|\|")
 STRING = re.compile(r"(\"\"\"|'''|\"|'|`)(.*?)(?<!\\)\1", re.S)
 PLACEHOLDER = re.compile(r"\$\{([^{}]*)\}|#\{([^{}]*)\}|\{([^{}]*)\}|\$([A-Za-z_]\w*)")
 ARGS_LIMIT = 4000
@@ -72,8 +87,16 @@ def paren_args(text, start):
 def scan(text):
     found = set()
     spans = [paren_args(text, m.end()) for m in PAREN_CALL.finditer(text)]
-    spans += [text[m.end():text.find("\n", m.end()) if "\n" in text[m.end():] else len(text)]
-              for m in BARE_CALL.finditer(text)]
+    for m in BARE_CALL.finditer(text):
+        end = text.find("\n", m.end())
+        rest = text[m.end():end if end != -1 else len(text)]
+        # The command ends at the next separator outside strings.
+        bare = STRING.sub(lambda s: "\0" * len(s.group(0)), rest)
+        cut = SEPARATOR.search(bare)
+        if cut:
+            rest, bare = rest[:cut.start()], bare[:cut.start()]
+        if not REDIRECTED.search(bare):
+            spans.append(rest)
     for args in spans:
         values = STRING.sub(keep_values, args)
         for term in TERMS:

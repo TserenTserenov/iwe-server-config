@@ -73,6 +73,21 @@ for pair in 'app.py|self.logger.info("u %s", telegram_id)' 'app.py|logger.info("
     out=$(gate "$REG" Write "$(jq -n --arg p "/x/${pair%%|*}" --arg c "${pair#*|}" '{file_path: $p, content: $c}')")
     [ "$(decision "$out")" = deny ] || fail "must be denied: ${pair#*|} -> $out"
 done
+# Third review: prefixed logger names and Java/Rust/PHP forms are leaks; shell output into
+# a file or the next command is data; a lone surrogate must not blank the content.
+for pair in 'app.py|audit_logger.info("u", telegram_id)' 'App.java|System.out.println(telegram_id);' \
+            'main.rs|println!("u {}", telegram_id);' 'index.php|error_log("u " . $telegram_id);'; do
+    out=$(gate "$REG" Write "$(jq -n --arg p "/x/${pair%%|*}" --arg c "${pair#*|}" '{file_path: $p, content: $c}')")
+    [ "$(decision "$out")" = deny ] || fail "must be denied: ${pair#*|} -> $out"
+done
+for code in 'echo "$telegram_id" > "$tmp/id"' 'echo "$INPUT" | jq -r .telegram_id'; do
+    out=$(gate "$REG" Write "$(jq -n --arg c "$code" '{file_path: "/x/run.sh", content: $c}')")
+    [ -z "$out" ] || fail "shell output into a file or a pipe is not logging: $code -> $out"
+done
+printf '%s' '{"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": "/x/app.py", "content": "x = \"\ud800\"\nlogger.info(telegram_id)"}}' > "$TMP/surrogate.json"
+out=$(RULE_REGISTRY="$REG" RULE_JOURNAL_DIR="$TMP/journal" bash "$GATE" < "$TMP/surrogate.json")
+[ "$(decision "$out")" = deny ] || fail "a lone surrogate must not let a leak through: $out"
+
 # The tail of an overlong (minified) line is judged.
 python3 -c 'import json; print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write",
     "tool_input": {"file_path": "/x/min.js", "content": "var a=1;" * 5000 + "console.log(u.telegram_id);"}}))' > "$TMP/min.json"

@@ -849,8 +849,15 @@ except (TypeError, ValueError):
         emit_verdict "block" "AR.011" "Security Gate context is invalid — canonical secret scan could not run"
         return
     fi
-    file_path=$(printf '%s' "$parsed" | python3 -c 'import json,sys; print(json.load(sys.stdin)["file_path"])' 2>/dev/null)
-    content=$(printf '%s' "$parsed" | python3 -c 'import json,sys; print(json.load(sys.stdin)["content"])' 2>/dev/null)
+    # errors="replace": a lone surrogate in the text made print() fail, the content came
+    # back empty and the gate answered ok (review 13.12). Empty after a non-empty context
+    # is a failure, not "nothing to analyze".
+    file_path=$(printf '%s' "$parsed" | python3 -c 'import json,sys; sys.stdout.reconfigure(errors="replace"); print(json.load(sys.stdin)["file_path"])' 2>/dev/null)
+    content=$(printf '%s' "$parsed" | python3 -c 'import json,sys; sys.stdout.reconfigure(errors="replace"); print(json.load(sys.stdin)["content"])' 2>/dev/null)
+    if [ -z "$content" ] && printf '%s' "$parsed" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["content"] else 1)' 2>/dev/null; then
+        emit_verdict "block" "AR.011" "Security Gate could not read the content — fails closed"
+        return
+    fi
 
     # Проверяем только если есть контент для анализа
     if [ -z "$content" ] && [ -n "$file_path" ] && [ -f "$file_path" ]; then
