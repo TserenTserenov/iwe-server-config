@@ -15118,6 +15118,15 @@ print(json.dumps(event, ensure_ascii=False))
     fi
   fi
 
+  # WP-561 Ф115 (pilot 13.12): the WP Clerk observes every session close -- the handoff
+  # note <ORZ>.handoff.json is checked and the outcome, including "no note", is logged.
+  # Observation only: the clerk always exits 0 and the close never waits on it.
+  if [ "$CLOSE_RESUME_STATE" = "none" ] && [ -n "${SEM_FILE:-}" ] && [ -f "$SEM_FILE" ]; then
+    python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wp-clerk.py" observe-close \
+      --sem "$SEM_FILE" --orz "$ORZ_FILE" --iwe-root "$IWE_ROOT" --gov-repo "$GOV_REPO" \
+      --log "$IWE_ROOT/.iwe-runtime/wp-clerk/observe.jsonl" </dev/null 195>&- 196>&- || true
+  fi
+
   DEFERRED_NO_REFLECTION_EVENT=""
   SLUG_MARKERS_TO_REMOVE=()
   LEGACY_MARKER_TO_REMOVE=""

@@ -18,8 +18,9 @@ lines (~~…~~) are closed items.
 Usage:
   wp-clerk.py check --note NOTE.json --card WP-N.md [--baseline-card WP-N.md]
                     [--inbox INBOX.md] [--log FILE.jsonl]
-
-Exit codes: 0 accepted · 1 refused (refusals printed) · 2 usage or unreadable input.
+      exit codes: 0 accepted · 1 refused (refusals printed) · 2 usage or unreadable input.
+  wp-clerk.py observe-close --sem SEM --orz ORZ.md --iwe-root DIR --gov-repo NAME --log FILE.jsonl
+      called by session-guard.sh close; the note is <ORZ>.handoff.json; always exits 0.
 """
 from __future__ import annotations
 
@@ -27,7 +28,9 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -271,7 +274,7 @@ def check_mail_and_deadlines(note, card_phases, mail_ids, v) -> None:
         elif not text_value(entry.get("place")):
             v.refuse(f"mail {mail_id}: не сказано, куда положен итог письма (place)")
     for op in object_list(note, "deadlines", v):
-        if op.get("op") not in DEADLINE_OPS:
+        if not isinstance(op.get("op"), str) or op.get("op") not in DEADLINE_OPS:
             v.refuse(f"deadlines: действие «{op.get('op')}» не из {sorted(DEADLINE_OPS)}")
         if ("date" in op or op.get("op") in ("add", "move")) and not is_iso_date(op.get("date")):
             v.refuse(f"deadlines: дата «{op.get('date')}» не ГГГГ-ММ-ДД")
@@ -345,23 +348,41 @@ def read_text(path: str, what: str, *, strict: bool = True) -> str:
         raise UsageError(f"не прочитать {what} {path}: {error}") from error
 
 
+def load_inputs(note_path: str, card_path: str, baseline_bytes: bytes | None,
+                inbox_path: str | None) -> tuple[dict, Verdict, list[str]]:
+    """Read the note and the card, run the checks; any unreadable input raises UsageError."""
+    try:
+        note = json.loads(read_text(note_path, "записку"))
+    except json.JSONDecodeError as error:
+        raise UsageError(f"записка не читается как JSON: {error}") from error
+    if not isinstance(note, dict):
+        raise UsageError("записка должна быть объектом JSON")
+    card_text = read_text(card_path, "карточку")
+    inbox_text = read_text(inbox_path, "ящик") if inbox_path else None
+    verdict, plan = check_note(note, card_text, baseline_bytes, inbox_text)
+    return note, verdict, plan
+
+
+def append_log(path: str, record: dict) -> None:
+    record = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **record}
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as log:
+        log.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def verdict_record(note: dict, verdict: Verdict, plan: list[str]) -> dict:
+    return {"outcome": "accepted" if not verdict.refusals else "refused", "accepted": not verdict.refusals,
+            "mode": "observe", "wp": note.get("wp"), "session": note.get("session"),
+            "refusals": verdict.refusals, "notes": verdict.notes, "would_write": plan}
+
+
 def run_check(args: argparse.Namespace) -> int:
     try:
-        note = json.loads(read_text(args.note, "записку"))
-        card_text = read_text(args.card, "карточку")
-        inbox_text = read_text(args.inbox, "ящик") if args.inbox else None
         baseline = Path(args.baseline_card).read_bytes() if args.baseline_card else None
-    except json.JSONDecodeError as error:
-        print(f"wp-clerk: записка не читается как JSON: {error}", file=sys.stderr)
-        return 2
+        note, verdict, plan = load_inputs(args.note, args.card, baseline, args.inbox)
     except (UsageError, OSError) as error:
         print(f"wp-clerk: {error}", file=sys.stderr)
         return 2
-    if not isinstance(note, dict):
-        print("wp-clerk: записка должна быть объектом JSON", file=sys.stderr)
-        return 2
-
-    verdict, plan = check_note(note, card_text, baseline, inbox_text)
     accepted = not verdict.refusals
     print(("Записка принята." if accepted else f"Записка не принята, отказов: {len(verdict.refusals)}.")
           + " Режим наблюдения: карточка не меняется.")
@@ -369,16 +390,81 @@ def run_check(args: argparse.Namespace) -> int:
         for line in lines:
             print(f"  {prefix}: {line}")
     if args.log:
-        record = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "accepted": accepted,
-                  "mode": "observe", "wp": note.get("wp"), "session": note.get("session"),
-                  "refusals": verdict.refusals, "notes": verdict.notes, "would_write": plan}
         try:
-            with open(args.log, "a", encoding="utf-8") as log:
-                log.write(json.dumps(record, ensure_ascii=False) + "\n")
+            append_log(args.log, verdict_record(note, verdict, plan))
         except OSError as error:
             print(f"wp-clerk: журнал наблюдения не записан ({args.log}): {error}", file=sys.stderr)
             return 2
     return 0 if accepted else 1
+
+
+def read_semaphore(path: str) -> dict[str, str]:
+    fields = {}
+    for line in read_text(path, "отметку сессии").splitlines():
+        key, sep, value = line.partition(": ")
+        if sep and key and key not in fields:
+            fields[key] = value.strip()
+    return fields
+
+
+def baseline_from_git(repo: Path, oid: str | None) -> bytes | None:
+    """The card at session open by its blob id; None when git is missing, slow or does not know the id."""
+    if not oid:
+        return None
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    try:
+        result = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", oid],
+                                capture_output=True, check=False, timeout=10, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def observe_close(args: argparse.Namespace) -> dict:
+    """Observation run from session close: locate note, card and baseline from the semaphore."""
+    sem = read_semaphore(args.sem)
+    wp, session = sem.get("wp", ""), sem.get("session_id", "")
+    base = {"mode": "observe-close", "wp": wp, "session": session, "agent": sem.get("agent")}
+    match = WP_RE.match(wp)
+    if not match:
+        return {**base, "outcome": "no_wp"}
+    candidates = [sem.get("isolated_worktree"), sem.get("governance_worktree")]
+    repo = next((Path(c) for c in candidates if c and Path(c).is_dir()), Path(args.iwe_root) / args.gov_repo)
+    card = repo / "inbox" / wp / f"{wp}.md"
+    note = Path(args.orz).with_suffix(".handoff.json")
+    if not card.is_file():
+        return {**base, "outcome": "no_card", "card": str(card)}
+    if not note.is_file():
+        return {**base, "outcome": "note_missing", "note": str(note)}
+    baseline = baseline_from_git(repo, sem.get("baseline_card_oid"))
+    inbox = card.parent / "INBOX.md"
+    note_data, verdict, plan = load_inputs(str(note), str(card), baseline, str(inbox) if inbox.is_file() else None)
+    if baseline is None:
+        verdict.note("карточка на открытии не найдена по отпечатку из отметки сессии")
+    return {**base, **verdict_record(note_data, verdict, plan), "mode": "observe-close", "note": str(note)}
+
+
+def run_observe_close(args: argparse.Namespace) -> int:
+    """Never stops a close: every outcome, including a broken input, is logged and exits 0."""
+    try:
+        record = observe_close(args)
+    except (UsageError, OSError) as error:
+        record = {"mode": "observe-close", "outcome": "error", "error": str(error), "sem": args.sem}
+    except Exception as error:  # observation must never stop a close: any defect becomes a logged record
+        record = {"mode": "observe-close", "outcome": "error", "error": f"{type(error).__name__}: {error}", "sem": args.sem}
+    summary = {
+        "accepted": "передаточная записка принята",
+        "refused": f"передаточная записка не принята, отказов: {len(record.get('refusals', []))}",
+        "note_missing": "передаточной записки нет",
+    }.get(record["outcome"], f"проверка записки не выполнена ({record['outcome']})")
+    print(f"  Делопроизводитель (наблюдение, закрытие не держит): {summary}", file=sys.stderr)
+    for line in record.get("refusals", [])[:5]:
+        print(f"    отказ: {line}", file=sys.stderr)
+    try:
+        append_log(args.log, record)
+    except OSError as error:
+        print(f"  Делопроизводитель: журнал наблюдения не записан ({args.log}): {error}", file=sys.stderr)
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -390,7 +476,14 @@ def main(argv: list[str]) -> int:
     check.add_argument("--baseline-card")
     check.add_argument("--inbox")
     check.add_argument("--log")
-    return run_check(parser.parse_args(argv))
+    observe = sub.add_parser("observe-close", help="наблюдение из закрытия сессии: всегда код 0, итог в журнал")
+    observe.add_argument("--sem", required=True)
+    observe.add_argument("--orz", required=True)
+    observe.add_argument("--iwe-root", required=True)
+    observe.add_argument("--gov-repo", required=True)
+    observe.add_argument("--log", required=True)
+    args = parser.parse_args(argv)
+    return run_check(args) if args.command == "check" else run_observe_close(args)
 
 
 if __name__ == "__main__":

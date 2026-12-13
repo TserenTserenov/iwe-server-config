@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -299,7 +300,7 @@ class ClerkRun(unittest.TestCase):
         self.assertNotIn("записал бы", result.stdout)
 
     def test_unwritable_log_is_a_usage_error(self):
-        result = self.run_clerk(GOOD_NOTE, "--log", str(self.tmp / "no-such-dir" / "log.jsonl"))
+        result = self.run_clerk(GOOD_NOTE, "--log", str(self.tmp / "card.md" / "log.jsonl"))
         self.assertEqual(result.returncode, 2)
         self.assertIn("журнал наблюдения не записан", result.stderr)
 
@@ -320,6 +321,104 @@ class ClerkRun(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("не прочитать карточку", result.stderr)
 
+
+class ObserveClose(unittest.TestCase):
+    """The close-time observation run: finds note, card and baseline from the semaphore, never fails."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "gov"
+        card_dir = self.repo / "inbox" / "WP-561"
+        card_dir.mkdir(parents=True)
+        (card_dir / "WP-561.md").write_text(CARD)
+        (card_dir / "INBOX.md").write_text(INBOX)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.oid = subprocess.run(["git", "-C", str(self.repo), "hash-object", "-w", str(card_dir / "WP-561.md")],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        self.orz = self.tmp / "sessions" / "2026-12-13-WP-561-abc.md"
+        self.orz.parent.mkdir()
+        self.orz.write_text("orz")
+        self.log = self.tmp / "logs" / "observe.jsonl"
+
+    def semaphore(self, **fields):
+        values = {"agent": "claude-code", "wp": "WP-561", "session_id": "s1",
+                  "isolated_worktree": str(self.repo), "baseline_card_oid": self.oid, **fields}
+        path = self.tmp / "sem.open"
+        path.write_text("".join(f"{k}: {v}\n" for k, v in values.items()))
+        return path
+
+    def run_observe(self, sem):
+        result = subprocess.run([sys.executable, str(SCRIPT), "observe-close", "--sem", str(sem), "--orz", str(self.orz),
+                                 "--iwe-root", str(self.tmp), "--gov-repo", "missing", "--log", str(self.log)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result, json.loads(self.log.read_text().splitlines()[-1])
+
+    def write_note(self, note):
+        self.orz.with_suffix(".handoff.json").write_text(json.dumps(note, ensure_ascii=False))
+
+    def test_missing_note_is_logged_and_close_continues(self):
+        result, record = self.run_observe(self.semaphore())
+        self.assertEqual(record["outcome"], "note_missing")
+        self.assertTrue(record["note"].endswith("2026-12-13-WP-561-abc.handoff.json"))
+        self.assertIn("передаточной записки нет", result.stderr)
+
+    def test_complete_note_is_accepted_with_baseline_from_git(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        _, record = self.run_observe(self.semaphore())
+        self.assertEqual(record["outcome"], "accepted", record)
+        self.assertEqual(record["wp"], "WP-561")
+        self.assertNotIn("карточка на открытии не найдена", " ".join(record["notes"]))
+
+    def test_refused_note_is_logged_with_refusals(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "carried": []})
+        result, record = self.run_observe(self.semaphore())
+        self.assertEqual(record["outcome"], "refused")
+        self.assertTrue(any("Д-41" in line for line in record["refusals"]))
+        self.assertIn("отказ: дело Д-41", result.stderr)
+
+    def test_unknown_baseline_oid_is_noted(self):
+        self.write_note({**GOOD_NOTE, "baseline": "0" * 40})
+        _, record = self.run_observe(self.semaphore(baseline_card_oid="0" * 40))
+        self.assertIn("карточка на открытии не найдена по отпечатку из отметки сессии", record["notes"])
+
+    def test_broken_note_is_an_error_record_not_a_failure(self):
+        self.orz.with_suffix(".handoff.json").write_text("{не json")
+        _, record = self.run_observe(self.semaphore())
+        self.assertEqual(record["outcome"], "error")
+        self.assertIn("не читается как JSON", record["error"])
+
+    def test_session_without_wp_is_logged(self):
+        _, record = self.run_observe(self.semaphore(wp=""))
+        self.assertEqual(record["outcome"], "no_wp")
+
+    def test_missing_card_falls_back_to_governance_repo_and_is_logged(self):
+        _, record = self.run_observe(self.semaphore(isolated_worktree=str(self.tmp / "gone")))
+        self.assertEqual(record["outcome"], "no_card")
+        self.assertIn(str(self.tmp / "missing"), record["card"])
+
+    def test_unexpected_defect_is_logged_not_raised(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "deadlines": [{"op": []}]})
+        result, record = self.run_observe(self.semaphore())
+        self.assertEqual(record["outcome"], "refused", record)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_governance_worktree_is_used_when_isolated_copy_is_gone(self):
+        _, record = self.run_observe(self.semaphore(isolated_worktree=str(self.tmp / "gone"),
+                                                     governance_worktree=str(self.repo)))
+        self.assertEqual(record["outcome"], "note_missing")
+
+    def test_missing_git_keeps_the_check_and_notes_the_baseline(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        env = {**os.environ, "PATH": str(self.tmp / "empty-bin")}
+        (self.tmp / "empty-bin").mkdir()
+        result = subprocess.run([sys.executable, str(SCRIPT), "observe-close", "--sem", str(self.semaphore()),
+                                 "--orz", str(self.orz), "--iwe-root", str(self.tmp), "--gov-repo", "missing",
+                                 "--log", str(self.log)], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(record["outcome"], "accepted", record)
+        self.assertIn("карточка на открытии не найдена по отпечатку из отметки сессии", record["notes"])
 
 if __name__ == "__main__":
     unittest.main()
