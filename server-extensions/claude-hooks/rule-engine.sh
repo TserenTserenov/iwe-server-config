@@ -2032,6 +2032,25 @@ for r in reg.get('rules', []):
         export RULE_AR112_DEDUP_DIR="${HOME}/logs/rule-engine/test-ar112-dedup"
         rm -rf "$RULE_AR112_DEDUP_DIR"
         mkdir -p "$RULE_AR112_DEDUP_DIR"
+        # WP-592 F12: rules whose check is never dispatched carry a hook_note of the form
+        # "<file>::<function> - <reason> (WP-592 F12)" and lock unknown, so the live engine
+        # skips them. The self-test still covers their functions: it runs against a copy of
+        # the registry in which those rules are executable again.
+        TEST_REGISTRY=$(mktemp "${TMPDIR:-/tmp}/rule-engine-test-registry.XXXXXX") || exit 1
+        trap 'rm -f "$TEST_REGISTRY"' EXIT
+        python3 - "$REGISTRY" "$TEST_REGISTRY" <<'PY' || { echo "FAIL: cannot build test registry from $REGISTRY" >&2; exit 1; }
+import re, sys, yaml
+registry = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+dormant = re.compile(r"([\w.\-/]+::[A-Za-z_]\w*) - .*\(WP-592 F12\)$")
+for rule in registry.get("rules") or []:
+    match = dormant.fullmatch(str(rule.get("hook_note") or ""))
+    if rule.get("hook") is None and match:
+        rule["hook"], rule["lock"] = match.group(1), "executable"
+        del rule["hook_note"]
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    yaml.safe_dump(registry, out, allow_unicode=True, sort_keys=False)
+PY
+        export RULE_REGISTRY="$TEST_REGISTRY"
         PASS=0; FAIL=0
         run_test() {
             local num="$1" desc="$2" expected_verdict="$3"
@@ -2244,7 +2263,7 @@ for r in reg.get('rules', []):
         T_C7_NOHELP=$(mktemp -d "${TMPDIR:-/tmp}/rule-engine-c7-nohelper.XXXXXX")
         cp "$0" "$T_C7_NOHELP/rule-engine.sh"
         chmod 700 "$T_C7_NOHELP/rule-engine.sh"
-        T_C7_NOHELP_RESULT=$(env RULE_REGISTRY="$REGISTRY" \
+        T_C7_NOHELP_RESULT=$(env RULE_REGISTRY="$TEST_REGISTRY" \
             RULE_JOURNAL_DIR="$T_C7_NOHELP/log" \
             RULE_EVENT="secret_in_chat_detected" \
             RULE_CONTEXT='{"user_message":"ordinary text","tool_input":""}' \
@@ -2262,7 +2281,7 @@ for r in reg.get('rules', []):
             '  printf '\''%s\n'\'' '\''{"pattern_ids":[],"match_count":0,"patterns":[],"matched_text":"must-not-be-trusted"}'\''' \
             '}' \
             > "$T_C7_NOHELP/secret-bypass-lib.sh"
-        T_C7_BAD_RESULT=$(env RULE_REGISTRY="$REGISTRY" \
+        T_C7_BAD_RESULT=$(env RULE_REGISTRY="$TEST_REGISTRY" \
             RULE_JOURNAL_DIR="$T_C7_NOHELP/log" \
             RULE_EVENT="secret_in_chat_detected" \
             RULE_CONTEXT='{"user_message":"ordinary text","tool_input":""}' \
