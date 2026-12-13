@@ -13,14 +13,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$TMP/iwe/DS-my-strategy"
 
 # run DETECTOR ROLE TEXT: one-message transcript through a Stop event; prints the detector output.
-# The assistant line has the Claude Code shape (text under .message); the user line keeps
-# the top-level role/content shape that detector_decision.sh reads.
+# Lines have the Claude Code shape: type plus text under .message.content.
 run() {
     local detector="$1" role="$2" text="$3"
-    python3 -c 'import json,sys
-block = [{"type": "text", "text": sys.argv[2]}]
-line = {"type": "assistant", "message": {"role": "assistant", "content": block}} if sys.argv[1] == "assistant" else {"role": "user", "content": block}
-print(json.dumps(line))' "$role" "$text" > "$TMP/transcript.jsonl"
+    python3 -c 'import json,sys; print(json.dumps({"type": sys.argv[1], "message": {"role": sys.argv[1], "content": [{"type": "text", "text": sys.argv[2]}]}}))' \
+        "$role" "$text" > "$TMP/transcript.jsonl"
     jq -n --arg tp "$TMP/transcript.jsonl" --arg cwd "$TMP/iwe" \
         '{transcript_path: $tp, hook_event_name: "Stop", session_id: "smoke", cwd: $cwd}' \
         | IWE_ROOT="$TMP/iwe" bash "$DETECTORS/$detector" 2>/dev/null

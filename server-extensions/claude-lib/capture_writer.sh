@@ -47,6 +47,34 @@ if [ -z "$EVENT_TYPE" ]; then
   exit 1
 fi
 
+# decision_user is only a candidate (WP-592 F12, pilot decision 13.12): it goes to a
+# runtime file outside every repository, one line per user message, and never to the
+# database; the curated decision-log gets it only after review at session close.
+if [ "$EVENT_TYPE" = "decision_user" ]; then
+  CANDIDATES_DIR="${CAPTURE_DECISION_CANDIDATES_DIR:-${IWE_ROOT:-$HOME/IWE}/.claude/logs}"
+  CANDIDATES_FILE="$CANDIDATES_DIR/decision-candidates-$(date +%Y-%m).jsonl"
+  MESSAGE_UUID=$(echo "$EVENT" | jq -r '.payload.message_uuid // empty')
+  mkdir -p "$CANDIDATES_DIR"
+  # A Stop hook can fire twice on one turn; the message uuid keeps one line per message.
+  if [ -n "$MESSAGE_UUID" ] && [ -f "$CANDIDATES_FILE" ] \
+     && jq -e --arg u "$MESSAGE_UUID" 'select(.payload.message_uuid == $u)' "$CANDIDATES_FILE" >/dev/null 2>&1; then
+    log_jsonl "$LOG_FILE" \
+      detector="${CAPTURE_DETECTOR_NAME:-unknown}" \
+      event_type="$EVENT_TYPE" \
+      status=duplicate \
+      target_path="$CANDIDATES_FILE"
+    exit 0
+  fi
+  echo "$EVENT" | jq -c '{event_type, payload}' >> "$CANDIDATES_FILE"
+  log_jsonl "$LOG_FILE" \
+    detector="${CAPTURE_DETECTOR_NAME:-unknown}" \
+    event_type="$EVENT_TYPE" \
+    status=fired \
+    latency_ms="${CAPTURE_DETECTOR_LATENCY_MS:-}" \
+    target_path="$CANDIDATES_FILE"
+  exit 0
+fi
+
 HINT=$(echo "$EVENT" | jq -r '.repo_ctx.target_repo_hint // empty')
 FILE_CTX="${CAPTURE_TOOL_FILE:-}"
 CWD_CTX="${CAPTURE_CWD:-$PWD}"
@@ -81,10 +109,6 @@ case "$EVENT_TYPE" in
     fi
     REL_DIR="${INCIDENT_REL_DIR:-inbox}"
     REL_PATH="${REL_DIR}/incident-log-${YYYY_MM}.md"
-    FORMAT="markdown"
-    ;;
-  decision_user)
-    REL_PATH="decisions/decision-log-${YYYY_MM}.md"
     FORMAT="markdown"
     ;;
   gate_fired)

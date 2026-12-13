@@ -24,7 +24,12 @@
 # Расширение v2: распознавание reject/redirect/architectural/strategic.
 # Принцип warn-before-block: детектор НИКОГДА не блокирует (exit 0).
 #
-# Лимит: не более MAX_DECISIONS решений за одну Stop-сессию (защита от шума).
+# WP-592 F12 (13.12.2026, решение пилота): детектор читает только последнее настоящее
+# сообщение пользователя (ход, на котором сработал Stop), а событие — лишь кандидат:
+# capture_writer.sh кладёт его в .claude/logs/decision-candidates-YYYY-MM.jsonl вне
+# репозиториев; в decision-log решение попадает только после отбора при закрытии
+# (protocol-close, правило decision-capture в protocol-work). Прежде детектор читал
+# верхний уровень строки стенограммы, где у Claude Code текста нет, и не сработал ни разу.
 
 set -uo pipefail
 # GNU tr leaves Cyrillic capitals as is, so on tsekh-1 "Продолжаем?" was missed while the
@@ -32,8 +37,6 @@ set -uo pipefail
 # shellcheck source=../hooks/lib/text-lower.sh
 . "${BASH_SOURCE[0]%/*}/../hooks/lib/text-lower.sh" 2>/dev/null || lower_text() { tr '[:upper:]' '[:lower:]'; }
 export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
-
-MAX_DECISIONS=5  # warn-before-block: консервативный лимит v1
 
 INPUT=$(cat)
 if [ -z "$INPUT" ]; then
@@ -77,23 +80,27 @@ if [ -z "$TARGET_REPO_HINT" ]; then
   fi
 fi
 
-# ── Извлечь human-сообщения из транскрипта ──────────────────────────────────
-# Транскрипт — JSONL. Human messages: type="human" или role="user".
-# Берём text-блоки из .content[] где .type == "text".
-HUMAN_MSGS=$(jq -r '
-  select(.role == "user" or .type == "human")
-  | if (.content | type) == "array" then
-      .content[] | select(.type == "text") | .text
-    elif (.content | type) == "string" then
-      .content
-    else
-      empty
-    end
-' "$TRANSCRIPT_PATH" 2>/dev/null || true)
+# ── Последнее настоящее сообщение пользователя ──────────────────────────────
+# Claude Code пишет его строкой {"type":"user","message":{"content":...}}. Не сообщения
+# человека: служебные вставки (isMeta: письма агентов, тексты навыков), сводка после
+# сжатия беседы, ветки помощников, результаты инструментов и блоки, начинающиеся с «<»
+# (уведомления задач, system-reminder, выделение в редакторе).
+LAST_USER=$(jq -c '
+  select(.type == "user"
+         and (.isMeta // false) == false
+         and (.isCompactSummary // false) == false
+         and (.isVisibleInTranscriptOnly // false) == false
+         and (.isSidechain // false) == false)
+  | {uuid: (.uuid // ""), ts: (.timestamp // ""),
+     text: ([.message.content
+             | if type == "string" then .
+               elif type == "array" then (.[] | select(.type == "text") | .text)
+               else empty end
+             | select(test("^\\s*<") | not)] | join("\n"))}
+  | select(.text | test("\\S"))
+' "$TRANSCRIPT_PATH" 2>/dev/null | tail -1)
 
-if [ -z "$HUMAN_MSGS" ]; then
-  exit 0
-fi
+[ -z "$LAST_USER" ] && exit 0
 
 # ── Паттерны решений пользователя ───────────────────────────────────────────
 # Консервативный фильтр v1: только явные развилки + выборы.
@@ -130,57 +137,52 @@ detect_decisions() {
   fi
 }
 
-# ── Обработка сообщений ──────────────────────────────────────────────────────
-count=0
-while IFS= read -r msg; do
-  [ -z "$msg" ] && continue
-  [ ${#msg} -lt 10 ] && continue  # слишком короткое — не решение
-  [ "$count" -ge "$MAX_DECISIONS" ] && break
+# ── Кандидат по последнему сообщению ────────────────────────────────────────
+msg=$(printf '%s' "$LAST_USER" | jq -r '.text')
+[ ${#msg} -lt 10 ] && exit 0  # слишком короткое — не решение
 
-  result=$(detect_decisions "$msg")
-  [ -z "$result" ] && continue
+result=$(detect_decisions "$msg")
+[ -z "$result" ] && exit 0
 
-  event_type="${result%%|*}"
-  cognitive_weight="${result##*|}"
+event_type="${result%%|*}"
+cognitive_weight="${result##*|}"
 
-  # Цитата: первые 150 символов сообщения (schema-фильтр WP-206 Ф7 §4a)
-  utterance="${msg:0:150}"
+# Цитата: первые 150 символов сообщения (schema-фильтр WP-206 Ф7 §4a)
+utterance="${msg:0:150}"
+MESSAGE_UUID=$(printf '%s' "$LAST_USER" | jq -r '.uuid')
+# Время сообщения из стенограммы (инвариант 3); нет его — время срабатывания.
+TS=$(printf '%s' "$LAST_USER" | jq -r '.ts')
+[ -n "$TS" ] || TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-  # Timestamp: NOW() (v1 — идеально брать из транскрипта, но требует jq по line)
-  TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+# Ory UUID владельца IWE (из env, v1: single-user IWE)
+OWNER_UUID="${IWE_OWNER_ORY_UUID:-}"
 
-  # Ory UUID владельца IWE (из env, v1: single-user IWE)
-  OWNER_UUID="${IWE_OWNER_ORY_UUID:-}"
-
-  # Эмитим событие (capture_writer получит его через stdout dispatcher).
-  # event_type на уровне события = "decision_user" (routing key для writer).
-  # Специфичный тип (decision_approve|reject|...) передаётся внутри payload.
-  jq -n \
-    --arg decision_subtype "$event_type" \
-    --arg session_id "$SESSION_ID" \
-    --arg user_utterance "$utterance" \
-    --arg ts "$TS" \
-    --argjson cognitive_weight "$cognitive_weight" \
-    --arg hint "$TARGET_REPO_HINT" \
-    --arg ory_uuid "$OWNER_UUID" \
-    '{
-      event_type: "decision_user",
-      payload: {
-        event_type: $decision_subtype,
-        session_id: $session_id,
-        ory_uuid: $ory_uuid,
-        user_utterance: $user_utterance,
-        cognitive_weight: $cognitive_weight,
-        source: "iwe",
-        ts: $ts
-      },
-      repo_ctx: {
-        target_repo_hint: $hint
-      }
-    }'
-
-  count=$((count + 1))
-
-done <<< "$HUMAN_MSGS"
+# event_type на уровне события = "decision_user" (routing key для writer).
+# Специфичный тип (decision_approve|reject|...) передаётся внутри payload.
+jq -n \
+  --arg decision_subtype "$event_type" \
+  --arg session_id "$SESSION_ID" \
+  --arg message_uuid "$MESSAGE_UUID" \
+  --arg user_utterance "$utterance" \
+  --arg ts "$TS" \
+  --argjson cognitive_weight "$cognitive_weight" \
+  --arg hint "$TARGET_REPO_HINT" \
+  --arg ory_uuid "$OWNER_UUID" \
+  '{
+    event_type: "decision_user",
+    payload: {
+      event_type: $decision_subtype,
+      session_id: $session_id,
+      message_uuid: $message_uuid,
+      ory_uuid: $ory_uuid,
+      user_utterance: $user_utterance,
+      cognitive_weight: $cognitive_weight,
+      source: "iwe",
+      ts: $ts
+    },
+    repo_ctx: {
+      target_repo_hint: $hint
+    }
+  }'
 
 exit 0
