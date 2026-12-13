@@ -53,6 +53,7 @@ in
       "d /home/${cfg.user}/IWE/.claude/rules 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/.claude/rules-lazy 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/.claude/agents 0755 ${cfg.user} users -"
+      "d /home/${cfg.user}/IWE/.claude/detectors 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/extensions 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/scripts 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/.claude/projects/-home-${cfg.user}-IWE/memory 0755 ${cfg.user} users -"
@@ -125,6 +126,15 @@ in
           ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
             ${src}/claude-agents/ \
             /home/${cfg.user}/IWE/.claude/agents/
+        fi
+
+        # WP-592 F12 (13.12.2026): detectors called by the Stop hooks were never
+        # delivered; the server kept a 17.09 copy without the permission-request
+        # detector, so AR.002 never fired on tsekh-1. Guarded like claude-agents.
+        if [ -d ${src}/claude-detectors ]; then
+          ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
+            ${src}/claude-detectors/ \
+            /home/${cfg.user}/IWE/.claude/detectors/
         fi
 
         # Claude project-key на сервере кодирует Linux-путь (-home-...), не

@@ -17,6 +17,7 @@
 #   ~/IWE/.claude/rules/                                      → server-extensions/claude-rules/
 #   ~/IWE/.claude/rules-lazy/                                 → server-extensions/claude-rules-lazy/
 #   ~/IWE/.claude/agents/                                     → server-extensions/claude-agents/
+#   ~/IWE/.claude/detectors/                                  → server-extensions/claude-detectors/
 #   memory/*.md с explicit delivery: managed + delivery_authority: root-repository
 #                                                              → server-extensions/memory/ (см. classify-memory.py)
 #
@@ -35,7 +36,7 @@ fi
 
 echo "Синхронизация в $DST/..."
 
-mkdir -p "$DST"/{scripts,extensions,claude-skills,claude-scripts,claude-hooks,claude-lib,claude-rules,claude-rules-lazy,claude-agents,memory}
+mkdir -p "$DST"/{scripts,extensions,claude-skills,claude-scripts,claude-hooks,claude-lib,claude-rules,claude-rules-lazy,claude-agents,claude-detectors,memory}
 
 # ROOT_COMMIT_SHA — читается iwe-extensions-sync.nix activation script для
 # iwe-release.json (version-handshake, WP-484). Пишется здесь, не в Nix,
@@ -101,6 +102,10 @@ rsync -a --delete "$SOURCE_ROOT/.claude/rules-lazy/"       "$DST/claude-rules-la
 # kept wp-sync-actualizer.md from 17.09, so the inbox step added to it on
 # 02.11 (commit 26343a0 in iwe-local-config) never reached the server.
 rsync -a --delete "$SOURCE_ROOT/.claude/agents/"           "$DST/claude-agents/"
+# WP-592 F12 (13.12.2026): the Stop hooks (p5-stop-reminder.sh and others) call
+# .claude/detectors/*.sh, which were never delivered -- tsekh-1 kept a 17.09 copy
+# without detector_permission_request.sh, so AR.002 never fired there.
+rsync -a --delete "$SOURCE_ROOT/.claude/detectors/"        "$DST/claude-detectors/"
 
 # Memory: classify-memory.py решает, что managed (см. модуль для критерия
 # и обоснования — hardcoded-список из 9 имён был тем же классом дыры, что
