@@ -858,21 +858,23 @@ except (TypeError, ValueError):
     fi
     [ -z "$content" ] && { emit_verdict "ok" "AR.011" "no content to analyze"; return; }
 
-    # Паттерны логирования PII (строки с logger/print/console.log + PII-термины)
-    if echo "$content" | grep -qiE '(logger|print|console\.log|logging\.)\.*.*telegram_id'; then
-        emit_verdict "block" "AR.011" "PII в log statement: telegram_id обнаружен в logging-вызове — заменить на account_id"
-        return
-    fi
-    if echo "$content" | grep -qiE '(logger|print|console\.log|logging\.).*email'; then
-        emit_verdict "warn" "AR.011" "email в log statement — проверь: является ли PII (если да — block, заменить на account_id/хеш)"
-        return
-    fi
-
-    # payment_credentials в открытом виде (payment_method_id в любом контексте строго запрещено логировать)
-    if echo "$content" | grep -qiE '(logger|print|console\.log).*payment_method_id'; then
-        emit_verdict "block" "AR.011" "payment_credentials в log statement: payment_method_id — запрещено даже маскированное логирование"
-        return
-    fi
+    # PII / payment_credentials passed INTO a logging call (WP-592 F12, review 13.12):
+    # a real logging call and the term as a value in its arguments, see the module.
+    # The old grep matched "print" inside any word and the term anywhere on the line.
+    local log_hit
+    log_hit=$(printf '%s' "$content" | python3 "$HOOK_DIR/lib/pii_log_scan.py" 2>/dev/null) ||
+        { emit_verdict "block" "AR.011" "PII logging check could not run — Security Gate fails closed"; return; }
+    case "$log_hit" in
+        telegram_id)
+            emit_verdict "block" "AR.011" "PII в log statement: telegram_id обнаружен в logging-вызове — заменить на account_id"
+            return ;;
+        payment_method_id)
+            emit_verdict "block" "AR.011" "payment_credentials в log statement: payment_method_id — запрещено даже маскированное логирование"
+            return ;;
+        email)
+            emit_verdict "warn" "AR.011" "email в log statement — проверь: является ли PII (если да — block, заменить на account_id/хеш)"
+            return ;;
+    esac
 
     # Secrets в git-tracked файлах (не в .env): один canonical corpus для
     # rule-engine, hook guards, pre-commit и route quarantine.
