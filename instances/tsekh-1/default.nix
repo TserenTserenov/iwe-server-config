@@ -37,6 +37,7 @@ in
     ../../modules/plan-bridge.nix  # WP-561 Ф55 — приёмник запросов плана (включён в блоке tsekh.planBridge)
     ../../modules/github-app-agents.nix  # WP-544 Ф28 — GitHub для агентов через приложение
 
+    ./user-timers.nix  # WP-627 Ф4 — ручные таймеры пользователя tseren, перенесённые из ~/.config/systemd/user
     ./hardware-configuration.nix # генерируется при первой установке
   ];
 
