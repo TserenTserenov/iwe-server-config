@@ -5,3 +5,4 @@
 # Known to the sender: AR.105 runtime_file_edit_attempt (index|main|app.(ts|js|py|html)).
 # Only rules that advise (ok/warn) belong here: an advised file is not sent to the engine again
 # in the same conversation, so a later block of that rule would never be seen.
+AR.105 runtime_file_edit_attempt
