@@ -163,8 +163,11 @@ if [ "$(printf '%s' "$ROTATED" | python3 -c 'import sys; print(len(sys.stdin.rea
   ROTATED="$A0_LINE"
 fi
 
-# Cleanup old per-session state (>24h)
-find "$STATE_DIR" \( -name "comm-style-injected-*" -o -name "comm-style-source-*" -o -name "comm-style-rotation-*" \) \
-  -mmin +1440 -delete 2>/dev/null || true
-
 emit_context "$ROTATED"
+
+# Cleanup old per-session state (>24h), after the output so a slow disk never costs the turn
+# its style part. -maxdepth 1: these files live only at the top of STATE_DIR, and a recursive
+# walk crossed leftover publish worktrees there (15 GB) for 18-20 s, past the Codex/Kimi 15 s
+# and Claude 30 s hook timeouts (WP-592, 14.12.2026).
+find "$STATE_DIR" -maxdepth 1 \( -name "comm-style-source-*" -o -name "comm-style-rotation-*" \) \
+  -mmin +1440 -delete 2>/dev/null || true

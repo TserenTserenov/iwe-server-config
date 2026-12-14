@@ -168,7 +168,7 @@ done < "$TABLE"
 [ "$ROW_COUNT" -gt 0 ] || { echo '{}'; exit 0; }
 
 echo "$TURN $TURN" > "$STATE_FILE"
-find "$STATE_DIR" -type f -name "principle-nudge-*" -mmin +1440 -delete 2>/dev/null || true
+find "$STATE_DIR" -maxdepth 1 -type f -name "principle-nudge-*" -mmin +1440 -delete 2>/dev/null || true
 
 # Store only the chosen principle text, never the user's prompt. Atomic rename
 # keeps SubagentStart from reading a partially written context.

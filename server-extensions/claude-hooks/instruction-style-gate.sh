@@ -60,7 +60,7 @@ fi
 
 mkdir -p "$STATE_DIR"
 echo "$KEY" >> "$STATE_FILE"
-find "$STATE_DIR" -name 'instruction-style-checked-*' -mmin +1440 -delete 2>/dev/null || true
+find "$STATE_DIR" -maxdepth 1 -name 'instruction-style-checked-*' -mmin +1440 -delete 2>/dev/null || true
 
 REASON="Похоже на пошаговую инструкцию для человека ($FILE_PATH). Перед записью сверь текст с правилом ниже и запиши снова — повторная запись этого файла пройдёт.
 

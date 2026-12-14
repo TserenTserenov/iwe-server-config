@@ -155,7 +155,7 @@ mkdir -p "$STATE_DIR"
 touch "$STATE_FILE"
 
 # Cleanup старых state-файлов (>24h)
-find "$STATE_DIR" -name "fault-profile-injected-*" -mmin +1440 -delete 2>/dev/null || true
+find "$STATE_DIR" -maxdepth 1 -name "fault-profile-injected-*" -mmin +1440 -delete 2>/dev/null || true
 
 # Вернуть JSON с additionalContext (Claude Code UserPromptSubmit hook protocol)
 jq -n --arg ctx "$CONTEXT" '{

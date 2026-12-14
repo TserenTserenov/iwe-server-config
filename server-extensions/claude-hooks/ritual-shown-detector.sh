@@ -168,8 +168,8 @@ if [ "$LEDGER_WRITTEN" = "true" ]; then
   # ritual-confirmed-* принадлежит ritual-pre-gate.sh/ritual-hard-gate.sh
   # (не этому хуку), но уборка живёт здесь централизованно, той же меткой
   # времени — два отдельных find-а по одному state-каталогу не нужны.
-  find "$STATE_DIR" -name "ritual-confirmed-*" -mmin +1440 -delete 2>/dev/null || true
-  find "$STATE_DIR" -name "ritual-checked-*" -mtime +30 -delete 2>/dev/null || true
+  find "$STATE_DIR" -maxdepth 1 -name "ritual-confirmed-*" -mmin +1440 -delete 2>/dev/null || true
+  find "$STATE_DIR" -maxdepth 1 -name "ritual-checked-*" -mtime +30 -delete 2>/dev/null || true
 fi
 
 echo '{}'
