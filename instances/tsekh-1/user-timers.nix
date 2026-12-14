@@ -2,9 +2,12 @@
 #
 # instances/tsekh-1/user-timers.nix — hand-made user timers of tseren, now declared here.
 #
-# WP-627 Ф4 (pilot decision 14.12.2026): the timers that lived only as files in
-# ~/.config/systemd/user on tsekh-1, with no source in any repository, are copied here
-# verbatim, as user units under the same names. They stay user units on purpose: the
+# WP-627 Ф4 (pilot decision 14.12.2026): timers that lived as hand-placed files in
+# ~/.config/systemd/user on tsekh-1 are copied here verbatim, as user units under the same
+# names. Five of them also have a byte-identical copy in DS-my-strategy, which nothing
+# installs automatically (scripts/systemd/iwe-stash-reaper.*, iwe-visionary-night.*,
+# iwe-grafana-info-batch.*, deploy/systemd/iwe-supervisor-tsekh1.*,
+# inbox/WP-544/iwe-conn-sampler.*); which copy is the source is an open pilot decision. They stay user units on purpose: the
 # process catalog (DS-my-strategy/calendar/process-catalog.yaml, systemd_scope: user),
 # the date watchdog and the supervisor query them with `systemctl --user`, and the unit
 # texts use %h. The only change to each text is ConditionUser=tseren: NixOS installs
@@ -15,15 +18,25 @@
 # the old copies (unit, drop-in directory, timers.target.wants link) to
 # ~/.config/systemd/user.pre-nix-wp627/ and running `systemctl --user daemon-reload`;
 # rollback is moving them back. Drop-ins are appended to their unit text below.
+# Any file with one of these names in ~/.config/systemd/user silently overrides this
+# copy again; check with `systemctl --user show -p FragmentPath <unit>`.
 #
-# Not here, because another repository installs them and would put its copy back:
-# the dispatcher units (dispatcher-drift-test, iwe-session-dispatcher: release drop-ins),
-# the secretary family and notify-admission-janitor, notification-center-monitor
-# (DS-my-strategy releases), iwe-fpf-sync, iwe-gate-sweep-watchdog, iwe-maintenance-cycle
-# (DS-my-strategy unit files), extractor-git-diff-feed (FMT-exocortex-template update.sh),
-# ledger-publish and wp-* (DS-autonomous-agents install-systemd.sh), rhetoric-miner
-# (PACK-rhetoric). Long-running user services (code-tunnel, image-*, telegram-poller and
-# others) are not timers and are out of scope.
+# Changing a timer here does not restart it: after the deploy run
+# `systemctl --user restart <name>.timer` (a new timer: `start`).
+#
+# Not here yet (14.12, decision on each group is the pilot's):
+# - installed by a script that would put its home copy back: ledger-publish and wp-*
+#   (DS-autonomous-agents systemd/install-systemd.sh), extractor-git-diff-feed
+#   (FMT-exocortex-template update.sh, setup-extractor-feeders.sh);
+# - only a unit file in a repository, copied by hand, no installer: iwe-fpf-sync,
+#   iwe-secretary*, notify-admission-janitor (DS-my-strategy scripts/systemd),
+#   iwe-gate-sweep-watchdog, iwe-maintenance-cycle (DS-my-strategy deploy/systemd),
+#   rhetoric-miner (PACK-rhetoric);
+# - installer not found: dispatcher-drift-test and iwe-session-dispatcher (drop-in pinned
+#   to a release in ~/.iwe/dispatcher-releases), notification-center-monitor (link into
+#   ~/.local/lib).
+# Long-running user services (code-tunnel, image-*, telegram-poller and others) are not
+# timers and are out of scope.
 #
 # iwe-overnight-auditor here is the calendar night walk (DS-my-strategy); the system unit
 # of the same name in modules/systemd-timers.nix is a different program. Renaming is a
