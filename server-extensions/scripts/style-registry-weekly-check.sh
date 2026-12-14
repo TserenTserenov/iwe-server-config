@@ -41,6 +41,7 @@ for suite in test-response-clarity-hook.sh test-concept-kinds.sh test-style-entr
 done
 if [ -f "$CATALOG_SCRIPT" ]; then
   check "в каталоге реестров нет пропущенных реестров" env IWE_ROOT="$ROOT" python3 "$CATALOG_SCRIPT" --orphans --strict
+  check "записи каталога указывают на существующие цели, копия совпадает с источником" env IWE_ROOT="$ROOT" python3 "$CATALOG_SCRIPT" --reverse --strict
 else
   check "в каталоге реестров нет пропущенных реестров (скрипт каталога найден)" test -f "$CATALOG_SCRIPT"
 fi
