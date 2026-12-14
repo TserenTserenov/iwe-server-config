@@ -206,10 +206,14 @@ in
       };
     };
 
+    # WP-627 (pilot decision 14.12.2026): prunes run on UTC like their backups (01:00 / 01:30 UTC).
+    # On machine-local time a summer prune started 15 min after the local-files backup, whose
+    # longest run was 13.3 min; prune takes an exclusive repository lock and would fail.
+    # Winter times are unchanged (02:30 UTC = 04:30 EET).
     systemd.timers."restic-prune-neon-dbs" = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "04:30";
+        OnCalendar = "*-*-* 02:30:00 UTC";
         Persistent = true;
       };
     };
@@ -217,7 +221,7 @@ in
     systemd.timers."restic-prune-local-files" = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = "04:45";
+        OnCalendar = "*-*-* 02:45:00 UTC";
         Persistent = true;
       };
     };
