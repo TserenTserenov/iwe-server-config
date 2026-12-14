@@ -4,11 +4,10 @@
 #
 # WP-627 Ф4 (pilot decision 14.12.2026): timers that lived as hand-placed files in
 # ~/.config/systemd/user on tsekh-1 are copied here verbatim, as user units under the same
-# names. Five of them also have a byte-identical copy in DS-my-strategy, which nothing
-# installs automatically (scripts/systemd/iwe-stash-reaper.*, iwe-visionary-night.*,
-# iwe-grafana-info-batch.*, deploy/systemd/iwe-supervisor-tsekh1.*,
-# inbox/WP-544/iwe-conn-sampler.*); which copy is the source is an open pilot decision. They stay user units on purpose: the
-# process catalog (DS-my-strategy/calendar/process-catalog.yaml, systemd_scope: user),
+# names. Five of them also had a byte-identical copy in DS-my-strategy that nothing
+# installed automatically (iwe-stash-reaper, iwe-visionary-night, iwe-grafana-info-batch,
+# iwe-supervisor-tsekh1, iwe-conn-sampler); this file is their source now (pilot, 14.12).
+# They stay user units on purpose: the process catalog (DS-my-strategy/calendar/process-catalog.yaml, systemd_scope: user),
 # the date watchdog and the supervisor query them with `systemctl --user`, and the unit
 # texts use %h. The only change to each text is ConditionUser=tseren: NixOS installs
 # user units for every user manager on the host.
@@ -24,25 +23,33 @@
 # Changing a timer here does not restart it: after the deploy run
 # `systemctl --user restart <name>.timer` (a new timer: `start`).
 #
-# Not here yet (14.12, decision on each group is the pilot's):
+# Second pass (pilot, 14.12): iwe-fpf-sync, iwe-secretary*, notify-admission-janitor,
+# notification-center-monitor (DS-my-strategy scripts/systemd), iwe-gate-sweep-watchdog,
+# iwe-maintenance-cycle (DS-my-strategy deploy/systemd) and rhetoric-miner (PACK-rhetoric)
+# had only a hand-copied unit file and no installer; they are declared here too, and this
+# file is their source (pilot, 14.12: the repository copies give way to a pointer here).
+# New user timers for tsekh-1 go into this file, not into a repository folder to copy by hand.
+#
+# Not here (pilot, 14.12):
 # - installed by a script that would put its home copy back: ledger-publish and wp-*
 #   (DS-autonomous-agents systemd/install-systemd.sh), extractor-git-diff-feed
 #   (FMT-exocortex-template update.sh, setup-extractor-feeders.sh);
-# - only a unit file in a repository, copied by hand, no installer: iwe-fpf-sync,
-#   iwe-secretary*, notify-admission-janitor (DS-my-strategy scripts/systemd),
-#   iwe-gate-sweep-watchdog, iwe-maintenance-cycle (DS-my-strategy deploy/systemd),
-#   rhetoric-miner (PACK-rhetoric);
-# - installer not found: dispatcher-drift-test and iwe-session-dispatcher (drop-in pinned
-#   to a release in ~/.iwe/dispatcher-releases), notification-center-monitor (link into
-#   ~/.local/lib).
+# - dispatcher-drift-test and iwe-session-dispatcher: no installer, but every dispatcher
+#   release rewrites their drop-in to point at ~/.iwe/dispatcher-releases/<commit>; in Nix
+#   each release would need a deploy. They move once the release has a stable path.
 # Long-running user services (code-tunnel, image-*, telegram-poller and others) are not
 # timers and are out of scope.
 #
-# iwe-overnight-auditor here is the calendar night walk (DS-my-strategy); the system unit
-# of the same name in modules/systemd-timers.nix is a different program. Renaming is a
-# separate step of WP-627 Ф4.
+# iwe-calendar-night-walk runs DS-my-strategy/scripts/overnight-auditor.sh. Until 14.12.2026
+# it was a user unit named iwe-overnight-auditor, the same name as the system unit in
+# modules/systemd-timers.nix that runs a different program (DS-autonomous-agents security
+# audit); renamed on the pilot's decision (WP-627 Ф4).
+#
+# Fixed on the move (pilot, 14.12): iwe-stash-reaper ran OnBootSec=10min + OnUnitActiveSec=1d
+# and stopped after 19.08.2026 (no reboot, next elapse "infinity"); now a calendar time. The
+# activity collector's PYTHONPATH pointed at a fixed /nix/store path; now taken from pkgs.
 
-{ ... }:
+{ pkgs, ... }:
 
 {
   # tseren's user manager must run without a login for these timers to fire. Until now
@@ -134,7 +141,7 @@
         Type=oneshot
         ExecStart=/bin/bash /home/tseren/IWE/DS-my-strategy/scripts/wp417-agent-activity-collector.sh
         Environment=HOME=/home/tseren
-        Environment=PYTHONPATH=/nix/store/fqkyx446awzhkmglm2l32013dzdn27y8-python3.12-psycopg2-2.9.10/lib/python3.12/site-packages
+        Environment=PYTHONPATH=${pkgs.python3Packages.psycopg2}/${pkgs.python3.sitePackages}
         Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
         Environment=AGENT_ACTIVITY_HOST=tsekh-1
         EnvironmentFile=-%h/.iwe/panel.env
@@ -449,12 +456,12 @@
         ExecStart=/bin/bash scripts/notify-digest-drain.sh
       '';
     };
-    "iwe-overnight-auditor.timer" = {
+    "iwe-calendar-night-walk.timer" = {
       wantedBy = [ "timers.target" ];
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=IWE Overnight Auditor Timer (01:30 UTC)
+        Description=IWE calendar night walk timer (01:30 machine time; until 14.12.2026 iwe-overnight-auditor)
 
         [Timer]
         OnCalendar=*-*-* 01:30:00
@@ -464,11 +471,11 @@
         WantedBy=timers.target
       '';
     };
-    "iwe-overnight-auditor.service" = {
+    "iwe-calendar-night-walk.service" = {
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=IWE Overnight Auditor (WP-357)
+        Description=IWE calendar night walk: DS-my-strategy overnight-auditor.sh (WP-357)
         After=network.target
 
         [Service]
@@ -675,8 +682,7 @@
         Description=WP-539 Ф2 — daily stash reaper run, independent of iwe-tsekh1-sync.timer
 
         [Timer]
-        OnBootSec=10min
-        OnUnitActiveSec=1d
+        OnCalendar=*-*-* 04:20:00 UTC
         Persistent=true
 
         [Install]
@@ -848,6 +854,373 @@
         Environment=HOME=/home/tseren
         Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
         ExecStart=/bin/bash /home/tseren/IWE/DS-my-strategy/scripts/day-open-alert.sh
+      '';
+    };
+    "iwe-fpf-sync.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE FPF Sync Check Timer (daily 05:00, after night-cycle tsekh1-sync)
+
+        [Timer]
+        OnCalendar=*-*-* 05:00:00
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-fpf-sync.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE FPF Sync Check (weekly launchd on Mac ported to daily on tsekh-1)
+        ConditionPathExists=%h/IWE/DS-my-strategy/scripts/fpf-sync-check.sh
+        ConditionPathExists=%h/IWE/FPF/.git
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        Environment=HOME=%h
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        ExecStart=/run/current-system/sw/bin/flock -n /tmp/iwe-fpf-sync.lock /bin/bash scripts/fpf-sync-check.sh
+        StandardOutput=append:%h/IWE/DS-my-strategy/logs/fpf-sync.log
+        StandardError=append:%h/IWE/DS-my-strategy/logs/fpf-sync.err.log
+      '';
+    };
+    "iwe-gate-sweep-watchdog.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE gate-bypass-guard sweep watchdog, every 2 hours (WP-7)
+
+        [Timer]
+        OnCalendar=*-*-* 00/2:11:00 UTC
+        Unit=iwe-gate-sweep-watchdog.service
+        Persistent=false
+        AccuracySec=1min
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-gate-sweep-watchdog.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE watchdog for the gate-bypass-guard scheduled sweep (WP-7, no messages of its own)
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/bash %h/IWE/DS-my-strategy/scripts/gate-sweep-watchdog.sh
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        TimeoutStartSec=120
+        KillMode=control-group
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
+    "iwe-maintenance-cycle.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE maintenance observation before Day Open (WP-545)
+
+        [Timer]
+        OnCalendar=*-*-* 02:40:00 Europe/Nicosia
+        Unit=iwe-maintenance-cycle.service
+        Persistent=false
+        AccuracySec=1min
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-maintenance-cycle.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE maintenance observation (WP-545, no repair execution)
+        After=network.target
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/python3 %h/IWE/DS-my-strategy/scripts/maintenance-cycle.py run --invocation service
+        Environment=IWE_ROOT=%h/IWE
+        Environment=IWE_GOVERNANCE_REPO=DS-my-strategy
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        Environment=PYTHONDONTWRITEBYTECODE=1
+        TimeoutStartSec=180
+        KillMode=control-group
+        StandardOutput=journal
+        StandardError=journal
+
+        [Install]
+        WantedBy=default.target
+      '';
+    };
+    "iwe-secretary.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=Check IWE Secretary context every five minutes
+
+        [Timer]
+        OnStartupSec=1min
+        OnUnitActiveSec=5min
+        AccuracySec=5s
+        Unit=iwe-secretary.service
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-secretary.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary current-context advice
+
+        [Service]
+        Type=oneshot
+        ExecStart=%h/.local/bin/iwe-secretary tick
+        UMask=0077
+        TimeoutStartSec=60
+        NoNewPrivileges=true
+      '';
+    };
+    "iwe-secretary-apple.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary apple collection schedule
+
+        [Timer]
+        OnBootSec=1min
+        OnUnitInactiveSec=15min
+        AccuracySec=15s
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-secretary-apple.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary apple collection
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=%h/.local/lib/iwe-secretary/current/scripts/secretary-health-run.sh apple
+        UMask=0077
+        TimeoutStartSec=15min
+        Nice=5
+        NoNewPrivileges=true
+      '';
+    };
+    "iwe-secretary-history.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary history collection schedule
+
+        [Timer]
+        OnBootSec=2min
+        OnUnitInactiveSec=1min
+        AccuracySec=15s
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-secretary-history.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary history collection
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=%h/.local/lib/iwe-secretary/current/scripts/secretary-health-run.sh oura backfill --max-windows 128 --window-days 31
+        UMask=0077
+        TimeoutStartSec=30min
+        Nice=10
+        NoNewPrivileges=true
+      '';
+    };
+    "iwe-secretary-oura.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary oura collection schedule
+
+        [Timer]
+        OnBootSec=1min
+        OnUnitInactiveSec=15min
+        AccuracySec=15s
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-secretary-oura.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE Secretary oura collection
+        After=network-online.target
+        Wants=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=%h/.local/lib/iwe-secretary/current/scripts/secretary-health-run.sh oura current
+        UMask=0077
+        TimeoutStartSec=15min
+        Nice=5
+        NoNewPrivileges=true
+      '';
+    };
+    "notification-center-monitor.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=Check Notification Center's scheduled delivery summary
+
+        [Timer]
+        OnCalendar=*-*-* *:10,40:00 UTC
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "notification-center-monitor.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=WP-568 Notification Center delivery-cap alert
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        ExecStart=/run/current-system/sw/bin/python3 %h/.local/lib/notification-center-monitor/notification-center-monitor.py
+        TimeoutStartSec=70
+        UMask=0077
+      '';
+    };
+    "notify-admission-janitor.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=WP-538 Ф3 — periodic admission-queue sweep, independent of any producer's own admission calls
+
+        [Timer]
+        OnBootSec=5min
+        OnUnitActiveSec=10min
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "notify-admission-janitor.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=WP-538 Ф3 — notify-admission-janitor run (peer-session 2026-09-02-09-wp538-admission-gate-coverage-design)
+        After=network.target
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=/home/tseren/IWE/DS-my-strategy
+        Environment=HOME=/home/tseren
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        ExecStart=/bin/bash /home/tseren/IWE/DS-my-strategy/scripts/notify-admission-janitor.sh
+
+        TimeoutStartSec=60
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
+    "rhetoric-miner.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        # rhetoric-miner.timer — systemd timer для tsekh-1
+        # Запуск в 02:00 МСК (23:00 UTC)
+        #
+        # Install: см. rhetoric-miner.service
+
+        [Unit]
+        ConditionUser=tseren
+        Description=Timer for PACK-rhetoric M-RM night miner
+        Requires=rhetoric-miner.service
+
+        [Timer]
+        OnCalendar=*-*-* 23:00:00 UTC
+        RandomizedDelaySec=300
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "rhetoric-miner.service" = {
+      text = ''
+        # rhetoric-miner.service — user systemd unit для tsekh-1
+        # see DP.SC.149, DP.AISYS.013 §4.9 (M-RM)
+        # WP-200 Ф7: user-unit (как overnight-auditor/scout), не system-unit. peer-session 2026-05-29-29.
+        #
+        # Install on tsekh-1 (как пользователь tseren, linger=yes):
+        #   mkdir -p ~/.config/systemd/user
+        #   cp rhetoric-miner.service ~/.config/systemd/user/
+        #   cp rhetoric-miner.timer ~/.config/systemd/user/
+        #   systemctl --user daemon-reload
+        #   systemctl --user enable --now rhetoric-miner.timer
+        #
+        # Manual trigger:
+        #   systemctl --user start rhetoric-miner.service
+        #
+        # Logs:
+        #   journalctl --user -u rhetoric-miner.service -n 100
+
+        [Unit]
+        ConditionUser=tseren
+        Description=PACK-rhetoric M-RM night miner (DP.SC.149)
+        After=network.target
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/PACK-rhetoric
+        ExecStart=/bin/bash %h/IWE/PACK-rhetoric/scripts/rhetoric-miner.sh
+        StandardOutput=append:%h/IWE/PACK-rhetoric/scripts/logs/systemd-stdout.log
+        StandardError=append:%h/IWE/PACK-rhetoric/scripts/logs/systemd-stderr.log
+        Environment="PATH=%h/.local/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
+        Environment="RHETORIC_SINCE=2026-01-01"
+        Environment="ANTHROPIC_BASE_URL=https://iwe-llm-proxy-production.up.railway.app"
+        EnvironmentFile=-%h/.iwe/.proxy-env
+
+        [Install]
+        WantedBy=default.target
       '';
     };
   };
