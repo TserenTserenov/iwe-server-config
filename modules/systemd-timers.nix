@@ -864,13 +864,13 @@ in
         EnvironmentFile = [ "/etc/iwe/env" "-/home/tseren/.iwe/.proxy-env" ];
       };
       path = commonPath ++ [ verifiedSync ];
-      # WP-484 (14.12): run note-review in a throwaway worktree of origin/main
-      # (strategist.sh isolated mode, WP-530 Ф72) instead of the frozen canonical
-      # DS-my-strategy checkout. First live trial of the isolated path on this
-      # host; session-prep joins the list once its allowlist lands.
+      # WP-484 (14.12): run note-review and session-prep in a throwaway worktree
+      # of origin/main (strategist.sh isolated mode, WP-530 Ф72) instead of the
+      # frozen canonical DS-my-strategy checkout. session-prep got its path
+      # allowlist in DS-ai-systems#68; week-review is still direct.
       environment = commonEnv // {
         ANTHROPIC_BASE_URL = "https://iwe-llm-proxy-production.up.railway.app";
-        STRATEGIST_ISOLATED_SCENARIOS = "note-review";
+        STRATEGIST_ISOLATED_SCENARIOS = "note-review,session-prep";
       };
     };
 
