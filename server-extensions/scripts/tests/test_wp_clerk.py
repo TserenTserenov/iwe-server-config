@@ -124,6 +124,43 @@ class ClerkRun(unittest.TestCase):
         self.assertIn("дело Д-41", result.stdout)
         self.assertNotIn("Д-43", result.stdout)
 
+    def card_without_phase_map(self):
+        """The same card with no `phases:` in the header but with phase headings in the text."""
+        card = CARD.replace("phases:\n  Ф114: in_progress\n  Ф115: in_progress\n  Ф116: done\n", "")
+        card = card.replace("# WP-561\n", "# WP-561\n\n### Ф114 — проверка\n\n## Ф115 — Делопроизводитель\n")
+        (self.tmp / "card.md").write_text(card)
+        (self.tmp / "baseline.md").write_text(card)
+        return card
+
+    def test_card_without_phase_map_is_checked_against_headings_with_a_note(self):
+        card = self.card_without_phase_map()
+        result = self.run_clerk(self.note_with(baseline=blob_oid(card)))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("заметка: в шапке карточки нет списка фаз: фазы сверены с заголовками карточки", result.stdout)
+        self.assertNotIn("отказ:", result.stdout)
+
+    def test_card_without_phase_map_still_refuses_a_phase_found_nowhere(self):
+        card = self.card_without_phase_map()
+        self.refused_with(self.note_with(baseline=blob_oid(card), phases=["Ф115", "Ф999"]),
+                          "фазы Ф999 нет ни в шапке, ни в заголовках карточки")
+
+    def test_card_without_phase_map_notes_a_phase_without_next_action(self):
+        card = self.card_without_phase_map()
+        result = self.run_clerk(self.note_with(baseline=blob_oid(card), phase_changes=[]))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("фаза Ф115: статус в шапке не записан; если она открыта, нужен next_action", result.stdout)
+
+    def test_unreadable_phase_map_falls_back_to_headings(self):
+        card = self.card_without_phase_map().replace("title: \"Test card\"\n", "title: \"Test card\"\nphases:\n  f1: done\n")
+        (self.tmp / "card.md").write_text(card)
+        (self.tmp / "baseline.md").write_text(card)
+        result = self.run_clerk(self.note_with(baseline=blob_oid(card)))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("в шапке карточки нет списка фаз", result.stdout)
+
+    def test_card_with_phase_map_keeps_strict_phase_check(self):
+        self.refused_with(self.note_with(phases=["Ф115", "Ф999"]), "отказ: фазы Ф999 нет в шапке карточки")
+
     def test_item_without_phase_must_be_accounted_by_any_session(self):
         card = CARD.replace("- Д-43 · Ф114 · живая проверка", "- Д-43 · живая проверка")
         (self.tmp / "baseline.md").write_text(card)

@@ -160,6 +160,14 @@ class PreviousJournal(unittest.TestCase):
         relative, _, _ = som.previous_journal(self.root, "WP-262", "")
         self.assertEqual(relative, f"{MONTH}/{TODAY}-WP-262-a.md")
 
+    def test_empty_scaffold_newer_than_the_found_journal_is_reported(self):
+        self.write(f"{TODAY}-WP-262-old.md", journal("WP-262", {"Следующий шаг": "шаг"}), 1000)
+        self.write(f"{TODAY}-WP-262-new.md", journal("WP-262", {}), 2000)
+        empty = []
+        relative, _, _ = som.previous_journal(self.root, "WP-262", "", skipped=empty)
+        self.assertEqual(relative, f"{MONTH}/{TODAY}-WP-262-old.md")
+        self.assertEqual(empty, [f"{MONTH}/{TODAY}-WP-262-new.md"])
+
     def test_none_when_no_journal(self):
         self.assertIsNone(som.previous_journal(self.root, "WP-262", ""))
 
@@ -232,6 +240,14 @@ class RenderHandoff(unittest.TestCase):
 
     def test_without_sessions_dir_says_so(self):
         self.assertIn("- журнал прошлой сессии не прочитан: папка журналов не передана", self.render(""))
+
+    def test_empty_latest_journal_is_named_not_hidden(self):
+        with open(os.path.join(self.sessions, MONTH, f"{TODAY}-WP-262-empty.md"), "w", encoding="utf-8") as f:
+            f.write(journal("WP-262", {}))
+        os.remove(os.path.join(self.sessions, MONTH, f"{TODAY}-WP-262-prev.md"))
+        out = self.render(self.sessions)
+        self.assertIn(f"- последняя сессия {MONTH}/{TODAY}-WP-262-empty.md итога не записала (журнал пустой)", out)
+        self.assertIn("- журнала прошлой сессии этого РП с итогом за два месяца нет", out)
 
 
 class MacOnlyWarning(unittest.TestCase):

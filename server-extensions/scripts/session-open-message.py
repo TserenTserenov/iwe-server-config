@@ -325,11 +325,11 @@ def wp_journals(sessions_dir, wp, current_journal):
         yield from same_day
 
 
-def previous_journal(sessions_dir, wp, current_journal):
+def previous_journal(sessions_dir, wp, current_journal, skipped=None):
     """(relative path, source, handoff lines) of the WP's latest journal with content, or None.
 
     A journal that is still an empty scaffold (an open session or one that never
-    wrote its close) is skipped.
+    wrote its close) is skipped; its relative path goes to `skipped` when given.
     """
     for relative, path in wp_journals(sessions_dir, wp, current_journal):
         note_path = path[: -len(".md")] + ".handoff.json"
@@ -344,6 +344,8 @@ def previous_journal(sessions_dir, wp, current_journal):
         if sections:
             lines = [f"{title}: {line}" for title in JOURNAL_SECTIONS for line in sections.get(title, [])]
             return relative, "записки нет, разделы журнала", lines
+        if skipped is not None:
+            skipped.append(relative)
     return None
 
 
@@ -365,9 +367,14 @@ def handoff_lines(opts):
     if not opts.sessions_dir:
         lines.append("- журнал прошлой сессии не прочитан: папка журналов не передана")
     else:
-        found = previous_journal(opts.sessions_dir, opts.wp, opts.journal)
+        empty = []
+        found = previous_journal(opts.sessions_dir, opts.wp, opts.journal, skipped=empty)
+        if empty:
+            # Live 14.12 (WP-510): the latest session left an empty journal, and
+            # «журнала нет» read as if there had been no session at all.
+            lines.append(f"- последняя сессия {empty[0]} итога не записала (журнал пустой)")
         if found is None:
-            lines.append("- журнала прошлой сессии этого РП за два месяца нет")
+            lines.append("- журнала прошлой сессии этого РП с итогом за два месяца нет")
         else:
             relative, source, journal = found
             lines.append(f"- журнал прошлой сессии {relative} ({source}):")

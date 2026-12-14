@@ -55,6 +55,7 @@ LEVEL2_RE = re.compile(r"^##\s", re.MULTILINE)
 FOREIGN_PHASE_RE = re.compile(r"(?:РП|WP)-\d+\s*[/ ·:]\s*" + phase_status.PHASE_ID)
 PHASE_ON_LINE_RE = re.compile(r"(?<![\w/])(" + phase_status.PHASE_ID + r")\b")
 PHASE_HEADING_RE = re.compile(r"^#{3,}\s+(" + phase_status.PHASE_ID + r")\b")
+CARD_PHASE_HEADING_RE = re.compile(r"^#{2,}\s+(" + phase_status.PHASE_ID + r")\b", re.MULTILINE)
 STRUCK_RE = re.compile(r"~~[^~]*~~")
 
 
@@ -108,6 +109,34 @@ def card_items(card_text: str) -> dict[str, str | None]:
             if item:
                 items.setdefault(f"Д-{item.group(1)}", line_phase(line) or heading_phase)
     return items
+
+
+class CardPhases:
+    """The card's phases: its header map, or — when the header has none — its phase headings.
+
+    86 of 147 live cards (14.12) have no `phases:` map in the header; the pilot
+    decided 14.12 that such a card is checked against its phase headings with a
+    note, not refused, so cards can be cleaned one at a time without settling
+    every phase first. A phase found nowhere is still refused.
+    """
+
+    def __init__(self, card_text: str):
+        header = phase_status.parse_phases(phase_status.frontmatter_lines(card_text))
+        # {} = a `phases:` key with no readable ФN id (WP-384 `f1:`, WP-389 `- id: F2`):
+        # phase_status asks callers to treat it as unreadable and fall back to headings.
+        self.from_headings = not header
+        self.statuses = header if header else dict.fromkeys(CARD_PHASE_HEADING_RE.findall(card_text))
+
+    def __contains__(self, phase: object) -> bool:
+        return phase in self.statuses
+
+    def status(self, phase: str) -> str | None:
+        return self.statuses.get(phase)
+
+    def absent(self, phase: object) -> str:
+        """Refusal text for a phase the card does not have."""
+        where = "ни в шапке, ни в заголовках карточки" if self.from_headings else "в шапке карточки"
+        return f"фазы {phase} нет {where}"
 
 
 def card_wp(card_text: str) -> str | None:
@@ -172,7 +201,7 @@ def check_header(note: dict, wp_from_card: str | None, v: Verdict) -> None:
         v.refuse("learned: нужен список {text, route} или явное «нет»")
 
 
-def session_phases(note: dict, card_phases: dict[str, str], v: Verdict) -> list[str]:
+def session_phases(note: dict, card_phases: CardPhases, v: Verdict) -> list[str]:
     value = note.get("phases")
     if "phases" in note and (not isinstance(value, list) or not value or not all(isinstance(x, str) for x in value)):
         v.refuse("phases: нужен непустой список фаз вида ФN")
@@ -180,11 +209,11 @@ def session_phases(note: dict, card_phases: dict[str, str], v: Verdict) -> list[
     phases = value or []
     for phase in phases:
         if phase not in card_phases:
-            v.refuse(f"фазы {phase} нет в шапке карточки")
+            v.refuse(card_phases.absent(phase))
     return phases
 
 
-def check_item(item: dict, where: str, card_phases: dict, mail_ids: set[str] | None, v: Verdict) -> str | None:
+def check_item(item: dict, where: str, card_phases: CardPhases, mail_ids: set[str] | None, v: Verdict) -> str | None:
     """Validate one item of carried/items; return its id when it is well-formed."""
     item_id = item.get("id")
     if not isinstance(item_id, str) or not ITEM_ID_RE.match(item_id):
@@ -212,7 +241,7 @@ def check_item(item: dict, where: str, card_phases: dict, mail_ids: set[str] | N
     if "due" in item and not is_iso_date(item["due"]):
         v.refuse(f"{label}: срок due «{item['due']}» не дата ГГГГ-ММ-ДД")
     if "phase" in item and (not isinstance(item["phase"], str) or item["phase"] not in card_phases):
-        v.refuse(f"{label}: фазы {item['phase']} нет в шапке карточки")
+        v.refuse(f"{label}: {card_phases.absent(item['phase'])}")
     if "mail" in item and mail_ids is not None and (not isinstance(item["mail"], str) or item["mail"] not in mail_ids):
         v.refuse(f"{label}: письма {item['mail']} нет в ящике РП")
     return item_id
@@ -255,7 +284,11 @@ def check_phase_actions(note, card_phases, phases, v) -> None:
             changes[phase] = fields
     for phase in phases:
         fields = changes.get(phase, {})
-        status = fields.get("status", card_phases.get(phase))
+        status = fields.get("status", card_phases.status(phase))
+        if status is None and card_phases.from_headings:
+            if not (text_value(fields.get("next_action")) or text_value(fields.get("deferred_until"))):
+                v.note(f"фаза {phase}: статус в шапке не записан; если она открыта, нужен next_action или deferred_until")
+            continue
         kind = phase_status.classify(status)
         if kind == "unknown":
             v.refuse(f"фаза {phase}: статус «{status}» неизвестен")
@@ -279,15 +312,17 @@ def check_mail_and_deadlines(note, card_phases, mail_ids, v) -> None:
         if ("date" in op or op.get("op") in ("add", "move")) and not is_iso_date(op.get("date")):
             v.refuse(f"deadlines: дата «{op.get('date')}» не ГГГГ-ММ-ДД")
         if "phase" in op and (not isinstance(op["phase"], str) or op["phase"] not in card_phases):
-            v.refuse(f"deadlines: фазы {op['phase']} нет в шапке карточки")
+            v.refuse(f"deadlines: {card_phases.absent(op['phase'])}")
 
 
 def check_note(note: dict, card_text: str, baseline_bytes: bytes | None,
                inbox_text: str | None) -> tuple[Verdict, list[str]]:
     v = Verdict()
-    card_phases = phase_status.parse_phases(phase_status.frontmatter_lines(card_text)) or {}
+    card_phases = CardPhases(card_text)
     mail_ids = set(INBOX_ENTRY_RE.findall(inbox_text)) if inbox_text is not None else None
     check_header(note, card_wp(card_text), v)
+    if card_phases.from_headings:
+        v.note("в шапке карточки нет списка фаз: фазы сверены с заголовками карточки, статусы не проверялись")
     phases = session_phases(note, card_phases, v)
 
     baseline = None
