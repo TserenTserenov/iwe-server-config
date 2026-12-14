@@ -1,0 +1,7 @@
+# Rules path-rule-advice.sh sends to the rule engine: "<rule id> <engine event>", one per line.
+# This list is the stage switch (WP-592 F12 step 3, plan of 14.12): a rule is listed in the
+# same change that binds it to its check in PACK-agent-rules and rebuilds the registry,
+# so a listed rule the engine does not run means a broken binding, not a stage in between.
+# Known to the sender: AR.105 runtime_file_edit_attempt (index|main|app.(ts|js|py|html)).
+# Only rules that advise (ok/warn) belong here: an advised file is not sent to the engine again
+# in the same conversation, so a later block of that rule would never be seen.
