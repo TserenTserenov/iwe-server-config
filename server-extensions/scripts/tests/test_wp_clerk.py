@@ -388,6 +388,41 @@ class ObserveClose(unittest.TestCase):
         self.assertEqual(record["outcome"], "error")
         self.assertIn("не читается как JSON", record["error"])
 
+    def test_retried_close_with_same_outcome_is_logged_once(self):
+        sem = self.semaphore(wp="")
+        self.run_observe(sem)
+        result, _ = self.run_observe(sem)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        self.assertIn("повтор закрытия с тем же итогом", result.stderr)
+
+    def test_retried_close_with_new_outcome_is_logged_again(self):
+        sem = self.semaphore()
+        self.run_observe(sem)
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        _, record = self.run_observe(sem)
+        outcomes = [json.loads(line)["outcome"] for line in self.log.read_text().splitlines()]
+        self.assertEqual(outcomes, ["note_missing", "accepted"])
+
+    def test_outcome_returning_after_a_change_is_logged(self):
+        sem = self.semaphore()
+        self.run_observe(sem)
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        self.run_observe(sem)
+        self.orz.with_suffix(".handoff.json").unlink()
+        self.run_observe(sem)
+        outcomes = [json.loads(line)["outcome"] for line in self.log.read_text().splitlines()]
+        self.assertEqual(outcomes, ["note_missing", "accepted", "note_missing"])
+
+    def test_damaged_log_lines_do_not_stop_logging(self):
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        self.log.write_bytes(b'[1, 2]\nnull\n"text"\n{"session": "s1", "outcome": "no_wp"\n\xff\xfe\n')
+        result = subprocess.run([sys.executable, str(SCRIPT), "observe-close", "--sem", str(self.semaphore()),
+                                 "--orz", str(self.orz), "--iwe-root", str(self.tmp), "--gov-repo", "missing",
+                                 "--log", str(self.log)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        last = self.log.read_bytes().decode("utf-8", errors="replace").splitlines()[-1]
+        self.assertEqual(json.loads(last)["outcome"], "note_missing")
+
     def test_session_without_wp_is_logged(self):
         _, record = self.run_observe(self.semaphore(wp=""))
         self.assertEqual(record["outcome"], "no_wp")

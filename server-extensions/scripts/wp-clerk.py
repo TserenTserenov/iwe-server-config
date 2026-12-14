@@ -363,11 +363,41 @@ def load_inputs(note_path: str, card_path: str, baseline_bytes: bytes | None,
     return note, verdict, plan
 
 
+LOG_LOOKBACK = 500
+
+
 def append_log(path: str, record: dict) -> None:
     record = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **record}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as log:
         log.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def already_logged(path: str, record: dict) -> bool:
+    """Is this the same outcome as the latest logged record of the same session?
+
+    A retried close of a session with an unchanged outcome adds nothing to the
+    measure (live 13.12 on the server: one session closed three times in nine
+    minutes, three identical «без РП» lines). Only the session's latest record
+    counts, so refused → accepted → refused logs the last refusal. A log that
+    cannot be read or parsed means "not logged": the record is written.
+    """
+    session = record.get("session")
+    if not session:
+        return False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as log:
+            lines = log.readlines()[-LOG_LOOKBACK:]
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            prior = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(prior, dict) and prior.get("session") == session:
+            return (prior.get("outcome"), prior.get("refusals")) == (record.get("outcome"), record.get("refusals"))
+    return False
 
 
 def verdict_record(note: dict, verdict: Verdict, plan: list[str]) -> dict:
@@ -441,7 +471,9 @@ def observe_close(args: argparse.Namespace) -> dict:
     note_data, verdict, plan = load_inputs(str(note), str(card), baseline, str(inbox) if inbox.is_file() else None)
     if baseline is None:
         verdict.note("карточка на открытии не найдена по отпечатку из отметки сессии")
-    return {**base, **verdict_record(note_data, verdict, plan), "mode": "observe-close", "note": str(note)}
+    record = verdict_record(note_data, verdict, plan)
+    # The semaphore names the session that closed; the note's own claim is kept beside it.
+    return {**record, **base, "note_session": record["session"], "note": str(note)}
 
 
 def run_observe_close(args: argparse.Namespace) -> int:
@@ -460,6 +492,9 @@ def run_observe_close(args: argparse.Namespace) -> int:
     print(f"  Делопроизводитель (наблюдение, закрытие не держит): {summary}", file=sys.stderr)
     for line in record.get("refusals", [])[:5]:
         print(f"    отказ: {line}", file=sys.stderr)
+    if already_logged(args.log, record):
+        print("  Делопроизводитель: повтор закрытия с тем же итогом, в журнал не пишу", file=sys.stderr)
+        return 0
     try:
         append_log(args.log, record)
     except OSError as error:

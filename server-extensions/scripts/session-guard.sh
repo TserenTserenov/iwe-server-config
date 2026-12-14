@@ -8046,7 +8046,8 @@ EOF
       F110_ARGS=(render --gov "$OPEN_GOV_REPO" --wp "$WP" --session-id "$SESSION_ID"
         --journal "$ORZ_BASENAME" --verdict "$OPEN_RITUAL_VERDICT" --task "${TASK:-}"
         --conversation "$F110_CONVERSATION" --inbox-new "${OPEN_INBOX_NEW:-unknown}"
-        --last-session "${OPEN_WP_LAST_SESSION:-}" --state-dir "$IWE_ROOT/.iwe-runtime/open-message")
+        --last-session "${OPEN_WP_LAST_SESSION:-}" --state-dir "$IWE_ROOT/.iwe-runtime/open-message"
+        --sessions-dir "${ORZ_SESSIONS_DIR:-}")
       if declare -F run_limited >/dev/null; then
         run_limited 20 python3 "$F110_HELPER" "${F110_ARGS[@]}" </dev/null
       else

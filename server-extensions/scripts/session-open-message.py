@@ -21,6 +21,15 @@ Commands:
 
 When no reply is needed (no new mail, no Ritual due) the block says so and the
 agent goes on in the same turn (pilot decision 09.12: "ответ не требуется").
+
+The block also carries the handoff of the previous session of the WP (WP-561
+F115, pilot decision 14.12): the card's «Следующий шаг» and what the previous
+session's journal left — its handoff note (`<journal>.handoff.json`) when there
+is one, otherwise the journal's «Ключевые решения», «Открытые вопросы» and
+«Следующий шаг». A step marked «на маке» opened elsewhere gets a warning. Live
+case 14.12 (WP-262 on the server): the opening contradicted a pilot decision
+the previous session had reported and planned a Mac-only step on the server.
+
 Both commands never fail the caller: errors go to stderr, exit code 0 unless
 the arguments are wrong.
 """
@@ -37,6 +46,16 @@ SUMMARY_PREFIXES = ("Просьба: ", "Выжимка: ")
 PHASE_RE = re.compile(r"^  (Ф\d+): *([^\s#]+)")
 SUMMARY_LIMIT = 140
 PHASE_LIMIT = 12
+HANDOFF_LINE_LIMIT = 6
+HANDOFF_TEXT_LIMIT = 220
+NEXT_STEP_LABEL_RE = re.compile(r"^\*\*Следующий шаг(?: \([^)]*\))?:\*\*")
+REMAINING_RE = re.compile(r"^## Осталось[^\n]*$", re.MULTILINE)
+NEXT_STEP_ITEM_RE = re.compile(r"^(?:- )?((?:РП-\d+ )?(?:Ф\d+|И-\d+|Д-\d+))")
+JOURNAL_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+JOURNAL_SECTIONS = ("Ключевые решения", "Открытые вопросы", "Следующий шаг")
+NOTE_OPEN_OUTCOMES = ("open", "wait", "pilot")
+WHO_RU = {"agent": "агент", "pilot": "пилот"}
+MAC_ONLY_RE = re.compile(r"\b(?:на|с)\s+(?:мак[еуа]?|mac)\b", re.IGNORECASE)
 RITUAL_TEXT = {
     "none": "не нужен (пауза до 3 дней)",
     "reminder": "напоминание записанного в карточке, с подтверждением пилота",
@@ -130,6 +149,245 @@ def card_changes(gov, wp, last_session):
     return changes
 
 
+def clip(text):
+    text = " ".join(str(text).split())
+    if len(text) > HANDOFF_TEXT_LIMIT:
+        text = text[: HANDOFF_TEXT_LIMIT - 1].rstrip() + "…"
+    return text
+
+
+def capped(lines, where):
+    """At most HANDOFF_LINE_LIMIT lines, the rest named by count."""
+    if len(lines) <= HANDOFF_LINE_LIMIT:
+        return lines
+    rest = len(lines) - HANDOFF_LINE_LIMIT
+    return lines[:HANDOFF_LINE_LIMIT] + [f"и ещё {rest} — {where}"]
+
+
+def card_next_step(card):
+    """(label found, lines) of the «Следующий шаг» field in the card's «Осталось» section.
+
+    Field format (protocol-close.md): the label (a dated label "**Следующий шаг
+    (уточнено 09.12):**" is accepted too), then one line per phase "ФN — first
+    action", with or without a leading "- ", also "РП-N ФM — …" and mail or
+    task lines "И-N — …", "Д-N — …"; text right after the label counts too.
+    Indented continuation lines are skipped; the first other line ends the field.
+    """
+    match = REMAINING_RE.search(card)
+    if not match:
+        return False, []
+    section = card[match.end():].split("\n## ", 1)[0]
+    lines = []
+    inside = False
+    for line in section.splitlines():
+        if not inside:
+            label = NEXT_STEP_LABEL_RE.match(line)
+            if label:
+                inside = True
+                inline = line[label.end():].strip()
+                if inline:
+                    lines.append(clip(inline))
+            continue
+        item = NEXT_STEP_ITEM_RE.match(line)
+        if item:
+            lines.append(clip(line[item.start(1):]))
+        elif line.startswith("  ") or (not line.strip() and not lines):
+            continue
+        else:
+            break
+    return inside, lines
+
+
+def read_journal(path, limit=None):
+    """Journal text, undecodable bytes replaced; "" when the file cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(limit) if limit else f.read()
+    except OSError:
+        return ""
+
+
+def journal_wp(path):
+    """The `wp:` of a session journal's frontmatter, as "WP-N", or ""."""
+    head = read_journal(path, 2000)
+    if not head.startswith("---"):
+        return ""
+    match = re.search(r"^wp:\s*\"?(?:WP-)?(\d+)\"?\s*(?:#.*)?$", head.split("\n---", 1)[0], re.MULTILINE)
+    return f"WP-{match.group(1)}" if match else ""
+
+
+def journal_sections(text):
+    """{title: [non-empty lines]} for the sections in JOURNAL_SECTIONS."""
+    found = {}
+    for chunk in text.split("\n## ")[1:]:
+        title, _, body = chunk.partition("\n")
+        title = title.strip()
+        if title in JOURNAL_SECTIONS:
+            body_lines = [clip(line) for line in body.splitlines() if line.strip()]
+            if body_lines:
+                found[title] = body_lines
+    return found
+
+
+def as_list(value):
+    """A note field that should be a list; a lone string counts as one entry, anything else as none."""
+    if isinstance(value, list):
+        return value
+    return [value] if isinstance(value, str) and value.strip() else []
+
+
+def text_of(value):
+    return value if isinstance(value, str) else ""
+
+
+def note_lines(note):
+    """What a handoff note (WP-561 F115 §8) hands over: next step, open items, decisions.
+
+    The note is written by an agent: any field may have an unexpected type, and
+    such a field is skipped rather than allowed to break the opening message.
+    """
+    if not isinstance(note, dict):
+        return ["записка не разобрана: ожидался объект JSON"]
+    lines = []
+    if text_of(note.get("next_step")):
+        lines.append(f"следующий шаг: {clip(note['next_step'])}")
+    for item in as_list(note.get("carried")) + as_list(note.get("items")):
+        if not isinstance(item, dict) or item.get("outcome") not in NOTE_OPEN_OUTCOMES:
+            continue
+        place = text_of(item.get("phase")) or text_of(item.get("mail"))
+        when = text_of(item.get("due")) or text_of(item.get("condition")) or text_of(item.get("review"))
+        who = text_of(item.get("who"))
+        who = "ваше слово" if item["outcome"] == "pilot" else WHO_RU.get(who, who)
+        tail = ", ".join(part for part in (who, when) if part)
+        text = text_of(item.get("what")) or text_of(item.get("id"))
+        lines.append(clip(f"{place + ' · ' if place else ''}{text}{f' ({tail})' if tail else ''}"))
+    for decision in as_list(note.get("decisions")):
+        text = text_of(decision.get("text")) if isinstance(decision, dict) else text_of(decision)
+        if text:
+            lines.append(clip(f"решение: {text}"))
+    return lines or ["в записке нет открытых пунктов и следующего шага"]
+
+
+def commit_time(sessions_dir, relative):
+    """Unix time of the last commit of a journal, 0 when git does not know it."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", sessions_dir, "log", "-1", "--format=%ct", "--", relative],
+            capture_output=True, text=True, check=False, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    return int(result.stdout.strip() or 0) if result.stdout.strip().isdigit() else 0
+
+
+def journal_order_key(sessions_dir, relative, path):
+    """Newest first within a day: commit time (the same on every machine), else file time.
+
+    A journal received by git carries the checkout time as its file time, so on
+    the other machine file time alone orders same-day journals at random.
+    """
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0
+    return (commit_time(sessions_dir, relative) or mtime, mtime)
+
+
+def wp_journals(sessions_dir, wp, current_journal):
+    """(relative, path) of the WP's journals of this month and the previous one, newest first.
+
+    A generator: same-day journals are ordered by commit time (one git call each)
+    only for the days the caller actually reaches.
+    """
+    today = datetime.date.today()
+    previous_month = (today.replace(day=1) - datetime.timedelta(days=1)).strftime("%Y-%m")
+    dated = []
+    for month in (today.strftime("%Y-%m"), previous_month):
+        folder = os.path.join(sessions_dir, month)
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            relative = f"{month}/{name}"
+            path = os.path.join(folder, name)
+            if (not name.endswith(".md") or not JOURNAL_NAME_RE.match(name) or relative == current_journal
+                    or not os.path.isfile(path) or journal_wp(path) != wp):
+                continue
+            dated.append((name[:10], relative, path))
+    by_day = {}
+    for day, relative, path in dated:
+        by_day.setdefault(day, []).append((relative, path))
+    for day in sorted(by_day, reverse=True):
+        same_day = by_day[day]
+        if len(same_day) > 1:
+            same_day.sort(key=lambda entry: journal_order_key(sessions_dir, *entry), reverse=True)
+        yield from same_day
+
+
+def previous_journal(sessions_dir, wp, current_journal):
+    """(relative path, source, handoff lines) of the WP's latest journal with content, or None.
+
+    A journal that is still an empty scaffold (an open session or one that never
+    wrote its close) is skipped.
+    """
+    for relative, path in wp_journals(sessions_dir, wp, current_journal):
+        note_path = path[: -len(".md")] + ".handoff.json"
+        if os.path.isfile(note_path):
+            try:
+                with open(note_path, encoding="utf-8-sig") as f:
+                    lines = note_lines(json.load(f))
+            except (OSError, ValueError) as error:
+                lines = [f"записка не прочитана ({type(error).__name__})"]
+            return relative, "записка", lines
+        sections = journal_sections(read_journal(path))
+        if sections:
+            lines = [f"{title}: {line}" for title in JOURNAL_SECTIONS for line in sections.get(title, [])]
+            return relative, "записки нет, разделы журнала", lines
+    return None
+
+
+def handoff_lines(opts):
+    """The «передача прошлой сессии» part of the message (WP-561 F115, pilot 14.12)."""
+    lines = ["Передача прошлой сессии — скажи пилоту, что из этого берёшь сейчас и что откладываешь:"]
+    card = git_show(opts.gov, f"origin/main:inbox/{opts.wp}/{opts.wp}.md") or ""
+    has_label, next_step = card_next_step(card)
+    if next_step:
+        lines.append("- «Следующий шаг» карточки:")
+        lines += [f"  - {line}" for line in capped(next_step, "в карточке")]
+    elif has_label:
+        lines.append("- поле «Следующий шаг» в карточке есть, но не разобрано: прочитай его в карточке")
+    else:
+        lines.append("- поля «Следующий шаг» в карточке нет")
+    # Only forward-looking text decides the Mac warning: a journal's past-tense
+    # line ("проверка на Маке прошла") is not a step to do.
+    steps = list(next_step)
+    if not opts.sessions_dir:
+        lines.append("- журнал прошлой сессии не прочитан: папка журналов не передана")
+    else:
+        found = previous_journal(opts.sessions_dir, opts.wp, opts.journal)
+        if found is None:
+            lines.append("- журнала прошлой сессии этого РП за два месяца нет")
+        else:
+            relative, source, journal = found
+            lines.append(f"- журнал прошлой сессии {relative} ({source}):")
+            lines += [f"  - {line}" for line in capped(journal, f"в {relative}")]
+            if source == "записка":
+                steps += journal
+    if sys.platform != "darwin" and any(MAC_ONLY_RE.search(line) for line in steps):
+        lines.append("- ⚠ шаг помечен «на маке», а сессия открыта не на Маке: проверь, можно ли делать его здесь")
+    return lines
+
+
+def safe_handoff_lines(opts):
+    """handoff_lines, but a defect in it costs one line, never the whole opening message."""
+    try:
+        return handoff_lines(opts)
+    except Exception as error:  # the opening message must survive any defect of this addition
+        print(f"session-open-message: handoff not built: {type(error).__name__}: {error}", file=sys.stderr)
+        return [f"Передача прошлой сессии не собрана ({type(error).__name__}): прочитай «Осталось» карточки"]
+
+
 def render(opts):
     entries = []
     if opts.inbox_new not in ("0", "unknown", ""):
@@ -150,6 +408,7 @@ def render(opts):
         lines += [f"- {entry_id}: {summary or 'без выжимки'}" for entry_id, summary in entries]
     lines.append(f"Карточка и фазы с прошлой сессии ({opts.last_session or 'не записана'}):")
     lines += [f"- {change}" for change in card_changes(opts.gov, opts.wp, opts.last_session)]
+    lines += safe_handoff_lines(opts)
     lines.append(f"Ритуал: {RITUAL_TEXT.get(opts.verdict, RITUAL_TEXT['full'])}")
     if answer_required:
         reasons = []
@@ -250,6 +509,7 @@ def main(argv):
     rend.add_argument("--inbox-new", default="unknown")
     rend.add_argument("--last-session", default="")
     rend.add_argument("--state-dir", default="")
+    rend.add_argument("--sessions-dir", default="")
     chk = sub.add_parser("check")
     for name in ("--state-dir", "--conversation", "--transcript"):
         chk.add_argument(name, required=True)
