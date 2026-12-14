@@ -52,7 +52,7 @@ gates_rationale: "операционный скилл; WP Gate применим 
 
 Для каждого hook вызови loader, который вернёт **все** matching extensions (как `<protocol>.<hook>.md`, так и `<protocol>.<hook>.<suffix>.md`) в alphabetic order:
 
-1. `bash .claude/scripts/load-extensions.sh {protocol} before` — exit 0 → `Read` каждый файл из вывода → добавить как **первые** шаги в TodoWrite
+1. `bash .claude/scripts/load-extensions.sh {protocol} before` — exit 0 → `Read` каждый файл из вывода → добавить как **первые** шаги списка задач (TaskCreate; в старых версиях клиента — TodoWrite)
 2. `bash .claude/scripts/load-extensions.sh {protocol} after` — exit 0 → `Read` каждый файл → добавить **после** основного алгоритма, **перед** верификацией
 3. `bash .claude/scripts/load-extensions.sh {protocol} checks` — exit 0 → `Read` каждый файл → добавить **перед git commit** (БЛОКИРУЮЩЕЕ: commit запрещён до прохождения checks)
 
@@ -60,7 +60,7 @@ Exit 1 (нет файлов) → пропустить молча. Несколь
 
 ## Шаг 2. Извлечь шаги
 
-Из алгоритма протокола (Skill-файл или protocol-файл) и extensions извлеки пронумерованный список шагов. Запиши их как задачи (TodoWrite):
+Из алгоритма протокола (Skill-файл или protocol-файл) и extensions извлеки пронумерованный список шагов. Запиши их как задачи (TaskCreate, отметки — TaskUpdate; в старых версиях клиента — TodoWrite):
 
 Порядок задач:
 1. Extensions `.before.md` / `.before.<suffix>.md` (если есть, alphabetic)
@@ -102,6 +102,6 @@ Exit 1 (нет файлов) → пропустить молча. Несколь
 
 - Один шаг `in_progress` одновременно
 - Не забегай вперёд по gate-зависимостям — контекст загрязняется (SOTA.002)
-- Вход «с середины» легален: сессия ≤15 мин или вопрос без изменений файлов → исключения AR.001/AR.007 применяются, TodoWrite по полному списку не обязателен
+- Вход «с середины» легален: сессия ≤15 мин или вопрос без изменений файлов → исключения AR.001/AR.007 применяются, список задач по полному списку шагов не обязателен
 - При PreCompact — запиши в `.claude/state/checkpoint.md` на каком шаге остановился
 - Если протокол прерван пользователем — запиши оставшиеся шаги в checkpoint
