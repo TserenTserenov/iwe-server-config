@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -541,7 +542,9 @@ class Sync(unittest.TestCase):
         self.canon.mkdir()
         (self.canon / "protocol-open.md").write_text("x", encoding="utf-8")
         self.state = base / "state"
-        self.env = dict(os.environ, IWE_ROOT=str(ROOT), IWE_MEMORY_OWNER_EMAILS=str(base / "none"))
+        # The machine switch for index pruning must not leak into the tests from the real home folder.
+        self.env = dict(os.environ, IWE_ROOT=str(ROOT), IWE_MEMORY_OWNER_EMAILS=str(base / "none"),
+                        IWE_MEMORY_PRUNE_FILE=str(base / "no-prune-switch"))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1166,6 +1169,282 @@ class Sync(unittest.TestCase):
     def test_rejected_push_is_recognised_under_a_russian_locale(self):
         self.env = dict(self.env, LC_ALL="ru_RU.UTF-8", LANGUAGE="ru")
         self.test_push_rejected_by_another_host_retries_on_the_fresh_branch()
+
+
+NESTED = ("---\nname: user_background\ndescription: \"Образование: мех-мат\"\nmetadata: \n  node_type: memory\n"
+          "  type: user\n  horizon: hot\n  domains: \n    - deep: nested\n  status: active\n"
+          "originSessionId: {session}\n---\nТело\n")
+
+
+class NestedHeader(unittest.TestCase):
+    """Claude Code writes type, horizon and status inside a `metadata:` block (peer session 2026-12-14-04)."""
+
+    def setUp(self):
+        import migrate_v1_to_v2 as mig
+        self.mig = mig
+
+    def test_nested_fields_are_read_and_the_top_level_returns_after_the_block(self):
+        fm, body = self.mig.split_frontmatter(NESTED.format(session=SESSION))
+        self.assertEqual((fm["type"], fm["horizon"], fm["status"]), ("user", "hot", "active"))
+        self.assertEqual(fm["originSessionId"], SESSION)
+        self.assertEqual(fm["description"], "Образование: мех-мат")
+        self.assertNotIn("deep", fm)
+        self.assertNotIn("metadata", fm)
+        self.assertEqual(body, "Тело\n")
+
+    def test_top_level_wins_and_the_difference_is_reported(self):
+        text = "---\nname: x\ndescription: d\ntype: feedback\nmetadata:\n  type: user\n  horizon: warm\n---\nb\n"
+        fm, _ = self.mig.split_frontmatter(text)
+        self.assertEqual((fm["type"], fm["horizon"]), ("feedback", "warm"))
+        self.assertEqual(self.mig.metadata_mismatch(text), ["type"])
+
+    def test_quoted_value_inside_the_block_keeps_its_meaning(self):
+        fm, _ = self.mig.split_frontmatter("---\nname: x\nmetadata:\n  type: \"project\"\n  wp: 'WP-1: b'\n---\n")
+        self.assertEqual((fm["type"], fm["wp"]), ("project", "WP-1: b"))
+
+    def test_only_listed_fields_come_from_the_block_and_an_empty_top_line_does_not_hide_them(self):
+        text = "---\ntype:\nmetadata:\n  type: user\n  name: чужое\n  description: чужое\n  delivery: managed\n---\n"
+        fm, _ = self.mig.split_frontmatter(text)
+        self.assertEqual(fm["type"], "user")
+        self.assertNotIn("name", fm)
+        self.assertNotIn("description", fm)
+        self.assertNotIn("delivery", fm)
+        self.assertEqual(self.mig.metadata_mismatch(text), [])
+
+    def test_header_without_the_block_reads_as_before(self):
+        fm, _ = self.mig.split_frontmatter("---\nname: x\ntype: lesson\n---\nb\n")
+        self.assertEqual(fm, {"name": "x", "type": "lesson"})
+
+
+INDEX = """# Оперативная память
+
+## Бот: деплой
+
+> **Pilot-First:** только на `pilot`.
+
+## Индекс
+
+> Шапка индекса.
+
+### 🔄 Активные РП
+- [routing-vocab.md](routing-vocab.md) — словарь
+
+### Feedback/Lessons — HOT
+- [lessons_a.md](lessons_a.md) — горячий урок
+
+### User (личный профиль)
+
+- [user_one.md](user_one.md) — профиль
+
+### Reference (внешние системы)
+- [ref_one.md](ref_one.md) — справка
+- [ref_two.md](ref_two.md) — ждёт · смежное [ref_one.md](ref_one.md)
+- [внешний](https://example.net/x.md) — ссылка без заметки
+"""
+
+
+class IndexPrune(unittest.TestCase):
+    def setUp(self):
+        import index_prune
+        self.ip = index_prune
+
+    def test_only_confirmed_unprotected_lines_leave_and_the_rest_stays_byte_for_byte(self):
+        everything = {"routing-vocab.md", "lessons_a.md", "user_one.md", "ref_one.md"}
+        new, removed, waiting = self.ip.plan(INDEX, everything)
+        self.assertEqual(sorted(removed), ["ref_one.md", "user_one.md"])
+        self.assertEqual(waiting, 1)  # ref_two.md is not confirmed, so its line waits
+        self.assertIn("- [routing-vocab.md](routing-vocab.md)", new)
+        self.assertIn("- [lessons_a.md](lessons_a.md)", new)
+        self.assertIn("- [ref_two.md]", new)
+        self.assertIn("(https://example.net/x.md)", new)
+        self.assertNotIn("### User", new)  # the heading went with its last line
+        self.assertTrue(new.startswith(INDEX.split("## Индекс")[0]))  # «Бот: деплой» untouched
+        self.assertIn("Осталось указателей: 1.", new)
+        self.assertEqual(new.count("pd-memory-sync:index"), 1)
+
+    def test_a_second_run_changes_nothing(self):
+        new, _, _ = self.ip.plan(INDEX, {"user_one.md", "ref_one.md"})
+        again, removed, _ = self.ip.plan(new, {"user_one.md", "ref_one.md"})
+        self.assertEqual((again, removed), (new, []))
+
+    def test_a_line_with_one_unconfirmed_link_stays(self):
+        new, removed, _ = self.ip.plan(INDEX, {"ref_two.md"})
+        self.assertEqual(removed, [])
+        self.assertIn("- [ref_two.md](ref_two.md) — ждёт · смежное [ref_one.md](ref_one.md)\n", new)
+
+    def test_a_link_with_a_path_or_another_form_keeps_the_line(self):
+        text = ("## Индекс\n### Project\n- [a](a.md#x) · [архив](archive/x.md)\n- [b](./b.md)\n"
+                "- [c](c.md \"заголовок\")\n- [d](<d e.md>)\n")
+        new, removed, remaining = self.ip.plan(text, {"a.md", "b.md", "c.md", "d e.md", "x.md"})
+        self.assertEqual(sorted(removed), ["c.md", "d e.md"])
+        self.assertIn("- [a](a.md#x) · [архив](archive/x.md)\n", new)
+        self.assertIn("- [b](./b.md)\n", new)
+        self.assertEqual(remaining, 2)
+        wiki = "## Индекс\n### Project\n- [a](a.md) — см. [[other_note]]\n"
+        self.assertEqual(self.ip.plan(wiki, {"a.md"})[1], [])
+        self.assertEqual(self.ip.plan(wiki, {"a.md", "other_note.md"})[1], ["a.md", "other_note.md"])
+
+    def test_headings_stay_unless_this_run_emptied_an_unprotected_one(self):
+        text = "## Индекс\n### Активные РП\n\n### Пустой с прошлого раза\n\n### Project\n- [p.md](p.md) — п\n\n## Дальше\n"
+        new, removed, _ = self.ip.plan(text, {"p.md"})
+        self.assertEqual(removed, ["p.md"])
+        self.assertIn("### Активные РП\n", new)
+        self.assertIn("### Пустой с прошлого раза\n", new)
+        self.assertNotIn("### Project", new)
+        self.assertTrue(new.endswith("## Дальше\n"))
+
+    def test_index_without_the_section_is_left_alone(self):
+        text = "# Память\n\n## Другое\n- [a.md](a.md)\n"
+        self.assertEqual(self.ip.plan(text, {"a.md"}), (text, [], 0))
+
+    def test_apply_backs_up_writes_and_refuses_when_the_file_changed_meanwhile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            index = Path(tmp) / "MEMORY.md"
+            index.write_text(INDEX, encoding="utf-8")
+            backups = Path(tmp) / "backup"
+            self.assertEqual(self.ip.apply(index, {"user_one.md"}, backups, True)[0], "dry-run")
+            self.assertEqual(index.read_text(encoding="utf-8"), INDEX)
+            status, removed, _ = self.ip.apply(index, {"user_one.md"}, backups, False)
+            self.assertEqual((status, removed), ("written", ["user_one.md"]))
+            [backup] = list(backups.iterdir())
+            self.assertEqual(backup.read_text(encoding="utf-8"), INDEX)
+            original = Path(tmp) / "orig"
+            original.write_text(INDEX, encoding="utf-8")
+            real_read = Path.read_bytes
+            calls = []
+
+            def agent_edits_between_reads(path):
+                data = real_read(path)
+                calls.append(path)
+                if path == original and len(calls) == 1:
+                    path.write_text(INDEX + "- [new.md](new.md) — от агента\n", encoding="utf-8")
+                return data
+            with unittest.mock.patch.object(Path, "read_bytes", agent_edits_between_reads):
+                status, _, _ = self.ip.apply(original, {"user_one.md"}, backups, False)
+            self.assertEqual(status, "changed-meanwhile")
+            self.assertTrue(original.read_text(encoding="utf-8").endswith("от агента\n"))
+            self.assertFalse(any(p.name.endswith(".prune") for p in Path(tmp).iterdir()))
+            link = Path(tmp) / "link.md"
+            link.symlink_to(original)
+            self.assertEqual(self.ip.apply(link, {"user_one.md"}, backups, False)[0], "symlink")
+            self.assertTrue(link.is_symlink())
+
+
+class SyncPrunesIndex(unittest.TestCase):
+    setUp, tearDown, write, sync, remote_notes = Sync.setUp, Sync.tearDown, Sync.write, Sync.sync, Sync.remote_notes
+
+    def test_pointer_of_a_sent_note_leaves_the_index_and_a_quarantined_one_waits(self):
+        (self.src / "user_profile.md").write_text(NESTED.format(session=SESSION).replace("user_background", "профиль"),
+                                                  encoding="utf-8")
+        self.write("feedback_mail.md", name="с адресом", body=f"Пишите {STRANGER}")
+        index = ("# Память\n\n## Индекс\n\n### User\n- [user_profile.md](user_profile.md) — профиль\n"
+                 "- [feedback_mail.md](feedback_mail.md) — в карантине\n")
+        (self.src / "MEMORY.md").write_text(index, encoding="utf-8")
+        dry = run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host", "test",
+                  "--state", self.state, "--canon-dir", self.canon, "--dry-run", "--prune-index", env=self.env)
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertEqual((self.src / "MEMORY.md").read_text(encoding="utf-8"), index)
+        dry_report = (self.state / "dry-run.md").read_text(encoding="utf-8")
+        self.assertIn("## index (1)\n- dry-run; remaining 2", dry_report)  # nothing confirmed before the first send
+        res = self.sync()  # switch off: the note is sent, the index is not touched
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        [note] = self.remote_notes()
+        self.assertIn("type: user", (self.r.path / note).read_text(encoding="utf-8"))
+        self.assertIn("horizon: warm", (self.r.path / note).read_text(encoding="utf-8"))  # never hot from a draft
+        self.assertEqual((self.src / "MEMORY.md").read_text(encoding="utf-8"), index)
+        switch = Path(self.tmp.name) / "no-prune-switch"
+        switch.write_text("", encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        after = (self.src / "MEMORY.md").read_text(encoding="utf-8")
+        self.assertNotIn("user_profile.md", after)
+        self.assertIn("feedback_mail.md", after)
+        self.assertIn("Осталось указателей: 1.", after)
+        report = (self.state / "last-run.md").read_text(encoding="utf-8")
+        self.assertIn("removed pointer: user_profile.md", report)
+
+    def test_a_draft_with_a_nested_type_links_to_a_note_sent_with_the_old_prefix_guess(self):
+        # Sent before nested headers were read: the type came from the file name prefix.
+        (self.src / "lessons_x.md").write_text("---\nname: урок\ndescription: d\nvalid_from: 2026-11-01\n---\nТело\n",
+                                               encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        self.assertIn("type: lesson", (self.r.path / note).read_text(encoding="utf-8"))
+        # Another machine without sync state: same draft, header now in Claude Code form.
+        (self.src / "lessons_x.md").write_text("---\nname: урок\ndescription: d\nmetadata:\n  type: feedback\n"
+                                               "  valid_from: 2026-11-01\n---\nТело\n", encoding="utf-8")
+        res = run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host", "other",
+                  "--state", Path(self.tmp.name) / "state-other", "--canon-dir", self.canon, env=self.env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        report = (Path(self.tmp.name) / "state-other" / "last-run.md").read_text(encoding="utf-8")
+        self.assertIn("## linked (1)", report)
+        self.assertIn("## conflict (0)", report)
+
+    def test_accepting_the_owner_version_keeps_a_nested_header_consistent(self):
+        (self.src / "lessons_n.md").write_text("---\nname: урок\ndescription: d\nmetadata:\n  type: feedback\n"
+                                               "  horizon: warm\n  valid_from: 2026-11-01\n---\nПервая\n",
+                                               encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        path = self.r.path / note
+        path.write_text(path.read_text(encoding="utf-8").replace("type: feedback", "type: lesson")
+                        .replace("Первая", "Правка владельца"), encoding="utf-8")
+        git(self.r.path, "add", note)
+        git(self.r.path, "commit", "-q", "--no-verify", "-m", "owner", env=self.env)
+        git(self.r.path, "push", "-q", "origin", "HEAD")
+        draft = self.src / "lessons_n.md"
+        draft.write_text(draft.read_text(encoding="utf-8").replace("Первая", "Вторая"), encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)  # conflict: changed in PD-memory
+        res = run(TOOLS / "sync_agent_memory.py", "--src", self.src, "--repo", self.r.path, "--host", "test",
+                  "--state", self.state, "--canon-dir", self.canon, "--accept-upstream", "lessons_n.md", env=self.env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        import migrate_v1_to_v2 as mig
+        accepted = draft.read_text(encoding="utf-8")
+        self.assertEqual(mig.metadata_mismatch(accepted), [])
+        self.assertIn("  type: lesson\n", accepted)
+        self.assertNotIn("\ntype:", accepted)
+        draft.write_text(accepted.replace("Правка владельца", "Третья"), encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertIn("Третья", path.read_text(encoding="utf-8"))
+        skipped = (self.state / "last-run.md").read_text(encoding="utf-8").split("## skipped")[1].split("## quarantine")[0]
+        self.assertNotIn("lessons_n.md", skipped)
+
+    def test_a_header_with_two_types_waits_for_the_human(self):
+        (self.src / "feedback_two.md").write_text("---\nname: п\ndescription: d\ntype: feedback\nmetadata:\n"
+                                                  "  type: user\n---\nТело\n", encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        self.assertEqual(self.remote_notes(), [])
+        self.assertIn("feedback_two.md: type differs", (self.state / "last-run.md").read_text(encoding="utf-8"))
+
+    def test_pointer_stays_when_the_note_changed_in_pd_memory(self):
+        self.write("feedback_ok.md", name="правило")
+        self.assertEqual(self.sync().returncode, 0)
+        [note] = self.remote_notes()
+        path = self.r.path / note
+        path.write_text(path.read_text(encoding="utf-8") + "правка владельца\n", encoding="utf-8")
+        import importlib
+        sam = importlib.import_module("sync_agent_memory")
+        args = type("A", (), {"host": "test", "src": self.src, "repo": self.r.path, "state": self.state,
+                              "owner_emails": Path("/nonexistent"), "dry_run": False})()
+        self.assertEqual(sam.Run(args).confirmed_notes(), set())
+
+    def test_pointer_stays_when_the_draft_changed_after_the_sync(self):
+        self.write("feedback_ok.md", name="правило")
+        (self.src / "MEMORY.md").write_text("## Индекс\n### Project\n- [feedback_ok.md](feedback_ok.md) — п\n",
+                                            encoding="utf-8")
+        self.assertEqual(self.sync().returncode, 0)
+        state = self.state / "state.csv"
+        with state.open(newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        rows[0]["src_sha"] = "0" * 64  # as if the draft changed after its version was sent
+        with state.open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+        import importlib
+        sam = importlib.import_module("sync_agent_memory")
+        args = type("A", (), {"host": "test", "src": self.src, "repo": self.r.path, "state": self.state,
+                              "owner_emails": Path("/nonexistent"), "dry_run": False})()
+        self.assertEqual(sam.Run(args).confirmed_notes(), set())
 
 
 if __name__ == "__main__":

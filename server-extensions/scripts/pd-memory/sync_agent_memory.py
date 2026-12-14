@@ -49,12 +49,17 @@ replaced draft is kept in the state folder (accepted-backup/), since the memory 
 has no history. A note removed or renamed in PD-memory is a conflict of its own kind:
 it is not accepted, the human restores the note or deletes the draft.
 
+Index pruning (--prune-index, or on a machine where ~/.config/iwe/pd-memory-prune-index exists;
+IWE_MEMORY_PRUNE_FILE names another switch file): after a completed run, pointers to notes confirmed
+in PD-memory by fresh hashes leave the `## Индекс` section of the agent's MEMORY.md (index_prune.py);
+the version read is kept in <state>/index-backup/ before the file is replaced.
+
 The machine label is kept in ~/.config/iwe/pd-memory-host (created from the network
 name on the first run), so a renamed machine keeps its own notes.
 
 Usage: sync_agent_memory.py --src DIR [--repo DIR] [--host NAME] [--state DIR]
                             [--canon-dir DIR] [--batch N] [--dry-run] [--once-a-day]
-                            [--agent NAME] [--wp REF]
+                            [--agent NAME] [--wp REF] [--prune-index]
                             [--accept-upstream NAME]... [--accept-upstream-all]
 Exit: 0 when the run completed (even with skipped notes) or another run holds the
 lock, 1 when it stopped or a conflict was not accepted.
@@ -78,6 +83,7 @@ import migrate_v1_to_v2 as mig  # noqa: E402
 import personal_scan  # noqa: E402
 import instruction_scan  # noqa: E402
 import provenance  # noqa: E402
+import index_prune  # noqa: E402
 
 INDEX_NAMES = {"MEMORY.md", "MEMORY-warm.md"}
 STATE_FIELDS = ["source", "src_sha", "id", "note_path", "note_sha", "adopted"]
@@ -205,8 +211,27 @@ def draft_from_note(draft_text: str, note_text: str) -> str:
         if found and re.match(r"\n[ \t]", header[found.end():]):
             # A value spread over several lines (description: >) cannot be replaced by one line safely.
             raise ValueError(f"draft field {key} spans several lines; edit the draft by hand")
-        header = pattern.sub(lambda _m: line, header, count=1) if found else f"{header}\n{line}"
+        if found:
+            header = pattern.sub(lambda _m: line, header, count=1)
+        else:
+            # A field the draft keeps inside `metadata:` is replaced there: a second, top-level copy
+            # would make the header disagree with itself (review by Fable, 2026-12-14).
+            nested = nested_field_line(header, key)
+            header = (header[:nested[0]] + nested[2] + line + header[nested[1]:]) if nested else f"{header}\n{line}"
     return f"---\n{header}\n---\n{note_body}"
+
+
+def nested_field_line(header: str, key: str) -> tuple[int, int, str] | None:
+    """(start, end, indent) of the line of key inside the `metadata:` block, as metadata_fields reads it."""
+    if key not in mig.NESTED_FIELDS:
+        return None
+    block = re.search(r"^metadata:[ \t]*\n((?:(?:[ \t]+.*|[ \t]*)(?:\n|$))*)", header, re.M)
+    if not block:
+        return None
+    found = re.search(rf"^([ \t]+){key}:.*$", block.group(1), re.M)
+    if not found:
+        return None
+    return block.start(1) + found.start(), block.start(1) + found.end(), found.group(1)
 
 
 def same_value(note_value: str, draft_value: str) -> bool:
@@ -215,10 +240,13 @@ def same_value(note_value: str, draft_value: str) -> bool:
     return note_value == draft_value or re.sub(r'\\(["\\])', r"\1", note_value) == draft_value
 
 
-def same_content(fields: dict, description: str, body: str, note_text: str) -> bool:
+def same_content(fields: dict, description: str, body: str, note_text: str, legacy_type: str | None = None) -> bool:
+    """legacy_type: the type a note got before nested headers were read (guessed from the file name);
+    a note sent then still equals its draft (review by Fable, peer session 2026-12-14-04)."""
     fm, note_body = mig.split_frontmatter(note_text)
     mine = {"name": fields["name"], "description": description, "type": fields["type"]}
-    return (all(same_value(fm.get(k, ""), mine[k]) for k in COMPARED_FIELDS)
+    same_type = fm.get("type", "") in {fields["type"], legacy_type}
+    return (same_type and all(same_value(fm.get(k, ""), mine[k]) for k in COMPARED_FIELDS if k != "type")
             and note_body.strip() == body.strip())
 
 
@@ -340,7 +368,7 @@ class Run:
         match = own[0] if own else candidates[0]
         row = {"source": key, "src_sha": sha(text), "id": match["id"], "note_path": match["note_path"],
                "note_sha": sha(match["text"]), "adopted": "" if own else "1"}
-        if same_content(fields, description, body, match["text"]):
+        if same_content(fields, description, body, match["text"], mig.prefix_type(path.name)):
             return ("link", None, None, row)
         # Without state nobody can tell whether the shared note was edited by another agent: the human decides.
         self.report["conflict"].append(f"{path.name} -> {match['note_path']}: differs from the note of {match['ref']}")
@@ -409,6 +437,14 @@ class Run:
         if reason:
             self.report["skipped"].append(f"{path.name}: {reason}")
             return None
+        mismatch = mig.metadata_mismatch(text)
+        if "type" in mismatch:
+            # The type routes the note: a header that disagrees with itself waits for the human.
+            self.report["skipped"].append(f"{path.name}: type differs at the top level and in metadata:")
+            return None
+        if mismatch:
+            self.report["warning"].append(f"{path.name}: top-level and metadata: differ in {', '.join(mismatch)}; "
+                                          "the top-level value is used")
         # Reported, not blocked: a note gets into every agent's core only when its owner makes it hot,
         # and the loader drops a hot line worded as a command anyway (WP-589 F29 D11).
         commanding = instruction_scan.findings(f"{fields['name']} {description}")
@@ -478,7 +514,7 @@ class Run:
 
     def attempt(self, canon: set[str]) -> tuple[str | None, bool]:
         """One pass over the memory folder. Returns (stop reason, push was rejected)."""
-        self.report = {"warning": self.warnings, "sent": [], "linked": [], "skipped": [], "quarantine": [],
+        self.report = {"warning": list(self.warnings), "sent": [], "linked": [], "skipped": [], "quarantine": [],
                        "conflict": [], "commanding": [], "provenance": []}
         self.conflicts = {}
         self.expected_head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
@@ -622,6 +658,40 @@ class Run:
         save_state(self.state_file, self.state)
         return None
 
+    def confirmed_notes(self) -> set[str]:
+        """Draft file names whose note is confirmed in PD-memory right now, by fresh hashes.
+
+        Not taken from the state alone (peer session 2026-12-14-04): the draft still hashes to the
+        version this host sent or linked, and the note exists and hashes to what was sent or linked.
+        A changed draft or a note changed by its owner keeps its pointer until the next sync settles it.
+        """
+        prefix = f"{self.args.host}:"
+        names = set()
+        for source, row in self.state.items():
+            if not source.startswith(prefix) or not row.get("note_path") or not row.get("note_sha"):
+                continue
+            name = source[len(prefix):]
+            draft, note = self.args.src / name, self.repo / row["note_path"]
+            if not (draft.is_file() and note.is_file()):
+                continue
+            if (sha(draft.read_text(encoding="utf-8", errors="replace")) == row["src_sha"]
+                    and sha(note.read_text(encoding="utf-8")) == row["note_sha"]):
+                names.add(name)
+        return names
+
+    def prune_index(self) -> None:
+        """Remove pointers to confirmed notes from the agent's own index (index_prune.py)."""
+        index = self.args.src / "MEMORY.md"
+        if not index.is_file():
+            return
+        try:
+            status, removed, remaining = index_prune.apply(index, self.confirmed_notes(),
+                                                         self.args.state / "index-backup", self.args.dry_run)
+        except (OSError, UnicodeDecodeError) as exc:
+            self.report["index"] = [f"not pruned ({type(exc).__name__}); notes are unaffected"]
+            return
+        self.report["index"] = [f"{status}; remaining {remaining}"] + [f"removed pointer: {n}" for n in removed]
+
     def write_report(self, stop: str | None) -> None:
         mode = " (dry run, nothing written)" if self.args.dry_run else ""
         lines = [f"# PD-memory sync {self.args.host} {dt.datetime.now().isoformat(timespec='seconds')}{mode}",
@@ -654,6 +724,9 @@ def main() -> int:
                     default=Path(os.environ.get("IWE_MEMORY_OWNER_EMAILS", Path.home() / ".config/iwe/owner-emails")))
     ap.add_argument("--batch", type=int, default=100)
     ap.add_argument("--dry-run", action="store_true", help="report what would happen, write nothing")
+    ap.add_argument("--prune-index", action="store_true",
+                    help="remove pointers to confirmed notes from the agent's MEMORY.md (also switched on "
+                         "per machine by ~/.config/iwe/pd-memory-prune-index)")
     ap.add_argument("--once-a-day", action="store_true")
     ap.add_argument("--lock-wait", type=float, default=30.0, help="seconds to wait for the clone lock")
     args = ap.parse_args()
@@ -682,9 +755,17 @@ def main() -> int:
         return sync_main(run)
 
 
+def prune_enabled(args) -> bool:
+    """Pruning runs only where the machine owner switched it on (a file), or when asked explicitly."""
+    switch = Path(os.environ.get("IWE_MEMORY_PRUNE_FILE", Path.home() / ".config" / "iwe" / "pd-memory-prune-index"))
+    return args.prune_index or switch.is_file()
+
+
 def sync_main(run: Run) -> int:
     try:
         stop = run.execute()
+        if not stop and prune_enabled(run.args):
+            run.prune_index()
     except subprocess.CalledProcessError as exc:
         # A failed call must still leave a report; the day mark is not set, so the next start retries.
         what = " ".join(Path(str(c)).name for c in exc.cmd[:5] if not str(c).startswith("-C"))

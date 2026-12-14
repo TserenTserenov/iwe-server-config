@@ -41,9 +41,11 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+import phase_status  # noqa: E402 — lib path set above
+
 ENTRY_RE = re.compile(r"^## (И-\d+) · .* · новое$")
 SUMMARY_PREFIXES = ("Просьба: ", "Выжимка: ")
-PHASE_RE = re.compile(r"^  (Ф\d+): *([^\s#]+)")
 SUMMARY_LIMIT = 140
 PHASE_LIMIT = 12
 HANDOFF_LINE_LIMIT = 6
@@ -99,20 +101,44 @@ def new_entries(mailbox):
 
 
 def phase_statuses(card):
-    """{"ФN": status} from the card's top-level `phases:` mapping (last key wins)."""
-    statuses = {}
-    inside = False
-    for line in card.splitlines():
-        if line.startswith("phases:"):
-            inside = True
-            continue
-        if inside:
-            if line and not line.startswith(" "):
-                break
-            match = PHASE_RE.match(line)
-            if match:
-                statuses[match.group(1)] = match.group(2)
-    return statuses
+    """{"ФN": status} of the card's `phases:` block; empty when nothing could be read.
+
+    The shared parser reads both shapes (map and `- id:` list). A parser of its
+    own here read only the map one, so for a list card the opening claimed that
+    nothing had changed (WP-262, 14.12).
+    """
+    return phase_status.parse_phases(phase_status.frontmatter_lines(card)) or {}
+
+
+def phases_block(card):
+    """Lines of the card's `phases:` block as written; [] when there is none."""
+    lines = phase_status.frontmatter_lines(card)
+    start = next((i for i, line in enumerate(lines) if re.match(r"phases:\s*(?:#.*)?$", line)), None)
+    if start is None:
+        return []
+    block = []
+    for line in lines[start + 1:]:
+        if line.strip() and not (line[0].isspace() or line.startswith(("-", "#"))):
+            break
+        block.append(line)
+    return block
+
+
+def phase_entry_count(card):
+    """Entries written in the `phases:` block, read or not: its lines at the first indent."""
+    entries = [line for line in phases_block(card) if line.strip() and not line.lstrip().startswith("#")]
+    indents = [len(line) - len(line.lstrip()) for line in entries]
+    return indents.count(indents[0]) if indents else 0
+
+
+def unread_phases(card):
+    """Why the card's phase statuses cannot be compared, or None when all were read."""
+    read, written = len(phase_statuses(card)), phase_entry_count(card)
+    if not read:
+        return "списка фаз в шапке карточки нет или он не прочитан"
+    if read < written:
+        return f"список фаз в шапке карточки прочитан не полностью ({read} из {written})"
+    return None
 
 
 def card_changes(gov, wp, last_session):
@@ -133,6 +159,9 @@ def card_changes(gov, wp, last_session):
     base = git_show(gov, f"{base_rev}:{path}") if base_rev else None
     if base is None:
         return [f"карточки до {last_session} нет — сравнение фаз не сделано"]
+    problem = unread_phases(current) or unread_phases(base)
+    if problem:
+        return [f"{problem} — сравнение с {last_session} не сделано; прочитай «Осталось» карточки"]
     before, after = phase_statuses(base), phase_statuses(current)
     changes = []
     for phase, status in after.items():
@@ -141,8 +170,13 @@ def card_changes(gov, wp, last_session):
             changes.append(f"{phase}: новая ({status})")
         elif old != status:
             changes.append(f"{phase}: {old} → {status}")
+    changes += [f"{phase}: убрана из списка" for phase in before if phase not in after]
     if not changes:
-        return [f"статусы фаз с {last_session} не менялись; прочитай «Осталось» карточки"]
+        # "Unchanged" is claimed only for an untouched block: no parser reads every shape.
+        if phases_block(base) == phases_block(current):
+            return [f"статусы фаз с {last_session} не менялись; прочитай «Осталось» карточки"]
+        return [f"смен статуса прочитанных фаз с {last_session} не видно, но список фаз в шапке правили — "
+                "прочитай «Осталось» карточки"]
     if len(changes) > PHASE_LIMIT:
         rest = len(changes) - PHASE_LIMIT
         changes = changes[:PHASE_LIMIT] + [f"и ещё {rest}"]

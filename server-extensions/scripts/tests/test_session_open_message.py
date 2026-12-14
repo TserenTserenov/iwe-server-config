@@ -250,6 +250,89 @@ class RenderHandoff(unittest.TestCase):
         self.assertIn("- журнала прошлой сессии этого РП с итогом за два месяца нет", out)
 
 
+class CardChanges(unittest.TestCase):
+    """Phase changes since the previous session, for both shapes of `phases:`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.gov = self.tmp.name
+        self.git("init", "-q")
+
+    def git(self, *args, date=None):
+        env = dict(os.environ)
+        if date:
+            env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        subprocess.run(["git", "-C", self.gov, "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                       check=True, capture_output=True, env=env)
+
+    def publish(self, phases, date):
+        card = Path(self.gov) / "inbox" / "WP-262" / "WP-262.md"
+        card.parent.mkdir(parents=True, exist_ok=True)
+        card.write_text(f"---\nwp: 262\n{phases}inbox: INBOX.md\n---\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "card", date=date)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def changes(self):
+        return som.card_changes(self.gov, "WP-262", "2026-12-13")
+
+    def test_new_phase_in_a_list_card_is_named(self):
+        listed = 'phases:\n  - id: Ф3а\n    title: "a"\n    status: done\n'
+        self.publish(listed, "2026-12-12T10:00:00")
+        self.publish(listed + '  - id: Ф13\n    title: "b"\n    status: pending\n', "2026-12-14T08:00:00")
+        self.assertEqual(self.changes(), ["Ф13: новая (pending)"])
+
+    def test_status_change_in_a_map_card_is_named(self):
+        self.publish("phases:\n  Ф4: in_progress\n", "2026-12-12T10:00:00")
+        self.publish("phases:\n  Ф4: done\n", "2026-12-14T08:00:00")
+        self.assertEqual(self.changes(), ["Ф4: in_progress → done"])
+
+    def test_same_statuses_are_reported_as_unchanged(self):
+        self.publish("phases:\n  - id: Ф4\n    status: pending\n", "2026-12-12T10:00:00")
+        self.assertEqual(self.changes(), ["статусы фаз с 2026-12-13 не менялись; прочитай «Осталось» карточки"])
+
+    def test_unreadable_phase_list_is_not_called_unchanged(self):
+        self.publish("phases:\n  first: something\n", "2026-12-12T10:00:00")
+        [line] = self.changes()
+        self.assertIn("не прочитан", line)
+        self.assertNotIn("не менялись", line)
+
+    def test_removed_phase_is_named(self):
+        self.publish("phases:\n  Ф4: done\n  Ф5: pending\n", "2026-12-12T10:00:00")
+        self.publish("phases:\n  Ф4: done\n", "2026-12-14T08:00:00")
+        self.assertEqual(self.changes(), ["Ф5: убрана из списка"])
+
+    def test_partly_read_list_is_not_called_unchanged(self):
+        read = "phases:\n  - id: Ф4\n    status: pending\n"
+        for unread in ("  - id: Ф13\n    title: no status\n",
+                       "  - title: id is second\n    id: Ф13\n    status: pending\n"):
+            with self.subTest(unread=unread):
+                self.publish(read, "2026-12-12T10:00:00")
+                self.publish(read + unread, "2026-12-14T08:00:00")
+                [line] = self.changes()
+                self.assertIn("не полностью (1 из 2)", line)
+
+    def test_edited_list_with_equal_statuses_is_not_called_unchanged(self):
+        nested = ("phases:\n  - id: Ф3\n    status: pending\n    acceptance:\n      status: done\n"
+                  "    sub:\n      - id: Ф3.1\n        status: pending\n")
+        for edit in (nested + "  - id: Ф13\n    title: no status\n",
+                     nested.replace("    status: pending\n    acceptance", "    status: done\n    acceptance")):
+            with self.subTest(edit=edit):
+                self.publish(nested, "2026-12-12T10:00:00")
+                self.publish(edit, "2026-12-14T08:00:00")
+                [line] = self.changes()
+                self.assertIn("список фаз в шапке правили", line)
+                self.assertNotIn("не менялись", line)
+
+    def test_card_without_a_phase_list_is_not_called_unchanged(self):
+        self.publish("", "2026-12-12T10:00:00")
+        [line] = self.changes()
+        self.assertIn("списка фаз", line)
+        self.assertNotIn("не менялись", line)
+
+
 class MacOnlyWarning(unittest.TestCase):
     def lines(self, platform):
         opts = mock.Mock(gov="/nonexistent", wp="WP-262", sessions_dir="", journal="")

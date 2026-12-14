@@ -59,12 +59,66 @@ def scalar(raw: str) -> str:
     return value
 
 
+FIELD_LINE = re.compile(r"^([A-Za-z_]+):[ \t]*(.*)$")
+# Fields read from a nested `metadata:` block (peer session 2026-12-14-04, review by Fable).
+NESTED_FIELDS = {"type", "horizon", "status", "valid_from", "domains", "originSessionId", "wp"}
+
+
+def metadata_fields(header: str) -> dict:
+    """Listed scalar children of a top-level `metadata:` block, the header form Claude Code writes.
+
+    Read narrowly, without a YAML library: only NESTED_FIELDS, only lines with the indent of
+    the first child, up to the next top-level key; comments, list items and deeper structures
+    are skipped. Name, description and delivery are never taken from the block.
+    """
+    fields: dict = {}
+    indent = None
+    inside = False
+    for line in header.split("\n"):
+        if not inside:
+            inside = line.rstrip() == "metadata:"
+            continue
+        stripped = line.lstrip(" ")
+        if not stripped.strip() or stripped.startswith("#"):
+            continue
+        depth = len(line) - len(stripped)
+        if depth == 0:
+            break
+        if indent is None:
+            indent = depth
+        if depth != indent or stripped.startswith("- "):
+            continue
+        m = FIELD_LINE.match(stripped.rstrip())
+        if m and m.group(1) in NESTED_FIELDS and m.group(2):
+            fields.setdefault(m.group(1), scalar(m.group(2)))
+    return fields
+
+
+def header_fields(header: str) -> tuple[dict, dict]:
+    """(top-level fields, nested metadata fields) of a frontmatter block."""
+    top = {key: scalar(value) for key, value in re.findall(r"^([A-Za-z_]+):[ \t]*(.*)$", header, re.M)}
+    if top.get("metadata") == "":
+        del top["metadata"]  # the block opener, not a value
+    return top, metadata_fields(header)
+
+
 def split_frontmatter(text: str) -> tuple[dict, str]:
+    """Header fields and body. A top-level field wins over the same field inside `metadata:`."""
     m = re.match(r"^---\n(.*?)\n---\n?", text, re.S)
     if not m:
         return {}, text
-    fields = {key: scalar(value) for key, value in re.findall(r"^([A-Za-z_]+):[ \t]*(.*)$", m.group(1), re.M)}
-    return fields, text[m.end():]
+    top, nested = header_fields(m.group(1))
+    # An empty top-level line does not hide a nested value.
+    return {**nested, **{k: v for k, v in top.items() if v or k not in nested}}, text[m.end():]
+
+
+def metadata_mismatch(text: str) -> list[str]:
+    """Fields given both at the top level and inside `metadata:` with different values."""
+    m = re.match(r"^---\n(.*?)\n---\n?", text, re.S)
+    if not m:
+        return []
+    top, nested = header_fields(m.group(1))
+    return sorted(k for k in nested if top.get(k) and top[k] != nested[k])
 
 
 def first_commit_date(path: Path) -> str | None:
@@ -72,6 +126,11 @@ def first_commit_date(path: Path) -> str | None:
                           "--format=%as", "--", path.name], capture_output=True, text=True)
     dates = out.stdout.split()
     return dates[-1] if dates else None
+
+
+def prefix_type(file_name: str) -> str | None:
+    """The type a note had before its header was read: guessed from the file name prefix."""
+    return {"lessons": "lesson", "lesson": "lesson", "feedback": "feedback"}.get(file_name.split("_", 1)[0])
 
 
 def derive(path: Path, fm: dict) -> tuple[dict, list[str]]:
@@ -82,8 +141,7 @@ def derive(path: Path, fm: dict) -> tuple[dict, list[str]]:
         notes.append("name<-filename")
     ntype = fm.get("type")
     if ntype not in TYPES:
-        prefix = path.name.split("_", 1)[0]
-        guessed = {"lessons": "lesson", "lesson": "lesson", "feedback": "feedback"}.get(prefix)
+        guessed = prefix_type(path.name)
         if guessed is None:
             raise ValueError(f"type unknown ({ntype or 'missing'})")
         notes.append(f"type<-prefix:{guessed}" + (f" (was {ntype})" if ntype else ""))
