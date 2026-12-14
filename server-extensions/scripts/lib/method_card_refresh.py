@@ -595,13 +595,16 @@ def update_header(header: dict, *, commit: str, name_ru: str, summary: str, toda
     """Header fields the program owns; the model never touches the header. Empty name_ru keeps title.ru."""
     result = copy.deepcopy(header)
     origin, edition = result.get("origin"), result.get("edition")
-    if not isinstance(origin, dict) or not isinstance(origin.get("url"), str) or not isinstance(edition, dict):
+    if not isinstance(origin, dict) or not isinstance(edition, dict):
         raise RefreshError("origin or edition has an unexpected shape")
-    url_match = URL_SHA_RE.match(origin["url"])
-    if not url_match:
-        raise RefreshError("origin.url has no /blob/<sha>/ part to update")
     origin["commit"] = commit
-    origin["url"] = f"{url_match.group(1)}{commit}{url_match.group(2)}"
+    if "url" in origin:  # cards may carry no public link to the original
+        if not isinstance(origin["url"], str):
+            raise RefreshError("origin.url is not a string")
+        url_match = URL_SHA_RE.match(origin["url"])
+        if not url_match:
+            raise RefreshError("origin.url has no /blob/<sha>/ part to update")
+        origin["url"] = f"{url_match.group(1)}{commit}{url_match.group(2)}"
     version = VERSION_RE.match(str(result.get("card_version", "")))
     if not version:
         raise RefreshError(f"card_version {result.get('card_version')!r} is not x.y.z")

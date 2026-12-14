@@ -280,6 +280,15 @@ class EditTests(unittest.TestCase):
         with self.assertRaises(mcr.RefreshError):
             mcr.update_header(card.header, commit="c" * 40, name_ru="", summary="s", today=TODAY)
 
+    def test_header_update_without_origin_url(self):
+        card = mcr.parse_card(make_card_text("a" * 40), "x")
+        del card.header["origin"]["url"]
+        sha = "c" * 40
+        header = mcr.update_header(card.header, commit=sha, name_ru="", summary="s", today=TODAY)
+        self.assertEqual(header["origin"]["commit"], sha)
+        self.assertNotIn("url", header["origin"])
+        self.assertEqual(header["card_version"], "0.1.1")
+
     def test_name_ru_only_when_r(self):
         self.assertEqual(mcr.changed_name_ru(SOURCE_V1, SOURCE_V2), "Метод первый")
         self.assertEqual(mcr.changed_name_ru(SOURCE_V1, SOURCE_V1.replace("проверить", "проверить дважды")), "")
