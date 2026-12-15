@@ -175,9 +175,57 @@ fi
 # "unknown, could not verify" — the opposite of what this tool ever wants to
 # assume for a mutation it initiates unattended.
 is_clean() {
-  local status_output
-  status_output=$(git status --porcelain 2>/dev/null) || return 1
-  [ -z "$status_output" ]
+  local status_file entry rc=0
+  status_file=$(mktemp "${TMPDIR:-/tmp}/canon-refresh-clean.XXXXXX") || return 1
+  # --untracked-files=normal: a user's status.showUntrackedFiles=no must not hide stray files.
+  if ! git status --porcelain=v1 -z --untracked-files=normal > "$status_file" 2>/dev/null; then
+    rm -f "$status_file"
+    return 1
+  fi
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      '?? '*) is_nested_repository "${entry#?? }" && continue ;;
+    esac
+    rc=1
+    break
+  done < "$status_file"
+  rm -f "$status_file"
+  return "$rc"
+}
+
+# is_nested_repository <untracked status path>
+# A separate repository cloned inside this checkout (its own .git) is not a change of the
+# checkout. Until someone lists it in .gitignore, git shows it as one untracked "name/"
+# entry, and that manual step kept being missed (it-meetings 08.11, DS-iwe-releases 17.11,
+# DS-security 15.12), freezing the root fast-forward. It counts as clean only when the path
+# is the top of its own repository (not a symlink, not a folder with a stray .git) and
+# origin/$BRANCH tracks nothing at or under it, compared case- and normalization-insensitively
+# (the Mac file system folds both) and including submodule entries: otherwise the merge
+# would write into the separate repository.
+is_nested_repository() {
+  local path=${1%/} top
+  [ -n "$path" ] && [ -d "$path" ] && [ ! -L "$path" ] && [ -e "$path/.git" ] || return 1
+  top=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null) || return 1
+  # Same directory on disk, not the same string: git and the file system may spell a
+  # non-ASCII name in different Unicode forms.
+  [ "$top" -ef "$path" ] || return 1
+  ! origin_tracks_path "$path"
+}
+
+# origin_tracks_path <path>: true when origin/$BRANCH has an entry at or under <path>, or when
+# that cannot be decided (fail-closed: an unknown answer must not let the merge proceed).
+origin_tracks_path() {
+  git ls-tree -r --full-tree --name-only -z "origin/$BRANCH" 2>/dev/null | python3 -c '
+import os, sys, unicodedata
+def key(text):
+    return unicodedata.normalize("NFC", text).casefold()
+want = key(os.fsencode(sys.argv[1]).decode("utf-8", "surrogateescape"))
+names = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
+sys.exit(0 if any(key(n) == want or key(n).startswith(want + "/") for n in names if n) else 1)
+' "$1"
+  local status=("${PIPESTATUS[@]}")
+  [ "${status[0]}" -eq 0 ] && [ "${status[1]}" -eq 1 ] && return 1
+  return 0
 }
 
 # automation_mirror_snapshot <automation-name> <remote-oid>
@@ -511,7 +559,8 @@ if ! is_clean; then
   exit 1
 fi
 
-if ! git merge --ff-only -q "origin/$BRANCH" 2>&1; then
+# The proven commit, not the name: a concurrent fetch may move origin/$BRANCH meanwhile.
+if ! git merge --ff-only -q "$REMOTE_OID" 2>&1; then
   echo "canon-refresh: fast-forward failed despite proven ancestry — investigate manually" >&2
   exit 1
 fi

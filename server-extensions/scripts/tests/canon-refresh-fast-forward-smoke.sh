@@ -610,4 +610,123 @@ assert_eq "case25 HEAD unchanged" "$PRE25_HEAD" "$("$REAL_GIT" -C "$CLONE25" rev
 assert_eq "case25 local draft kept" "local draft, never pushed" "$(cat "$CLONE25/inbox/WP-5001.md")"
 assert_contains "case25 draft still staged" "$("$REAL_GIT" -C "$CLONE25" diff --cached --name-only)" "inbox/WP-5001.md"
 
-echo "PASS: canon-refresh-fast-forward-smoke.sh (25 scenarios)"
+# entries_besides_git <dir>: names of the folder's own entries other than .git, sorted.
+entries_besides_git() {
+  find "$1" -mindepth 1 -maxdepth 1 ! -name .git -exec basename {} \; | sort
+}
+
+# --- Scenario 26: a separate repository cloned inside, not in .gitignore -> fast-forwards,
+# the nested repository untouched (DS-security, 15.12: one "?? DS-security/" froze the root).
+new_origin_and_clone case26 >/dev/null
+CLONE26="$TEST_ROOT/case26-clone"
+SEED26="$TEST_ROOT/case26-seed"
+"$REAL_GIT" init -q "$CLONE26/nested-repo"
+printf 'own work\n' > "$CLONE26/nested-repo/notes.md"
+advance_origin "$SEED26" "second"
+REMOTE_HEAD26=$("$REAL_GIT" -C "$SEED26" rev-parse HEAD)
+out26=$(bash "$SCRIPT" "$CLONE26" main 2>&1)
+assert_contains "case26 diagnostic" "$out26" "fast-forwarded"
+assert_eq "case26 HEAD advanced" "$REMOTE_HEAD26" "$("$REAL_GIT" -C "$CLONE26" rev-parse HEAD)"
+assert_eq "case26 nested repository untouched" "own work" "$(cat "$CLONE26/nested-repo/notes.md")"
+assert_eq "case26 nothing written into it" "notes.md" "$(entries_besides_git "$CLONE26/nested-repo")"
+
+# --- Scenario 27: origin starts tracking the nested repository's path -> it counts as dirt,
+# nothing is touched (the merge would write into the separate repository).
+new_origin_and_clone case27 >/dev/null
+CLONE27="$TEST_ROOT/case27-clone"
+SEED27="$TEST_ROOT/case27-seed"
+"$REAL_GIT" init -q "$CLONE27/nested-repo"
+mkdir -p "$SEED27/nested-repo"
+printf 'tracked upstream\n' > "$SEED27/nested-repo/file.txt"
+"$REAL_GIT" -C "$SEED27" add nested-repo/file.txt
+"$REAL_GIT" -C "$SEED27" commit -qm "track nested-repo path"
+"$REAL_GIT" -C "$SEED27" push -q
+"$REAL_GIT" -C "$CLONE27" fetch -q origin
+PRE27_HEAD=$("$REAL_GIT" -C "$CLONE27" rev-parse HEAD)
+out27=$(bash "$SCRIPT" "$CLONE27" main 2>&1)
+assert_contains "case27 diagnostic" "$out27" "tree not clean"
+assert_eq "case27 HEAD unchanged" "$PRE27_HEAD" "$("$REAL_GIT" -C "$CLONE27" rev-parse HEAD)"
+
+# --- Scenarios 28-31: untracked entries that are not a separate repository's top still block.
+# refuses_untouched <case> <description>: origin advances, the clone must stay where it was.
+refuses_untouched() {
+  local name="$1" what="$2" clone seed pre out
+  clone="$TEST_ROOT/$name-clone"
+  seed="$TEST_ROOT/$name-seed"
+  advance_origin "$seed" "second"
+  pre=$("$REAL_GIT" -C "$clone" rev-parse HEAD)
+  out=$(bash "$SCRIPT" "$clone" main 2>&1)
+  assert_contains "$name $what diagnostic" "$out" "tree not clean"
+  assert_eq "$name $what HEAD unchanged" "$pre" "$("$REAL_GIT" -C "$clone" rev-parse HEAD)"
+}
+new_origin_and_clone case28 >/dev/null
+mkdir -p "$TEST_ROOT/case28-clone/plain-dir" && printf 'x\n' > "$TEST_ROOT/case28-clone/plain-dir/f"
+refuses_untouched case28 "plain untracked folder"
+new_origin_and_clone case29 >/dev/null
+"$REAL_GIT" init -q "$TEST_ROOT/case29-elsewhere"
+ln -s "$TEST_ROOT/case29-elsewhere" "$TEST_ROOT/case29-clone/linked-repo"
+refuses_untouched case29 "symlink to a repository"
+new_origin_and_clone case30 >/dev/null
+"$REAL_GIT" init -q "$TEST_ROOT/case30-clone/nested-repo"
+printf 'stray\n' > "$TEST_ROOT/case30-clone/stray.txt"
+refuses_untouched case30 "nested repository next to a stray file"
+new_origin_and_clone case31 >/dev/null
+mkdir -p "$TEST_ROOT/case31-clone/fake-repo/.git" && printf 'x\n' > "$TEST_ROOT/case31-clone/fake-repo/f"
+refuses_untouched case31 "folder with an empty .git"
+
+# --- Scenarios 32-33: origin occupies the nested repository's path in a way an exact-name
+# object lookup misses -> refuses, nothing written into the nested repository.
+# 32: the path differs only in letter case (the Mac file system folds case);
+# 33: the path is a submodule entry (its commit object is absent from this repository).
+occupied_refuses() {
+  local name="$1" what="$2" clone pre out
+  clone="$TEST_ROOT/$name-clone"
+  "$REAL_GIT" -C "$clone" fetch -q origin
+  pre=$("$REAL_GIT" -C "$clone" rev-parse HEAD)
+  out=$(bash "$SCRIPT" "$clone" main 2>&1)
+  assert_contains "$name $what diagnostic" "$out" "tree not clean"
+  assert_eq "$name $what HEAD unchanged" "$pre" "$("$REAL_GIT" -C "$clone" rev-parse HEAD)"
+  assert_eq "$name $what nothing written into it" "" "$(entries_besides_git "$clone/nested-repo")"
+}
+new_origin_and_clone case32 >/dev/null
+"$REAL_GIT" init -q "$TEST_ROOT/case32-clone/nested-repo"
+mkdir -p "$TEST_ROOT/case32-seed/Nested-Repo"
+printf 'upstream\n' > "$TEST_ROOT/case32-seed/Nested-Repo/file.txt"
+"$REAL_GIT" -C "$TEST_ROOT/case32-seed" add Nested-Repo/file.txt
+"$REAL_GIT" -C "$TEST_ROOT/case32-seed" commit -qm "track Nested-Repo"
+"$REAL_GIT" -C "$TEST_ROOT/case32-seed" push -q
+occupied_refuses case32 "case-differing path"
+new_origin_and_clone case33 >/dev/null
+"$REAL_GIT" init -q "$TEST_ROOT/case33-clone/nested-repo"
+SEED33="$TEST_ROOT/case33-seed"
+"$REAL_GIT" -C "$SEED33" update-index --add --cacheinfo "160000,$("$REAL_GIT" -C "$SEED33" rev-parse HEAD),nested-repo"
+"$REAL_GIT" -C "$SEED33" commit -qm "submodule entry at nested-repo"
+"$REAL_GIT" -C "$SEED33" push -q
+occupied_refuses case33 "submodule entry"
+
+# --- Scenario 34: a user's status.showUntrackedFiles=no does not hide a stray file.
+new_origin_and_clone case34 >/dev/null
+"$REAL_GIT" -C "$TEST_ROOT/case34-clone" config status.showUntrackedFiles no
+printf 'stray\n' > "$TEST_ROOT/case34-clone/stray.txt"
+refuses_untouched case34 "stray file hidden by status config"
+
+# --- Scenario 35: origin tracks the nested repository's name in another Unicode form
+# (decomposed "й"); the Mac file system treats both forms as one folder -> refuses.
+new_origin_and_clone case35 >/dev/null
+NAME35_NFC=$(printf 'r\xd0\xb9')
+NAME35_NFD=$(printf 'r\xd0\xb8\xcc\x86')
+"$REAL_GIT" init -q "$TEST_ROOT/case35-clone/$NAME35_NFC"
+SEED35="$TEST_ROOT/case35-seed"
+BLOB35=$(printf 'upstream\n' | "$REAL_GIT" -C "$SEED35" hash-object -w --stdin)
+# The Mac git precomposes command-line paths; keep the decomposed spelling in the tree.
+"$REAL_GIT" -c core.precomposeunicode=false -C "$SEED35" update-index --add --cacheinfo "100644,$BLOB35,$NAME35_NFD/file.txt"
+"$REAL_GIT" -C "$SEED35" commit -qm "track decomposed name"
+"$REAL_GIT" -C "$SEED35" push -q
+"$REAL_GIT" -C "$TEST_ROOT/case35-clone" fetch -q origin
+PRE35=$("$REAL_GIT" -C "$TEST_ROOT/case35-clone" rev-parse HEAD)
+out35=$(bash "$SCRIPT" "$TEST_ROOT/case35-clone" main 2>&1)
+assert_contains "case35 diagnostic" "$out35" "tree not clean"
+assert_eq "case35 HEAD unchanged" "$PRE35" "$("$REAL_GIT" -C "$TEST_ROOT/case35-clone" rev-parse HEAD)"
+assert_eq "case35 nothing written into it" "" "$(entries_besides_git "$TEST_ROOT/case35-clone/$NAME35_NFC")"
+
+echo "PASS: canon-refresh-fast-forward-smoke.sh (35 scenarios)"
