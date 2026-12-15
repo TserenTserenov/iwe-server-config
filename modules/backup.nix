@@ -23,7 +23,18 @@
 # regex `neon.tech/` и Railway-запись не учитывает — покрытие Railway проверяется только
 # общим fail_count/heartbeat, не отдельной строкой в отчёте SC4.
 #
-# Связь: WP-138 Ф2, WP-7 Ф-Backup-Resilience-Audit.
+# WP-554 (15.12.2026): из дампа исключены ДАННЫЕ трёх таблиц индекса личной базы знаний
+# (knowledge.documents с векторами, knowledge.file_index_status, knowledge.reindex_jobs);
+# структура таблиц в дампе остаётся. Причина: это производные данные, источник — GitHub
+# человека, индекс строится заново (reindex). Человек вправе удалить свои данные сразу и
+# везде, а из цельной выгрузки точечно строки не убрать; пока такие таблицы лежали в
+# выгрузках, удалённое хранилось в копиях до 12 месяцев (правила restic-prune ниже).
+# Цена: после восстановления из копии индекс пуст, нужна переиндексация источников.
+# Таблица user_sources (имена подключённых репозиториев, без содержимого) остаётся в
+# дампе: по ней при восстановлении понятно, что переиндексировать.
+# Паттерн без совпадений в других базах pg_dump не считает ошибкой.
+#
+# Связь: WP-138 Ф2, WP-7 Ф-Backup-Resilience-Audit, WP-554.
 
 { config, lib, pkgs, ... }:
 
@@ -49,6 +60,9 @@ let
           --format=custom \
           --compress=0 \
           --no-password \
+          --exclude-table-data='knowledge.documents' \
+          --exclude-table-data='knowledge.file_index_status' \
+          --exclude-table-data='knowledge.reindex_jobs' \
           "$url" \
           > /tmp/restic-neon/"$dbname".dump 2>/tmp/restic-neon/"$dbname".err; then
         echo "  OK: $dbname"
