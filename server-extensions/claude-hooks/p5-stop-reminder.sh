@@ -50,13 +50,16 @@ if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
 fi
 
 # Найти номер последней строки с user-сообщением. Всё после неё — текущий ход.
-# Используем nl для нумерации строк, фильтруем те, которые валидно парсятся в
-# {role|type: "user"} через jq.
+# awk numbers the lines, one jq pass parses them: a jq process per line made this
+# hook take 26 s on a 7.9k-line transcript, growing with the session toward the
+# 60 s Stop-hook timeout (WP-592, 15.12.2026). Lines that are not JSON objects are
+# skipped, as before.
 LAST_USER_LINE_NUM=$(awk '{print NR"\t"$0}' "$TRANSCRIPT_PATH" 2>/dev/null \
-  | while IFS=$'\t' read -r ln content; do
-      role=$(printf '%s' "$content" | jq -r '.role // .type // empty' 2>/dev/null)
-      [ "$role" = "user" ] && echo "$ln"
-    done | tail -1)
+  | jq -R -r 'index("\t") as $i
+      | (.[$i+1:] | fromjson? // null) as $o
+      | select(($o | type) == "object" and ($o.role // $o.type // "") == "user")
+      | .[:$i]' 2>/dev/null \
+  | tail -1)
 
 if [ -n "$LAST_USER_LINE_NUM" ]; then
   # Всё после последнего user-сообщения

@@ -122,7 +122,7 @@ while IFS= read -r line; do
   FILES_TO_SYNC+=("$line")
 done < <(echo "$ALL_FILES" | grep -E '^current/[^/]+\.md$' || true)
 
-# MEMORY.md — индекс активных РП (обновляется memory-active-wp-update.sh ежедневно)
+# MEMORY.md — оглавление памяти Claude; срез «Текущая работа» в нём пишет wp-today-slice.py на открытии дня
 if echo "$ALL_FILES" | grep -qx "MEMORY.md"; then
   FILES_TO_SYNC+=("MEMORY.md")
 fi

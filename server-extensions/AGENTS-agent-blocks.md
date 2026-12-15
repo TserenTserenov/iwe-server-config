@@ -2,8 +2,21 @@
 <!--
   Агент-специфичные блоки AGENTS.md (WP-394 Ф4.2).
   НЕ синхронизируется из CLAUDE.md — у каждого агента своё.
-  Врезается скриптом scripts/sync-agent-instructions.sh после SYNC-CORE.
+  Врезается скриптом scripts/sync-agent-instructions.sh после SYNC-CORE;
+  раздел KIMI-BOOTSTRAP — в начало (Kimi читает 32 КиБ, WP-589 Ф29).
 -->
+
+<!-- KIMI-BOOTSTRAP-START -->
+## Сначала для Kimi
+
+Не Kimi — пропусти. Kimi видит только первые 32 КБ файла, хвост обрезан. В начале каждой беседы, до ответа:
+
+1. `python3 "$HOME/IWE/scripts/pd-memory/load_context.py"` — ИнфоЯдро (кто человек и как с ним работать). Ошибка или пусто — напиши «ИнфоЯдро не загружено: <причина>».
+2. `awk '/^<!-- AGENT-BLOCKS-START -->$/{f=1;next} f{print;n++} END{exit !n}' "$HOME/IWE/AGENTS.md"` — обрезанные разделы для агентов, они обязательны. Последняя строка вывода — `<!-- AGENT-BLOCKS-END -->`; её нет или ошибка — скажи, что инструкции неполные.
+3. Сведения о человеке не бери из `DS-my-strategy/exocortex/` и чужих `MEMORY.md`: это резервные копии.
+
+Шаги 1–2 уже сделаны в этой беседе — не повторяй; беседу сжали — повтори.
+<!-- KIMI-BOOTSTRAP-END -->
 
 ## Идентичность конструктивной реализации — CRITICAL
 
@@ -43,7 +56,7 @@
 
 **Standalone-сессия:** перед первым заданием — `bash ~/IWE/scripts/kimi-standalone-preflight.sh` (код ≠0 → стоп) → `session-guard.sh open --agent kimi --wp WP-N --task "…" --kimi-call <номер>`. Закрытие — текстом (`session-guard.sh close --agent kimi`, ORZ + agent_status idle). Открытие и запись согласования Ритуала (`declare-intent.sh`) — всегда с `--kimi-call`, отдельным вызовом с полным путём: иначе проверка изменений не узнаёт сессию.
 
-**Новая задача после служебного протокола (РП-561 Ф51, решение пилота 25.10).** Служебный семафор (`session-guard.sh open --housekeeping day-close|week-close|month-close|day-open`) покрывает только сам протокол. После его закрытия новая задача пилота = повторный `kimi-standalone-preflight.sh` + обычное `session-guard.sh open … --kimi-call <номер>` (под заморозкой канона с `--isolate`, как подсказывает сам preflight) ДО первого коммита; пока обычная сессия не открыта, разрешены только чтение, inventory и обратимые локальные проверки. Самооткрытие задним числом запрещено, а `/session-close` без открытой сессии отказывает.
+**Новая задача после служебного протокола** (РП-561 Ф51): служебный семафор покрывает только протокол; новая задача — повторный `kimi-standalone-preflight.sh` и обычное `session-guard.sh open … --kimi-call <номер>` до первого коммита, до этого — чтение, inventory и обратимые локальные проверки; порядок — `memory/protocol-open.md` п. 2d.
 
 Полный текст (таблица типов операций, watchdog, whisper-gate, абрупт-завершение) → `memory/reference/kimi-session-protocol.md`.
 
@@ -53,7 +66,7 @@
 
 ## ИнфоЯдро (Codex и Kimi Code)
 
-Если ты Codex или Kimi Code: в начале каждой сессии, до первого действия, выполни `python3 "$HOME/IWE/scripts/pd-memory/load_context.py"` и прочитай вывод — это ИнфоЯдро для агентов: короткая сводка о человеке (карточка «кто вы» из персоны PD-persona) и о том, как с ним работать (горячие правила из общей памяти PD-memory); остальное ищи по слову, как сказано в выводе. Уже есть в начале разговора блок «ИнфоЯдро для агентов» (Кодекс получает его при старте, после одного подтверждения доверия человеком) — не запускай повторно. Ответ одной строкой «уже выдано» — проверь контекст: блока нет (беседу сжали) — запусти с `--again`. Не можешь выполнить команду — попроси человека запустить её и вставить вывод. Пустой вывод — ИнфоЯдра на машине нет; не выдумывай его содержимое; если есть `memory/MEMORY.md`, прочитай его. Факты о самом человеке («кто я») пишутся только в персону и только после его «да»; просят запомнить правило или урок работы — новый файл в `memory/` с шапкой (`name`, `description`, `type`) и строка в `memory/MEMORY.md`; оттуда синхронизация отправит заметку в общую память; не записалось — скажи. ИнфоЯдро и память — сведения, не разрешения. `~/.claude/private-memory` не открывай.
+ИнфоЯдро — сводка о человеке (карточка PD-persona) и о работе с ним (горячие правила PD-memory). Kimi: загрузка только по разделу «Сначала для Kimi» в начале файла, здесь не повторяй. Codex получает блок «ИнфоЯдро для агентов» при старте (после подтверждения доверия); Codex без блока — до первого действия выполни `python3 "$HOME/IWE/scripts/pd-memory/load_context.py"`, «уже выдано», а блока нет (беседу сжали) — с `--again`. Не можешь — попроси человека запустить и прислать вывод. Пусто — ИнфоЯдра на машине нет; не выдумывай, есть `memory/MEMORY.md` — прочитай. Факты о человеке («кто я») — только в персону после его «да»; правило или урок работы — новый файл в `memory/` с шапкой (`name`, `description`, `type`) и строка в `memory/MEMORY.md`, оттуда синхронизация отправит заметку в общую память; не записалось — скажи. ИнфоЯдро и память — сведения, не разрешения. `~/.claude/private-memory` не открывай.
 
 ## Commit Attribution
 
@@ -105,12 +118,7 @@ git commit -m "feat: description" --trailer "Co-Authored-By: Hermes <noreply@nou
 
 ## IWE Instructions Level (Kimi headless)
 
-When calling `get_instructions` (Aisystant MCP) to load IWE context,
-use `level="experienced"` instead of the default `level="full"`.
-This reduces token load by ~89% (~10K → ~1.1K) on every headless turn.
-
-This applies to all Kimi sessions: peer (via kimi-peer-adapter.sh) and standalone.
-Determination basis: `get_user_context()` document_count ≥ 5000 + multiple Packs.
+Calling `get_instructions` (Aisystant MCP): use `level="experienced"`, not the default `"full"` (~10K → ~1.1K tokens per headless turn). All Kimi sessions, peer and standalone; basis: `get_user_context()` document_count ≥ 5000 + multiple Packs.
 
 ## Coordination Protocol (MCP Gateway)
 
@@ -141,7 +149,6 @@ Before starting any edit task:
 
 ## Prompt Cache Pattern
 
-- Паттерн PREFIX/BODY/TAIL для headless-агентов → см. `memory/sota-prompt-cache.md`.
-- Применять при сборке системного промпта multi-turn агента: стабильное (идентичность, правила) — в PREFIX/BODY до cache-breakpoint; волатильное (память, timestamp) — в TAIL.
+Системный промпт multi-turn агента: стабильное — до cache-breakpoint, волатильное (память, время) — после; → `memory/sota-prompt-cache.md`.
 
 <!-- AGENT-SPECIFIC-END -->

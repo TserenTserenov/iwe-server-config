@@ -7,7 +7,16 @@
 # между CLAUDE.md (Claude), AGENTS.md (Kimi) и инструкциями Hermes.
 #
 # Сборка (полная регенерация, НЕ маркерная вставка):
-#   AGENTS.md = [header] + [SYNC-CORE из CLAUDE.md] + [AGENTS-agent-blocks.md]
+#   AGENTS.md = [header] + [KIMI-BOOTSTRAP] + [SYNC-CORE из CLAUDE.md]
+#               + <!-- AGENT-BLOCKS-START --> + [остальные AGENTS-agent-blocks.md] + <!-- AGENT-BLOCKS-END -->
+#
+# Kimi CLI 1.43 reads only the first 32 KiB of AGENTS.md (WP-589 F29, probe 15.12.2026:
+# everything past byte 32768 never reached the model). The section between
+# KIMI-BOOTSTRAP-START/END in AGENTS-agent-blocks.md is therefore moved to the top;
+# it tells Kimi to load the InfoCore and to read the cut tail from the
+# AGENT-BLOCKS-START marker on. The build fails (exit 4, AGENTS.md untouched) when
+# the bootstrap or that marker would end past the 32 KiB budget; a larger file only
+# warns on stderr and names the sections Kimi does not see.
 #
 # Источники (в $IWE_ROOT, default $HOME/IWE):
 #   CLAUDE.md             — секция между <!-- SYNC-CORE-START --> и <!-- SYNC-CORE-END -->
@@ -80,11 +89,39 @@ extract_core() {
   ' "$CLAUDE_MD"
 }
 
-# --- Извлечь агент-блоки (убрать внешние маркер-комментарии и HTML-комментарий-инструкцию) ---
+# --- Kimi bootstrap section: exactly one START/END pair, in order, with content ---
+BOOT_START='<!-- KIMI-BOOTSTRAP-START -->'
+BOOT_END='<!-- KIMI-BOOTSTRAP-END -->'
+KIMI_BUDGET_BYTES=32768
+if ! awk -v s="$BOOT_START" -v e="$BOOT_END" '
+    $0 == s { starts++; if (ends) bad=1; inside=1; next }
+    $0 == e { ends++; inside=0; next }
+    inside && /[^[:space:]]/ { body++ }
+    END { exit !(starts == 1 && ends == 1 && !bad && body > 0) }
+  ' "$BLOCKS_MD"; then
+  echo "[ABORT] В $BLOCKS_MD нужна ровно одна непустая секция $BOOT_START … $BOOT_END (в этом порядке)." >&2
+  exit 4
+fi
+
+# The bootstrap with its markers, moved to the top of AGENTS.md.
+extract_bootstrap() {
+  awk -v s="$BOOT_START" -v e="$BOOT_END" '
+    $0 == s { grab=1 }
+    grab { print }
+    $0 == e { grab=0 }
+  ' "$BLOCKS_MD"
+}
+
+# --- Извлечь агент-блоки (убрать внешние маркер-комментарии, HTML-комментарий-инструкцию и секцию Kimi) ---
 extract_blocks() {
-  awk '
+  awk -v s="$BOOT_START" -v e="$BOOT_END" '
     /^[[:space:]]*<!-- AGENT-SPECIFIC-START -->[[:space:]]*$/ { grab=1; next }
     /^[[:space:]]*<!-- AGENT-SPECIFIC-END -->[[:space:]]*$/   { grab=0; next }
+    $0 == s { skip=1; next }
+    $0 == e { skip=0; skipblank=1; next }
+    skip { next }
+    skipblank && /^[[:space:]]*$/ { next }
+    { skipblank=0 }
     grab {
       # пропустить вводный HTML-комментарий (<!-- ... -->) в начале блока
       if ($0 ~ /^<!--/) { incomment=1 }
@@ -103,12 +140,79 @@ build_agents() {
 > Общее ядро → блок `<!-- SYNC-CORE -->` в `CLAUDE.md`. Агент-специфика → `AGENTS-agent-blocks.md`.
 
 HEADER
+  extract_bootstrap
+  echo
   extract_core
   echo
+  echo '<!-- AGENT-BLOCKS-START -->'
   extract_blocks
+  echo '<!-- AGENT-BLOCKS-END -->'
 }
 
-GENERATED="$(build_agents)"
+# Kimi budget check of a built AGENTS.md (UTF-8 bytes). Exit 4 when the bootstrap or the
+# tail marker would be cut: Kimi then misses the InfoCore or the read-the-tail step.
+# Past the budget otherwise: a warning on stderr with the cut section and the hidden ones.
+check_kimi_budget() {
+  python3 - "$1" "$KIMI_BUDGET_BYTES" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+budget = int(sys.argv[2])
+
+# Whole lines with their end offsets: the bootstrap quotes the markers inside its
+# awk command, so a substring search would find the quote, not the marker line.
+lines, offset = [], 0
+for line in data.splitlines(keepends=True):
+    offset += len(line)
+    lines.append((line.rstrip(b"\r\n"), offset))
+
+def marker_ends(marker):
+    return [end for text, end in lines if text == marker.encode()]
+
+problems = []
+for marker in ("<!-- KIMI-BOOTSTRAP-END -->", "<!-- AGENT-BLOCKS-START -->"):
+    ends = marker_ends(marker)
+    if len(ends) != 1:
+        problems.append(f"строка-метка {marker} встречается {len(ends)} раз, нужна одна")
+    elif ends[0] > budget:
+        problems.append(f"метка {marker} кончается на байте {ends[0]}, Kimi видит только {budget}")
+# The first agent section after the tail marker is the identity block; the bootstrap
+# asks the agent whether it is Kimi, so that block must stay fully visible.
+tail_start = marker_ends("<!-- AGENT-BLOCKS-START -->")
+if len(tail_start) == 1:
+    later = [(text, end) for text, end in lines if end > tail_start[0]]
+    heads = [i for i, (text, _) in enumerate(later) if text.startswith(b"## ")]
+    if len(heads) >= 2 and later[heads[1] - 1][1] > budget:
+        name = later[heads[0]][0].decode()
+        problems.append(f"первый агентский раздел «{name}» кончается за байтом {budget}")
+if problems:
+    for p in problems:
+        print(f"[ERROR] разрыв покрытия Kimi: {p}", file=sys.stderr)
+    sys.exit(4)
+if len(data) > budget:
+    headings, offset = [], 0
+    for line in data.splitlines(keepends=True):
+        if line.startswith(b"## "):
+            headings.append((offset, line.decode().strip()))
+        offset += len(line)
+    cut = [h for o, h in headings if o <= budget][-1:]
+    hidden = [h for o, h in headings if o > budget]
+    print(f"[WARN] AGENTS.md {len(data)} Б больше бюджета Kimi {budget} Б; Kimi дочитывает хвост по разделу «Сначала для Kimi».",
+          file=sys.stderr)
+    print(f"       обрезан внутри: {cut[0] if cut else '-'}; не видны целиком: {len(hidden)} разделов", file=sys.stderr)
+PY
+}
+
+# --force builds next to the target so the swap is one rename; the other modes never
+# write into IWE_ROOT (the Day Open --check runs on a shared checkout).
+if [ "$MODE" = force ]; then
+  GENERATED_FILE="$(mktemp "${OUT_MD}.tmp.XXXXXX")"
+else
+  GENERATED_FILE="$(mktemp "${TMPDIR:-/tmp}/agents-md.XXXXXX")"
+fi
+trap 'rm -f "$GENERATED_FILE"' EXIT
+build_agents > "$GENERATED_FILE"
+check_kimi_budget "$GENERATED_FILE" || exit 4
+GENERATED="$(cat "$GENERATED_FILE")"
 
 # --- Режимы ---
 case "$MODE" in
@@ -150,7 +254,9 @@ case "$MODE" in
       cp "$OUT_MD" "$OUT_MD.bak"
       echo "Бэкап: $OUT_MD.bak"
     fi
-    printf '%s\n' "$GENERATED" > "$OUT_MD"
+    # Built and checked in a temp file next to the target, then swapped in whole.
+    chmod 644 "$GENERATED_FILE"
+    mv "$GENERATED_FILE" "$OUT_MD"
     echo "Записано: $OUT_MD ($(wc -l < "$OUT_MD" | tr -d ' ') строк)"
     ;;
 esac

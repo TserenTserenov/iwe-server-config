@@ -435,7 +435,8 @@ A14_MATCH=$(printf '%s\n' "$RESPONSE" | perl -0777 -CSD -Mutf8 -ne '
   # parts named after "из": "состоит из N частей", "делится на части" and the bare
   # "протокол из двух частей" (answer 9 of the 30.10 run) — rule 8: «не "протокол состоит из
   # шагов", а "протокол описывает шаги"»; the same for method, document and work.
-  my $parts = qr/(част|раздел|этап|шаг|компонент|элемент)/i;
+  # noun endings only: the bare stem let "разделить" pass for "раздел" (РП-388 Ф31, 15.12, hit 68)
+  my $parts = qr/(част(?:ь|и|ью|ей|ям|ями|ях)?|раздел(?:а|е|ы|у|ов|ам|ами|ах)?|этап(?:а|е|ы|у|ов|ам|ами|ах)?|шаг(?:а|е|и|у|ов|ам|ами|ах)?|компонент(?:а|е|ы|у|ов|ам|ами|ах)?|элемент(?:а|е|ы|у|ов|ам|ами|ах)?)(?![а-яё])/i;
   # A14_STATE_STORED (warn-only, never BLOCKABLE; РП-388 Ф21, 30.10): a state said to lie, be
   # stored or recorded "in" a place. By rule 8 the state is the system itself at a moment; what
   # lies in memory or a journal is the description of the state. "в обработке / в статусе /
@@ -463,6 +464,30 @@ A14_MATCH=$(printf '%s\n' "$RESPONSE" | perl -0777 -CSD -Mutf8 -ne '
     $t =~ s/$b(?:зов[её]т|звать|нужно|надо|можно|чтобы|просит|просить)\s+входить\S*//gi;
     # (3) a clipped relative clause from the journal: "известно, которое включает ожидание"
     $t =~ s/$b(?:которы\S*|котор\S+)\s+включа(?:ет|ют)(?![а-яё])//gi;
+    # РП-388 Ф31 (pilot decision 15.12, blind marking of 69 live hits by two graders): five more
+    # shapes that are not a part-whole claim. Cut before $t0, so the ambiguity warning skips them too.
+    # A system word nearby keeps the verb: "Система включает протоколы", "ядро платформы", "он включает память".
+    my $sysword = qr/(?:$syshead|$b(?:систем|платформ|экзокортекс|агент|iwe)\S*|$b(?:он|она|оно|они)(?![а-яё]))/i;
+    # (5) "входят в расчёт / регулярность / четыре места" means "are counted in"; the measure word follows
+    # "в" with at most two modifiers, words before "в" only after "ли" ("входят ли открытие и закрытие дня в …")
+    $t =~ s/$b(?:входи[тл]\S*|входят|входить)(?:\s+ли(?:\s+[^\s,;]+){0,5}?)?\s+(?:в|во)\s+(?:[^\s,;]+\s+){0,2}?(?:расч[её]т|подсч[её]т|сч[её]т|оценк|метрик|формул|регулярност|сери[ияюй]|мест[аео]?(?![а-яё]))\S*//gi;
+    $t =~ s/$b(?:в|во)\s+(?:расч[её]т|подсч[её]т)\S*(?:\s+[^\s,;]+){0,2}?\s+(?:входи[тл]\S*|входят)//gi;
+    # (6) a bare "включает/включают" is a content verb ("правило включает проверку", "вариант включает два
+    # исхода"). It stays a part verb with a system word within six words before it ("IWE включает
+    # протоколы", "Агент, как мы решили, включает память"), with parts right after it ("ответ включает две
+    # части": rule 8 bans parts of a description) and as "включает в себя"
+    $t =~ s{((?:\S+\s+){0,6}?)(включа(?:ет|ют)(?![а-яё])(?!\s+в\s+себя)(?!(?:\s+[^\s,;]+)?\s+$parts))}{ my ($pre, $v) = ($1, $2); $pre =~ $sysword ? "$pre$v" : $pre }gie;
+    # (7) membership in a release, core, ritual, criterion, access or a version number: "входит в 0.43",
+    # "входит в состав 0.43.2", "входят в ядро каталога", "входит в Ритуал"; "входит в базу" is logging in.
+    # A system word right after the container keeps the verb: "входят в ядро платформы", "в сборку агента".
+    $t =~ s/$b(?:входи[тл]\S*|входят|входить)(?:\s+(?:ли|уже|только|тоже|также|обязательно|действительно|прямо))*\s+(?:в|во)\s+(?:(?:этот|эту|это|эти|тот|ту|то|те|свой|свою|своё|свои|общ\S*|личн\S*|критическ\S*)\s+)?(?:состав\S*\s+)?(?:ядр|выпуск|верси|сборк|релиз|ритуал|доступ|подготовк|критери|пут[ьи](?![а-яё])|баз|\d[\d.]*(?![а-яё]))\S*+(?!\s+$sysword)//gi;
+    # (8) "сюда входит путаница …" (a topic, not a whole), a list item opening with "Входит", a container
+    # stripped as code (`…`) and "входит только после прогона" (a time, not a whole). "Сюда входят нулевые
+    # принципы" stays a violation (pilot verdict, Ф21): a non-system word in the next two words keeps the verb.
+    $t =~ s/$b(?:сюда|туда)\s+(?:же\s+)?(?:входи[тл]\S*|входят)(?!(?:\s+[^\s,;]+)?\s+$nonsys_s)//gi;
+    $t =~ s/^\s*(?:[-*]|\d+[.)])\s*(?:входи[тл]\S*|входят)(?![а-яё])//i;
+    $t =~ s/$b(?:входи[тл]\S*|входят)\s+(?:в|во)(?=\s*(?:[(),.;:]|$))//gi;
+    $t =~ s/$b(?:входи[тл]\S*|входят)\s+только\s+(?:после|когда)(?![а-яё])//gi;
     my $t0 = $t;  # before heads are cut: the ambiguity warning must still see them
     # the verb "записан/записано/записывать" is not the noun "запись" (РП-388 Ф32: "записано в реестре как система")
     $t =~ s/$b(записан\S*|записыва\S*|записа[лтв]\S*)//gi;

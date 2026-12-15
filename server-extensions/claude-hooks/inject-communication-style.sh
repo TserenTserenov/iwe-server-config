@@ -96,10 +96,23 @@ fi
 # They go into the prefix with A0, which every exit below keeps: the rotation drops the
 # suffix on overflow, and the file is already deleted once taken (Fable review 25.11).
 # shellcheck source=lib/next-turn-remark.sh
+DEFERRED_REMARKS=""
 if . "$HOOK_DIR/lib/next-turn-remark.sh" 2>/dev/null; then
   DEFERRED_REMARKS=$(next_turn_remark_take "$STATE_DIR" "$SESSION_ID")
   [ -n "$DEFERRED_REMARKS" ] && A0_LINE=$(join_parts "$A0_LINE" "Замечания автоматических проверок к прошлому ответу (пилот их не видит):
 $DEFERRED_REMARKS")
+fi
+
+# One-line mode (IWE_STYLE_ONE_LINE=1, set by style-hint-for-agent.sh --format line):
+# for an agent that shows hook output to the pilot above the prompt (Kimi). Instead of
+# A0 plus a style part it gets one rule per prompt, all rules in turn
+# (lib/style_line.py), plus deferred remarks; no "the pilot does not see it" wording,
+# because there the pilot does (WP-592, pilot's decision 15.12.2026).
+ONE_LINE=0
+if [ "${IWE_STYLE_ONE_LINE:-0}" = "1" ]; then
+  ONE_LINE=1
+  A0_LINE="${A0_LINE/ (A0, пилот её не видит)/}"
+  A0_LINE="${A0_LINE/ (пилот их не видит)/}"
 fi
 
 # Контент: диспетчер реестра (если доступен) → файл-снимок s0-core.md → пропуск.
@@ -153,10 +166,25 @@ mkdir -p "$HOME/.claude/logs" 2>/dev/null || true
 SOURCE_FILE="$STATE_DIR/comm-style-source-$SESSION_ID.md"
 ROTATION_STATE="$STATE_DIR/comm-style-rotation-$SESSION_ID.json"
 printf '%s' "$CONTEXT" > "$SOURCE_FILE"
-ROTATED=$(STYLE_PREFIX="$A0_LINE" STYLE_SUFFIX="$NEXT_TURN_HINT" python3 -B "$HOOK_DIR/lib/style_rotation.py" \
-  --source "$SOURCE_FILE" --state "$ROTATION_STATE" --session "$SESSION_ID" \
-  --log "$HOME/.claude/logs/style-delivery.log" 2>>"$HOME/.claude/logs/style-rotation.err") \
-  || ROTATED=$(join_parts "$A0_LINE" "$NEXT_TURN_HINT")
+if [ "$ONE_LINE" = "1" ]; then
+  # The cursor is shared by all sessions and outlives the 24h cleanup below, so the
+  # rules keep going in order from one session to the next.
+  if RULE_LINE=$(python3 -B "$HOOK_DIR/lib/style_line.py" --source "$SOURCE_FILE" \
+      --cursor "$STATE_DIR/style-line-cursor.json" 2>>"$HOME/.claude/logs/style-rotation.err") \
+      && [ -n "$RULE_LINE" ]; then
+    REMARKS=""
+    [ -n "$DEFERRED_REMARKS" ] && REMARKS="Замечания автоматических проверок к прошлому ответу:
+$DEFERRED_REMARKS"
+    ROTATED=$(join_parts "$REMARKS" "$RULE_LINE")
+  else
+    ROTATED="$A0_LINE"
+  fi
+else
+  ROTATED=$(STYLE_PREFIX="$A0_LINE" STYLE_SUFFIX="$NEXT_TURN_HINT" python3 -B "$HOOK_DIR/lib/style_rotation.py" \
+    --source "$SOURCE_FILE" --state "$ROTATION_STATE" --session "$SESSION_ID" \
+    --log "$HOME/.claude/logs/style-delivery.log" 2>>"$HOME/.claude/logs/style-rotation.err") \
+    || ROTATED=$(join_parts "$A0_LINE" "$NEXT_TURN_HINT")
+fi
 # The fallback above bypasses the rotation's cap: never let it outgrow the harness limit,
 # drop the hint first (an oversized hook output is not delivered at all).
 if [ "$(printf '%s' "$ROTATED" | python3 -c 'import sys; print(len(sys.stdin.read()))')" -gt 7000 ]; then

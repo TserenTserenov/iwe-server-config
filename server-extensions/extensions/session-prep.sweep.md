@@ -25,15 +25,6 @@ echo "$SWEEP_OUT"
 {{ SWEEP_TABLE }}
 ```
 
-## Шаг 5.5b: Обновить MEMORY.md «РП текущей недели» (если скрипт есть)
-
-```bash
-UPDATER="$IWE_WORKSPACE/scripts/memory-active-wp-update.sh"
-if [[ -x "$UPDATER" ]]; then
-  bash "$UPDATER" "$IWE_WORKSPACE"
-fi
-```
-
 ## Регрессионный сценарий (4 мая 2026)
 
 Инцидент: серверный session-prep сформировал WeekPlan W19, но WP-245 и WP-151 (оба с закрытыми фазами в тот же день) не попали в план — не были в WORKPLAN.md явно.

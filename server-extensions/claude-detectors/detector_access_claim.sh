@@ -83,20 +83,22 @@ fi
 # текущего хода тот самый tool_use, который должен был засчитаться как
 # evidence. Найдено cold-review, WP-555 Ф1 (25.08.2026): без этого фикса
 # HAS_TOOL_CALL почти всегда 0, даже когда Bash реально вызывался в этом ходу.
+# One jq pass over awk-numbered lines: a jq process per line took 26 s on a
+# 7.9k-line transcript and grew with the session toward the 60 s Stop-hook
+# timeout (WP-592, 15.12.2026). Same rule as before: a user line without content
+# does not count, an array content counts unless it holds only tool_result items.
 LAST_USER_LINE_NUM=$(awk '{print NR"\t"$0}' "$TRANSCRIPT_PATH" 2>/dev/null \
-  | while IFS=$'\t' read -r ln content; do
-      role=$(printf '%s' "$content" | jq -r '.role // .type // empty' 2>/dev/null)
-      [ "$role" != "user" ] && continue
-      is_genuine_prompt=$(printf '%s' "$content" | jq -r '
-        (.content // .message.content // empty) as $c
-        | if ($c | type) == "array" then
-            ([$c[] | select(.type == "tool_result")] | length) < ($c | length)
-          else
-            true
-          end
-      ' 2>/dev/null)
-      [ "$is_genuine_prompt" = "true" ] && echo "$ln"
-    done | tail -1)
+  | jq -R -r 'index("\t") as $i
+      | (.[$i+1:] | fromjson? // null) as $o
+      | select(($o | type) == "object" and ($o.role // $o.type // "") == "user")
+      | ($o.content // $o.message.content // empty) as $c
+      | select(if ($c | type) == "array" then
+          ([$c[] | select(.type == "tool_result")] | length) < ($c | length)
+        else
+          true
+        end)
+      | .[:$i]' 2>/dev/null \
+  | tail -1)
 
 if [ -n "$LAST_USER_LINE_NUM" ]; then
   CURRENT_TURN=$(awk -v start="$((LAST_USER_LINE_NUM + 1))" 'NR >= start' "$TRANSCRIPT_PATH" 2>/dev/null)
