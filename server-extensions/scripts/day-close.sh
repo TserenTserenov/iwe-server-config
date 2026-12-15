@@ -267,6 +267,22 @@ iwe_repo_dirs() {
 # all). The question is now: did the published main branch move past the last commit we indexed?
 REINDEX_STATE_DIR="${IWE_REINDEX_STATE_DIR:-$WORKSPACE_DIR/.iwe-runtime/reindex-state}"
 
+# WP-581 (2026-12-15): clones kept only to be indexed, such as the English template iwesys/IWE.
+# Nobody works in them, so nothing else pulls them: Day Close fast-forwards each one before the
+# reindex looks for changes. Space-separated paths; override with IWE_INDEX_ONLY_CLONES.
+INDEX_ONLY_CLONES="${IWE_INDEX_ONLY_CLONES:-$WORKSPACE_DIR/IWE-index}"
+
+refresh_index_only_clones() {
+  local clone
+  for clone in $INDEX_ONLY_CLONES; do
+    [ -d "$clone/.git" ] || continue
+    # No `timeout` binary on stock macOS: git itself aborts a stalled transfer after 30 s.
+    if ! git -C "$clone" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 pull -q --ff-only 2>/dev/null; then
+      warn "  не удалось обновить ${clone#"$WORKSPACE_DIR"/} — индексируется прежнее содержимое"
+    fi
+  done
+}
+
 repo_main_ref() {  # <repo> -> prints origin/<main branch>, nothing when the repo has none
   local repo="$1" ref
   if ref=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) && [ -n "$ref" ]; then
@@ -357,17 +373,21 @@ PYEOF
   # Определяем, какие Pack/DS изменились на опубликованной основной ветке с последнего
   # проиндексированного коммита (bug-2026-11-17, fix 4). l2_marks/l4_marks хранят пары
   # "репо|коммит" для записи состояния после успешного reindex своей ветки.
+  refresh_index_only_clones
   local l2_sources="" l4_sources="" l2_marks="" l4_marks=""
   while IFS= read -r repo; do
     local repo_name published_head
     repo_name=$(basename "$repo")
     if published_head=$(repo_needs_reindex "$repo"); then
-      local match
-      match=$(echo "$dir_map" | awk -F'\t' -v d="$repo_name" '$1==d {print $2"\t"$3; exit}')
-      if [ -n "$match" ]; then
-        local src cfg
-        src=$(echo "$match" | cut -f1)
-        cfg=$(echo "$match" | cut -f2)
+      # One checkout can feed several sources (the template feeds FMT-exocortex-template and
+      # exocortex-template-docs), so every matching source is queued, not only the first.
+      local matches src cfg
+      matches=$(echo "$dir_map" | awk -F'\t' -v d="$repo_name" '$1==d {print $2"\t"$3}')
+      if [ -z "$matches" ]; then
+        log "  ⚠ $repo_name: не в sources — пропуск"
+        continue
+      fi
+      while IFS=$'\t' read -r src cfg; do
         if [ "$cfg" = "$SOURCES_JSON" ]; then
           l2_sources="$l2_sources $src"
           l2_marks="$l2_marks $repo|$published_head"
@@ -375,11 +395,9 @@ PYEOF
           l4_sources="$l4_sources $src"
           l4_marks="$l4_marks $repo|$published_head"
         fi
-      else
-        log "  ⚠ $repo_name: не в sources — пропуск"
-      fi
+      done <<< "$matches"
     fi
-  done < <(iwe_repo_dirs "$WORKSPACE_DIR"/PACK-* "$WORKSPACE_DIR"/DS-* "$WORKSPACE_DIR"/DS-IT-systems/*)
+  done < <(iwe_repo_dirs "$WORKSPACE_DIR"/PACK-* "$WORKSPACE_DIR"/DS-* "$WORKSPACE_DIR"/DS-IT-systems/* $INDEX_ONLY_CLONES)
 
   if [ -z "$l2_sources" ] && [ -z "$l4_sources" ]; then
     log "  Нет изменений в индексируемых источниках — пропуск reindex"

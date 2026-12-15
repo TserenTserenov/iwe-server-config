@@ -29,7 +29,7 @@ extract_fn() {  # <name>: prints the function body up to its closing brace in co
 }
 FIXTURE="$TEST_ROOT/fn.sh"
 : > "$FIXTURE"
-for fn in repo_main_ref reindex_state_file repo_needs_reindex repo_mark_reindexed mark_reindexed_all iwe_repo_dirs; do
+for fn in repo_main_ref reindex_state_file repo_needs_reindex repo_mark_reindexed mark_reindexed_all iwe_repo_dirs refresh_index_only_clones; do
   extract_fn "$fn" >> "$FIXTURE"
   grep -q "^${fn}() {" "$FIXTURE" || { echo "FAIL: setup -- ${fn}() not found in day-close.sh"; exit 1; }
 done
@@ -109,6 +109,26 @@ check "state files of PACK-foo and DS-IT-systems/foo differ" "differ" \
 check "do_reindex passes DS-IT-systems/* to the walker" "1" \
   "$(grep -c 'iwe_repo_dirs "\$WORKSPACE_DIR"/PACK-\* "\$WORKSPACE_DIR"/DS-\* "\$WORKSPACE_DIR"/DS-IT-systems/\*' "$SCRIPT")"
 check "state is written only after a successful branch" "2" "$(grep -c 'mark_reindexed_all "\$l[24]_marks"' "$SCRIPT")"
+
+# --- 6. index-only clones (WP-581): pulled before the scan, then walked like any repo ---
+make_published_repo IWE-index "$OLD_DATE"
+git clone -q "$TEST_ROOT/origin/IWE-index.git" "$TEST_ROOT/upstream-en" 2>/dev/null
+echo translated > "$TEST_ROOT/upstream-en/new.md"
+git -C "$TEST_ROOT/upstream-en" add new.md
+git -C "$TEST_ROOT/upstream-en" commit -q -m "translation"
+git -C "$TEST_ROOT/upstream-en" push -q origin HEAD:main
+INDEX_ONLY_CLONES="$TEST_ROOT/work/IWE-index $TEST_ROOT/work/missing-clone"
+refresh_index_only_clones 2>/dev/null
+check "refresh fast-forwards the index-only clone to origin" \
+  "$(git -C "$TEST_ROOT/upstream-en" rev-parse HEAD)" "$(git -C "$TEST_ROOT/work/IWE-index" rev-parse HEAD)"
+check "pulled translation published today: needed" "yes" "$(needs "$TEST_ROOT/work/IWE-index")"
+check "a configured clone that does not exist is skipped silently" "" "$(refresh_index_only_clones 2>&1)"
+check "do_reindex refreshes the clones before the scan" "1" "$(grep -c '^  refresh_index_only_clones$' "$SCRIPT")"
+check "do_reindex walks the index-only clones" "1" "$(grep -c 'DS-IT-systems/\* \$INDEX_ONLY_CLONES)' "$SCRIPT")"
+# One checkout feeding two sources: every matching line of the map is queued.
+DIR_MAP=$(printf 'IWE-index\tFMT-exocortex-template\tL2\nIWE-index\texocortex-template-docs\tL2\nPACK-x\tPACK-x\tL2\n')
+QUEUED=$(echo "$DIR_MAP" | awk -F'\t' -v d="IWE-index" "$(grep -o "'\$1==d {print \$2\"\\\\t\"\$3}'" "$SCRIPT" | tr -d "'")" | cut -f1 | tr '\n' ' ')
+check "both sources of one checkout are queued" "FMT-exocortex-template exocortex-template-docs " "$QUEUED"
 
 if [ "$FAILURES" -eq 0 ]; then
   echo "PASS: reindex follows the published main branch and walks nested repositories"
