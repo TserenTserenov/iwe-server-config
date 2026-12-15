@@ -928,6 +928,42 @@
         StandardError=journal
       '';
     };
+    "iwe-integration-review-facts.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE integration review fact collector, 00:05 UTC (WP-561 F117)
+
+        [Timer]
+        OnCalendar=*-*-* 00:05:00 UTC
+        Unit=iwe-integration-review-facts.service
+        Persistent=false
+        AccuracySec=30s
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-integration-review-facts.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE integration review fact collector (WP-561 F117, no AI, no commits)
+        After=network.target
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/python3 %h/IWE/DS-my-strategy/scripts/integration-review-facts.py --sessions-root %h/IWE/MC-sessions
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        Environment=PYTHONDONTWRITEBYTECODE=1
+        TimeoutStartSec=290
+        KillMode=control-group
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
     "iwe-maintenance-cycle.timer" = {
       wantedBy = [ "timers.target" ];
       text = ''
