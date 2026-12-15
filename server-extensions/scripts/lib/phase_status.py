@@ -148,6 +148,78 @@ def frontmatter_lines(card_text: str) -> list[str]:
     return []
 
 
+UMBRELLA_SCOPE_LINE = "agent_scope: open-only"
+NEXT_STEP_KEY_RE = re.compile(r"^next_step:(?:[ \t]+(.*?))?\s*$")
+BLOCK_SCALAR_RE = re.compile(r"^([>|])(?:[+-]\d?|\d[+-]?)?$")
+NULL_SCALARS = frozenset({"~", "null", "Null", "NULL"})
+ESCAPES = {"n": "\n", "t": "\t"}
+
+
+def is_umbrella(frontmatter: list[str]) -> bool:
+    """An umbrella card: its frontmatter has the exact line `agent_scope: open-only`."""
+    return UMBRELLA_SCOPE_LINE in frontmatter
+
+
+def _cut_comment(text: str) -> str:
+    """Plain-scalar text without a trailing ` # comment` (a `#` glued to a word stays)."""
+    return re.split(r"(?:^|\s)#", text, maxsplit=1)[0].strip()
+
+
+def _quoted(text: str) -> str:
+    """Content of a quoted scalar (`''`, `\\x` unescaped), text after the closing quote dropped."""
+    quote, out, index = text[0], [], 1
+    while index < len(text):
+        char = text[index]
+        if quote == "'" and char == "'" and text[index + 1:index + 2] == "'":
+            out.append("'")
+            index += 2
+        elif quote == '"' and char == "\\" and index + 1 < len(text):
+            out.append(ESCAPES.get(text[index + 1], text[index + 1]))
+            index += 2
+        elif char == quote:
+            rest = text[index + 1:].strip()
+            # Text after the closing quote is invalid YAML: keep everything as written.
+            return "".join(out) if not rest or rest.startswith("#") else text
+        else:
+            out.append(char)
+            index += 1
+    return text  # unterminated quote: keep the text as written
+
+
+def next_step_items(frontmatter: list[str]) -> list[str] | None:
+    """Items of the `next_step:` key, the home of «Следующий шаг» on umbrella cards (M8).
+
+    None when the key is absent; [] when it is empty or null.  A literal block (`|`) gives one
+    item per non-empty line (the card lists one line per phase or sub-WP); a folded block (`>`)
+    or a plain or quoted scalar gives one item.  A repeated key: the last one wins.  Joined with
+    spaces, the items equal the value the close check (wp-handoff-check.py) compares.
+    """
+    found = [index for index, line in enumerate(frontmatter) if NEXT_STEP_KEY_RE.match(line)]
+    if not found:
+        return None
+    head = NEXT_STEP_KEY_RE.match(frontmatter[found[-1]]).group(1) or ""
+    follow = []
+    for line in frontmatter[found[-1] + 1:]:
+        if line.strip() and not line[0].isspace():
+            break
+        follow.append(line.strip())
+    quoted = head.startswith(("\"", "'"))
+    block = None if quoted else BLOCK_SCALAR_RE.match(_cut_comment(head))
+    if block:
+        items = [" ".join(line.split()) for line in follow if line]
+        if block.group(1) == ">":
+            items = [" ".join(items)] if items else []
+    else:
+        rest = [line for line in follow if not line.startswith("#")]
+        if quoted:
+            text = _quoted(" ".join([head, *rest]).strip())
+        else:
+            text = " ".join(["" if head.startswith("#") else _cut_comment(head), *map(_cut_comment, rest)])
+        items = [" ".join(text.split())]
+    items = [item for item in items if item]
+    return [] if " ".join(items) in NULL_SCALARS else items
+
+
 def phase_sort_key(phase_id: str) -> tuple:
     digits = re.findall(r"\d+", phase_id)
     return (tuple(int(d) for d in digits), phase_id)

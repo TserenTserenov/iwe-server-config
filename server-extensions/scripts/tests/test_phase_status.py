@@ -42,6 +42,47 @@ CASES = {
 }
 
 
+class NextStepItems(unittest.TestCase):
+    """The `next_step:` key of umbrella cards; forms match the close check (wp-handoff-check.py)."""
+
+    def items(self, text):
+        return phase_status.next_step_items(textwrap.dedent(text).strip("\n").splitlines())
+
+    def test_absent_key_is_none(self):
+        self.assertIsNone(self.items("wp: 7\nagent_scope: open-only"))
+
+    def test_literal_block_gives_one_item_per_non_empty_line(self):
+        for indicator in ("|", "|-", "|2-", "|-2", "| # note"):
+            with self.subTest(indicator=indicator):
+                self.assertEqual(self.items(f"next_step: {indicator}\n  Ф4 — a\n\n  # Ф2 — b\nwp: 1"),
+                                 ["Ф4 — a", "# Ф2 — b"])
+
+    def test_folded_block_is_one_item(self):
+        self.assertEqual(self.items("next_step: >-\n  Ф1 — a\n  b"), ["Ф1 — a b"])
+
+    def test_plain_scalar_drops_comments_and_joins_continuations(self):
+        self.assertEqual(self.items("next_step: Ф1 — a # note\n  b\n  # c"), ["Ф1 — a b"])
+
+    def test_quoted_scalars_are_unescaped_and_comment_dropped(self):
+        self.assertEqual(self.items('next_step: "Ф1 — \\"a\\" b" # c'), ['Ф1 — "a" b'])
+        self.assertEqual(self.items("next_step: 'Ф1 — it''s'"), ["Ф1 — it's"])
+
+    def test_text_after_a_closing_quote_is_kept_as_written(self):
+        self.assertEqual(self.items("next_step: 'Ф1' — a 'b'"), ["'Ф1' — a 'b'"])
+
+    def test_empty_null_and_comment_only_values_are_empty(self):
+        for value in ("", " Null", " ~", " # todo", ' ""'):
+            with self.subTest(value=value):
+                self.assertEqual(self.items(f"next_step:{value}"), [])
+
+    def test_repeated_key_last_wins(self):
+        self.assertEqual(self.items("next_step: Ф1 — old\nnext_step: Ф2 — new"), ["Ф2 — new"])
+
+    def test_umbrella_needs_the_exact_scope_line(self):
+        self.assertTrue(phase_status.is_umbrella(["agent_scope: open-only"]))
+        self.assertFalse(phase_status.is_umbrella(["agent_scope: open-only # c"]))
+
+
 class ClassifyTable(unittest.TestCase):
     def test_every_status_gets_the_contract_class(self):
         for status, expected in CASES.items():

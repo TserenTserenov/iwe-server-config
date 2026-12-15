@@ -202,14 +202,22 @@ def capped(lines, where):
 
 
 def card_next_step(card):
-    """(label found, lines) of the «Следующий шаг» field in the card's «Осталось» section.
+    """(field found, lines) of the card's «Следующий шаг».
 
-    Field format (protocol-close.md): the label (a dated label "**Следующий шаг
-    (уточнено 09.12):**" is accepted too), then one line per phase "ФN — first
-    action", with or without a leading "- ", also "РП-N ФM — …" and mail or
-    task lines "И-N — …", "Д-N — …"; text right after the label counts too.
-    Indented continuation lines are skipped; the first other line ends the field.
+    An umbrella card (`agent_scope: open-only`) keeps it in the `next_step:` frontmatter key,
+    read by the shared parser (phase_status.next_step_items) the close check compares against.
+    An umbrella card without the key, and any other card, keep it in the «Осталось» section.
+    Field format there (protocol-close.md): the label (a dated label "**Следующий шаг
+    (уточнено 09.12):**" is accepted too), then one line per phase "ФN — first action", with
+    or without a leading "- ", also "РП-N ФM — …" and mail or task lines "И-N — …", "Д-N — …";
+    text right after the label counts too. Indented continuation lines are skipped; the first
+    other line ends the field.
     """
+    frontmatter = phase_status.frontmatter_lines(card)
+    if phase_status.is_umbrella(frontmatter):
+        items = phase_status.next_step_items(frontmatter)
+        if items is not None:
+            return True, [clip(item) for item in items]
     match = REMAINING_RE.search(card)
     if not match:
         return False, []

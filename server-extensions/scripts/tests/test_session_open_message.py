@@ -70,6 +70,53 @@ class CardNextStep(unittest.TestCase):
         self.assertEqual(som.card_next_step("---\nwp: 1\n---\n\n## Журнал\n"), (False, []))
 
 
+UMBRELLA = """---
+wp: 262
+umbrella: true
+agent_scope: open-only
+next_step: |
+  Ф4 — ждать окно с записью от РП-589
+
+  Ф2 — разметить следующий блок, не срочно
+phases:
+  - id: Ф4
+    status: in_progress
+---
+
+## Заметки по текущим хвостам
+
+**Следующий шаг:**
+- Ф9 — старая строка в теле, не берётся
+"""
+
+
+class UmbrellaNextStep(unittest.TestCase):
+    """An umbrella card keeps «Следующий шаг» in the `next_step:` key (WP-262, 15.12)."""
+
+    def test_literal_block_gives_one_item_per_line(self):
+        self.assertEqual(
+            som.card_next_step(UMBRELLA),
+            (True, ["Ф4 — ждать окно с записью от РП-589", "Ф2 — разметить следующий блок, не срочно"]),
+        )
+
+    def test_empty_key_is_present_but_unread(self):
+        self.assertEqual(som.card_next_step("---\nagent_scope: open-only\nnext_step:\nwp: 7\n---\n"), (True, []))
+
+    def test_umbrella_without_key_falls_back_to_the_remaining_section(self):
+        # Live 15.12: WP-427, WP-418, WP-364 are umbrella cards that still keep the step there.
+        card = ("---\nagent_scope: open-only\nwp: 427\n---\n\n## Осталось\n\n"
+                "**Следующий шаг:**\n- Ф10 — проверить итог\n")
+        self.assertEqual(som.card_next_step(card), (True, ["Ф10 — проверить итог"]))
+
+    def test_key_wins_over_a_stale_remaining_section(self):
+        card = UMBRELLA.replace("## Заметки по текущим хвостам", "## Осталось")
+        self.assertEqual(som.card_next_step(card)[1][0], "Ф4 — ждать окно с записью от РП-589")
+
+    def test_ordinary_card_still_reads_the_remaining_section(self):
+        card = CARD.replace("wp: 262\n", "wp: 262\nnext_step: Ф1 — ключ шапки обычной карточки\n")
+        self.assertEqual(som.card_next_step(card), som.card_next_step(CARD))
+
+
 class PreviousJournal(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
