@@ -713,10 +713,15 @@
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=IWE Supervisor Tsekh1 Timer (every 6 hours)
+        Description=IWE Supervisor Tsekh1 Timer (every 6 hours, :45 UTC)
 
+        # WP-627 (pilot, 15.12.2026): UTC instead of machine time, so the 03:00 local slot
+        # does not vanish in the spring DST night (28.03.2027), and :45 so the night check
+        # runs after the restic neon-dbs dump (01:00 UTC, ExecStartPre up to ~20 min): while
+        # the dump runs ExecMainStartTimestamp is empty and the supervisor reports the backup
+        # overdue. The supervisor defect itself is WP-545's. Period stays 6 h (catalog 21600).
         [Timer]
-        OnCalendar=*-*-* 03,09,15,21:00:00
+        OnCalendar=*-*-* 01,07,13,19:45:00 UTC
         Persistent=true
 
         [Install]
@@ -1221,6 +1226,41 @@
 
         [Install]
         WantedBy=default.target
+      '';
+    };
+    # WP-627 Ф7 (peer-session 2026-12-14-06): daily reconciliation of tsekh-1 with the clock
+    # registry (DS-my-strategy calendar/process-catalog.yaml, entry clock-reconcile-tsekh1).
+    # Hand-placed on 14.12, moved here on 15.12 (pilot); the DS-my-strategy deploy/systemd copy
+    # is gone. 06:00 machine time is outside the 03:00-03:59 DST window.
+    "iwe-clock-reconcile.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE clock reconciliation timer (daily 06:00 machine time, WP-627 Ф7)
+
+        [Timer]
+        OnCalendar=*-*-* 06:00:00
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-clock-reconcile.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE clock reconciliation of tsekh-1 with the clock registry (WP-627 Ф7)
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/bin/bash /home/tseren/IWE/DS-my-strategy/scripts/clock-reconcile.sh
+        Environment=HOME=/home/tseren
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        StandardOutput=append:/home/tseren/IWE/DS-my-strategy/logs/clock-reconcile.log
+        StandardError=append:/home/tseren/IWE/DS-my-strategy/logs/clock-reconcile.err.log
       '';
     };
   };
