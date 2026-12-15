@@ -197,6 +197,25 @@ assert "$(printf '%s' "$out" | jq_ "','.join(d['ostalos']['missing_fields'])")" 
 assert "$(printf '%s' "$out" | jq_ "d['ostalos']['subsections_inside']")" "1" "nested subsection counted"
 
 
+echo "scenario 9b: --ostalos-check takes the cases format when the section has a case (pilot 15.12, WP-561 F115)"
+write_card; python3 - "$CARD" <<'P'
+import re, sys; p=sys.argv[1]; t=open(p).read()
+cases = ("## Осталось\n\n**Следующий шаг:**\n- Ф3 — Д-1: проверить\n\n**Ближайшие дела:**\n"
+         "- Д-1 · Ф3 · проверить · агент · срок: 2026-12-21\n\n**Ждёт вашего слова:** нет.\n\n"
+         "**Ждём ответа или события:** нет.\n\n**Контекст для следующей сессии:** smoke\n**Актуально до:** н/п\n")
+t = re.sub(r"## Осталось\n.*?(?=\n## )", cases, t, count=1, flags=re.S)
+open(p,"w").write(t)
+P
+out=$(run --ostalos-check)
+assert "$(printf '%s' "$out" | jq_ "d['ostalos']['ok']")" "True" "cases format without the eight fields -> ok"
+python3 - "$CARD" <<'P'
+import sys; p=sys.argv[1]; t=open(p).read()
+open(p,"w").write(t.replace("**Ждёт вашего слова:** нет.\n", ""))
+P
+out=$(run --ostalos-check)
+assert "$(printf '%s' "$out" | jq_ "','.join(d['ostalos']['missing_fields'])")" "Ждёт вашего слова" "missing cases field named"
+
+
 mkcard() {  # <frontmatter-extra-lines> <body>  -> writes $CARD with standard head/Осталось/Журнал
   { printf -- '---\nwp: 9201\ntitle: "Fixture"\nstatus: in_progress\ncreated: 2026-08-01\n%s---\n# WP-9201\n\n%s\n## Осталось\n\n**Что пробовали:** x\n**Что узнали:** y\n**Что дальше:**\n- [ ] z\n**Следующий шаг:** нет\n**Контекст для следующей сессии:** z\n**Заблокировано:** нет\n**Зависит от:** нет\n**Актуально до:** н/п\n\n## Журнал\n\n- 2026-08-01: создана\n' "$1" "$2"; } > "$CARD"
 }

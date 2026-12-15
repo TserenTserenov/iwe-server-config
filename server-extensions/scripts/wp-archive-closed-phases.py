@@ -87,6 +87,13 @@ OSTALOS_FIELDS = (
     "Что пробовали", "Что узнали", "Что дальше", "Следующий шаг",
     "Контекст для следующей сессии", "Заблокировано", "Зависит от", "Актуально до",
 )
+# Main format since pilot's decision 15.12 (WP-561 F115): a section with a case Д-N
+# needs these fields; the eight above stay for cards not rebuilt yet.
+CASES_FIELDS = (
+    "Следующий шаг", "Ближайшие дела", "Ждёт вашего слова", "Ждём ответа или события",
+    "Контекст для следующей сессии", "Актуально до",
+)
+CASE_ID_RE = re.compile(r"\bД-\d+\b")
 POLICY_TAG = "protocol-close-5c-2026-09-27"
 
 
@@ -299,7 +306,8 @@ def ostalos_check(card: Card) -> dict:
         res["problems"] = ["секция «## Осталось» должна быть ровно одна (точное написание)"]
         return res
     body = card.section_text(exact[0])
-    missing = [f for f in OSTALOS_FIELDS if not re.search(rf"^\*\*{re.escape(f)}:?\*\*", body, re.M)]
+    required = CASES_FIELDS if CASE_ID_RE.search(re.sub(r"~~[^~]*~~", "", body)) else OSTALOS_FIELDS
+    missing = [f for f in required if not re.search(rf"^\*\*{re.escape(f)}:?\*\*", body, re.M)]
     subsections = [ln for ln in body.split("\n") if ln.startswith("### ") or re.match(r"^\*\*Ф\d+", ln)]
     res.update({"lines": body.count("\n") + 1, "bytes": len(body.encode("utf-8")),
                 "missing_fields": missing, "subsections_inside": len(subsections)})

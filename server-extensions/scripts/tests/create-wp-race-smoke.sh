@@ -89,20 +89,19 @@ if [ -f "$GOV/inbox/WP-101/WP-101.md" ]; then
   REGISTRY_TITLE_MATCH=$(grep -q "$(echo "$CARD_TITLE" | sed 's/title: "//;s/"$//')" "$GOV/docs/WP-REGISTRY.md" && echo yes || echo no)
   check "название в карточке совпадает с REGISTRY (не смешаны две сессии)" "yes" "$REGISTRY_TITLE_MATCH"
 
+  # Cases format of «Осталось», main since the pilot's decision 15.12 (WP-561 F115).
   for field in \
-    "Что пробовали" \
-    "Что узнали" \
-    "Что дальше" \
     "Следующий шаг" \
+    "Ближайшие дела" \
+    "Ждёт вашего слова" \
+    "Ждём ответа или события" \
     "Контекст для следующей сессии" \
-    "Заблокировано" \
-    "Зависит от" \
     "Актуально до"; do
     FIELD_COUNT=$(grep -Fc "**${field}:**" "$CARD_FILE")
     check "поле '${field}' создано ровно один раз" "1" "$FIELD_COUNT"
   done
-  MEMORY_COUNT=$(grep -c '^[[:space:]]*→ memory:' "$CARD_FILE")
-  check "строка → memory создана ровно один раз" "1" "$MEMORY_COUNT"
+  CASE_COUNT=$(grep -c '^- Д-1 · ' "$CARD_FILE")
+  check "первое дело Д-1 создано ровно один раз" "1" "$CASE_COUNT"
 fi
 
 echo
