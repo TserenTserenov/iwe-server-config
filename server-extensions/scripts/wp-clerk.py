@@ -37,9 +37,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import phase_status  # noqa: E402
 
-NOTE_VERSION = 1
+NOTE_VERSION = 2
+# Version 1 notes (13-15.12) stay readable: they lack pilot_line, the last «Дальше» line.
+NOTE_VERSIONS = (1, 2)
 REQUIRED = ("version", "wp", "session", "baseline", "phases", "journal", "next_step",
             "carried", "items", "learned", "budget_add")
+REQUIRED_SINCE_V2 = ("pilot_line",)
+PILOT_LINE_PREFIX = "Дальше:"
+# Rule 6 of the pilot style pack: done work is «вы: решить, что дальше - …»; it asks no choice.
+DONE_WORK_RE = re.compile(r"^вы\s*:\s*решить,\s*что\s+дальше\b", re.IGNORECASE)
+PILOT_MOVE_RE = re.compile(r"^вы\b", re.IGNORECASE)
 OUTCOMES = {"open", "wait", "pilot", "done", "dropped"}
 DEADLINE_OPS = {"add", "move", "drop"}
 ITEM_ID_RE = re.compile(r"^(Д-\d+|н\d+)$")
@@ -174,13 +181,48 @@ def object_list(note: dict, key: str, v: Verdict) -> list[dict]:
     return value
 
 
+def pilot_line_problems(note: dict) -> list[str]:
+    """Why the note's pilot_line cannot travel to the next session (WP-561 Ф115 §19), [] when it can.
+
+    pilot_line is the «Дальше» line the agent shows the pilot last, written into the note
+    first.  When the line hands the pilot a move other than "decide what's next" after done
+    work, the choice must also be an item with outcome pilot marked in_pilot_line: a line
+    alone was lost twice on 14.12 (WP-561, WP-589).  Shared by the close and the Stop gate.
+    """
+    problems = []
+    line = note.get("pilot_line")
+    if not text_value(line) or "\n" in line:
+        return ["pilot_line: нужна одна непустая строка «Дальше: …» — та, что будет последней в ответе пилоту"]
+    if not line.startswith(PILOT_LINE_PREFIX):
+        problems.append(f"pilot_line: строка должна начинаться с «{PILOT_LINE_PREFIX}»")
+    items = [x for key in ("carried", "items") for x in (note.get(key) or []) if isinstance(x, dict)]
+    marked = [x for x in items if x.get("in_pilot_line") is True]
+    problems += [f"{x.get('id', '?')}: in_pilot_line только у дела с исходом pilot"
+                 for x in marked if x.get("outcome") != "pilot"]
+    body = line[len(PILOT_LINE_PREFIX):].strip() if line.startswith(PILOT_LINE_PREFIX) else line.strip()
+    if PILOT_MOVE_RE.match(body) and not DONE_WORK_RE.match(body) and not any(
+            x.get("outcome") == "pilot" for x in marked):
+        problems.append("в строке «Дальше» ход пилота, а в записке нет его дела: "
+                        "добавь дело с outcome pilot и in_pilot_line: true")
+    resolved = note.get("pilot_resolved")
+    if "pilot_resolved" in note and not (isinstance(resolved, list) and all(text_value(x) for x in resolved)):
+        problems.append("pilot_resolved: нужен список непустых строк — дел пилота, решённых в этой сессии")
+    return problems
+
+
 def check_header(note: dict, wp_from_card: str | None, v: Verdict) -> None:
-    missing = [key for key in REQUIRED if key not in note]
+    version = note.get("version")
+    required = REQUIRED + (REQUIRED_SINCE_V2 if version == 2 else ())
+    missing = [key for key in required if key not in note]
     if missing:
         v.refuse("нет обязательных полей: " + ", ".join(missing))
-    version = note.get("version")
-    if type(version) is not int or version != NOTE_VERSION:
-        v.refuse(f"версия записки {version!r}, программа понимает {NOTE_VERSION}")
+    if type(version) is not int or version not in NOTE_VERSIONS:
+        v.refuse(f"версия записки {version!r}, программа понимает {', '.join(map(str, NOTE_VERSIONS))}")
+    elif version == 1:
+        v.note("записка версии 1: строки «Дальше» (pilot_line) нет, следующая сессия её не увидит")
+    else:
+        for problem in pilot_line_problems(note):
+            v.refuse(problem)
     wp = note.get("wp")
     if not isinstance(wp, str) or not WP_RE.match(wp):
         v.refuse(f"РП «{wp}» не вида WP-N")

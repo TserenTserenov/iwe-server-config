@@ -82,7 +82,11 @@
 #                                      # record binds the exact path: after
 #                                      # recover-orphaned renames the file
 #                                      # (.recovery-pending/.recovered) retire again.
-#   heal <slug> [--apply --reason "<why>" [--discard-unpublished]]
+#   heal <slug> [--apply --reason "<why>" [--discard-unpublished] | --check]
+#                                      # WP-484 I-91: --check prints the same facts as JSON
+#                                      # (schema heal-check/v1) with NO side effects: unlike the
+#                                      # plain dry run it never messages the pilot and never
+#                                      # touches notify markers. For the night summary.
 #                                      # WP-484 Ф250: one command for a stuck session on THIS
 #                                      # host. Default is a DRY RUN (changes nothing): owner
 #                                      # state, unsaved work, the exact steps and the single
@@ -5808,6 +5812,7 @@ BASE_SHA=""
 RENEW_FOREIGN=0
 RETIRE_CONFIRM_NO_LIVE_OWNER=0
 HEAL_APPLY=0
+HEAL_CHECK=0
 HEAL_DISCARD_UNPUBLISHED=0
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
@@ -5987,6 +5992,9 @@ while [[ $# -gt 0 ]]; do
     # WP-484 Ф250: heal is a dry run unless --apply is given. Validated
     # against CMD below (no flag is ever silently ignored).
     --apply) HEAL_APPLY=1; shift ;;
+    # WP-484 I-91: side-effect-free facts as JSON for the night summary
+    # (the plain dry run may message the pilot and touches notify markers).
+    --check) HEAL_CHECK=1; shift ;;
     --discard-unpublished) HEAL_DISCARD_UNPUBLISHED=1; shift ;;
     --source-commit)
       if [[ $# -lt 2 || -z "$2" ]]; then
@@ -6109,6 +6117,12 @@ if [ -n "$HOT_LOCK_TOKEN" ] && [ "$CMD" != "check-hot-lock" ] && [ "$CMD" != "un
 fi
 if { [ "$HEAL_APPLY" -eq 1 ] || [ "$HEAL_DISCARD_UNPUBLISHED" -eq 1 ]; } && [ "$CMD" != "heal" ]; then
   fail "--apply и --discard-unpublished применимы только к heal" 1
+fi
+if [ "$HEAL_CHECK" -eq 1 ] && [ "$CMD" != "heal" ]; then
+  fail "--check применим только к heal" 1
+fi
+if [ "$HEAL_CHECK" -eq 1 ] && [ "$HEAL_APPLY" -eq 1 ]; then
+  fail "heal: --check и --apply несовместимы (--check ничего не меняет)" 1
 fi
 if [ "$HEAL_DISCARD_UNPUBLISHED" -eq 1 ] && [ "$HEAL_APPLY" -ne 1 ]; then
   fail "--discard-unpublished имеет смысл только вместе с --apply" 1
@@ -19984,13 +19998,13 @@ $HEAL_QUARANTINES" 1
     HEAL_DEAD_WHY="в семафоре нет числового pid"
   fi
   HEAL_WT=$(_semaphore_session_worktree "$HEAL_SEM")
-  HEAL_CHANGED=0; HEAL_UNPUBLISHED=0; HEAL_WORK="не проверялась (семафор уже в карантине)"
+  HEAL_CHANGED=0; HEAL_UNPUBLISHED=0; HEAL_WORK="не проверялась (семафор уже в карантине)"; HEAL_WORK_CHECKED=0
   if [ "$HEAL_ACTIVE" -eq 1 ]; then
     HEAL_WORK_RAW=$(unsaved_work_in_worktree "$HEAL_WT")
     case "$HEAL_WORK_RAW" in
       gone) HEAL_WORK="рабочей копии уже нет" ;;
       unknown) HEAL_WORK="проверить не удалось (копии нет в семафоре, git-ошибка или нет origin/main)" ;;
-      *) read -r HEAL_CHANGED HEAL_UNPUBLISHED <<< "$HEAL_WORK_RAW"
+      *) read -r HEAL_CHANGED HEAL_UNPUBLISHED <<< "$HEAL_WORK_RAW"; HEAL_WORK_CHECKED=1
          HEAL_WORK="изменённых файлов $HEAL_CHANGED, неопубликованных коммитов $HEAL_UNPUBLISHED (копия: $HEAL_WT)" ;;
     esac
   fi
@@ -20022,6 +20036,29 @@ $HEAL_QUARANTINES" 1
   HEAL_APPLY_CMD="session-guard.sh heal $HEAL_SLUG --apply --reason \"<что случилось>\""
   [ "$HEAL_UNSAVED" -eq 0 ] || HEAL_APPLY_CMD="$HEAL_APPLY_CMD --discard-unpublished"
 
+  if [ "$HEAL_CHECK" -eq 1 ]; then
+    # Facts only: no Telegram, no notify markers, no ledger. Counts, not lists.
+    jq -n \
+      --arg semaphore "$HEAL_BASE" --arg session_id "$HEAL_SID" --arg target "$HEAL_SLUG" \
+      --arg slug "$(_semaphore_last_field "$HEAL_SEM" slug)" \
+      --arg wp "$HEAL_WP" --argjson active "$HEAL_ACTIVE" \
+      --argjson dead_proven "$HEAL_DEAD_PROVEN" --arg dead_why "$HEAL_DEAD_WHY" \
+      --argjson work_checked "$HEAL_WORK_CHECKED" --argjson changed "$HEAL_CHANGED" \
+      --argjson unpublished "$HEAL_UNPUBLISHED" \
+      --argjson own_cards "$(printf '%s\n' "$HEAL_OWN_CARDS" | grep -c . || true)" \
+      --argjson foreign_cards "$(printf '%s\n' "$HEAL_FOREIGN_CARDS" | grep -c . || true)" \
+      --argjson obligations "$(printf '%s' "$HEAL_OBLIGATION" | grep -c . || true)" \
+      --argjson tickets "$(printf '%s\n' "$HEAL_TICKETS" | grep -c . || true)" \
+      --argjson needs_pilot_word "$HEAL_NEEDS_WORD" --arg apply_cmd "$HEAL_APPLY_CMD" \
+      '{schema: "heal-check/v1", semaphore: $semaphore, session_id: $session_id, target: $target, slug: $slug, wp: $wp,
+        active: ($active == 1), dead_proven: ($dead_proven == 1), dead_why: $dead_why,
+        work_checked: ($work_checked == 1), changed_files: $changed, unpublished_commits: $unpublished,
+        own_cards: $own_cards, foreign_cards: $foreign_cards, obligations: $obligations, tickets: $tickets,
+        needs_pilot_word: ($needs_pilot_word == 1),
+        nothing_left: ($active == 0 and $own_cards == 0 and $obligations == 0 and $tickets == 0),
+        apply_cmd: $apply_cmd}'
+    exit 0
+  fi
   if [ "$HEAL_APPLY" -eq 0 ]; then
     echo "heal $HEAL_SLUG — СУХОЙ ПРОГОН, сессия не изменена"
     echo "Запись: $HEAL_BASE ($([ "$HEAL_ACTIVE" -eq 1 ] && echo "активный семафор" || echo "уже в карантине"))"

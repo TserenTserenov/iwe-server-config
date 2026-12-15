@@ -587,4 +587,42 @@ grep -q 'nonce-alt-1' <<<"$OUT" || fail "ticket from IWE_RUNTIME_DIR not listed:
 sg IWE_RUNTIME_DIR="$ALT_RUNTIME" -- heal alt-1 --apply --reason r >/dev/null || fail "alt-runtime heal failed"
 [ ! -e "$ALT_RUNTIME/close-tickets/nonce-alt-1.json" ] || fail "ticket in IWE_RUNTIME_DIR not voided"
 
+# 18. WP-484 I-91: --check prints the facts as JSON with no side effects at all
+# (the plain dry run sends the pilot's line and writes/clears notify markers).
+TG_BEFORE=$(wc -l < "$TG_LOG" 2>/dev/null || echo 0)
+write_semaphore chk-live "$$" "$HOST"
+OUT=$(sg -- heal chk-live --check) || fail "--check on a live owner failed: $OUT"
+[ "$(jq -r .schema <<<"$OUT")" = heal-check/v1 ] || fail "--check schema wrong: $OUT"
+[ "$(jq -r '.active, .needs_pilot_word, .nothing_left' <<<"$OUT" | tr '\n' ' ')" = "true true false " ] \
+  || fail "--check verdict for a live owner wrong: $OUT"
+[ "$(wc -l < "$TG_LOG" 2>/dev/null || echo 0)" = "$TG_BEFORE" ] || fail "--check sent a message to the pilot"
+! compgen -G "$MARK_DIR/chk-live@*" >/dev/null || fail "--check wrote a notify marker"
+write_semaphore chk-q "$DEAD_PID" "$HOST"
+mv "$SESSION_DIR/claude-code-chk-q.open" "$SESSION_DIR/claude-code-chk-q.open.orphaned-dead-interactive"
+mkdir -p "$MARK_DIR/chk-q@kept@1"
+OUT=$(sg -- heal chk-q --check) || fail "--check on a quarantine failed: $OUT"
+[ "$(jq -r '.active, .needs_pilot_word, .nothing_left, .semaphore' <<<"$OUT" | tr '\n' ' ')" \
+  = "false false true claude-code-chk-q.open.orphaned-dead-interactive " ] || fail "--check verdict for a quarantine wrong: $OUT"
+[ -d "$MARK_DIR/chk-q@kept@1" ] || fail "--check cleared a notify marker (the plain dry run does, --check must not)"
+if OUT=$(sg -- heal chk-q --check --apply --reason r 2>&1); then fail "--check with --apply accepted: $OUT"; fi
+grep -q 'несовместимы' <<<"$OUT" || fail "--check/--apply refusal unclear: $OUT"
+[ -f "$SESSION_DIR/claude-code-chk-q.open.orphaned-dead-interactive" ] || fail "a refused --check --apply changed the quarantine"
+# Active, dead-proven owner with a pending ticket: the agent class, and --check changes no state.
+write_semaphore chk-dead "$DEAD_PID" "$HOST"
+echo '{"session_id": "harness-chk-dead"}' > "$TICKET_DIR/nonce-chk-dead.json"
+BEFORE=$(state_snapshot)
+OUT=$(sg -- heal chk-dead --check) || fail "--check on a dead owner failed: $OUT"
+[ "$BEFORE" = "$(state_snapshot)" ] || fail "--check changed the state"
+[ "$(jq -r '.active, .dead_proven, .needs_pilot_word, .nothing_left, .tickets, .work_checked, .slug, .target' <<<"$OUT" | tr '\n' ' ')" \
+  = "true true false false 1 false chk-dead chk-dead " ] || fail "--check verdict for a dead owner wrong: $OUT"
+grep -q 'heal chk-dead --apply' <<<"$(jq -r .apply_cmd <<<"$OUT")" || fail "apply_cmd missing: $OUT"
+# An ambiguous target: refused, and nothing that parses as the JSON verdict on stdout.
+for n in 1 2; do
+  write_semaphore "chk-amb-$n" "$DEAD_PID" "$HOST" "slug: chk-amb"
+  mv "$SESSION_DIR/claude-code-chk-amb-$n.open" "$SESSION_DIR/claude-code-chk-amb-$n.open.orphaned-dead-interactive"
+done
+if OUT=$(env -u CLAUDE_CODE_SESSION_ID IWE_ROOT="$TEST_ROOT" IWE_GOVERNANCE_REPO=DS-strategy PATH="$TEST_ROOT/bin:$PATH" \
+    /bin/bash "$GUARD" heal chk-amb --check 2>/dev/null); then fail "an ambiguous --check target was accepted: $OUT"; fi
+[ -z "$OUT" ] || fail "an ambiguous --check printed to stdout: $OUT"
+
 echo "PASS: session-guard-heal-smoke"

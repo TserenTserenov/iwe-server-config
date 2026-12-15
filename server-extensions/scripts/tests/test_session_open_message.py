@@ -172,6 +172,87 @@ class PreviousJournal(unittest.TestCase):
         self.assertIsNone(som.previous_journal(self.root, "WP-262", ""))
 
 
+class PilotHandoff(unittest.TestCase):
+    """The last «Дальше» line and the pilot's open words across notes (WP-561 F115 §19)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def note(self, days_ago, name, note, mtime=1000):
+        day = datetime.date.today() - datetime.timedelta(days=days_ago)
+        folder = os.path.join(self.root, day.strftime("%Y-%m"))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{day.isoformat()}-WP-561-{name}.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(journal("WP-561", {"Главный инсайт": "x"}))
+        os.utime(path, (mtime, mtime))
+        with open(path[: -len(".md")] + ".handoff.json", "w", encoding="utf-8") as f:
+            json.dump(note, f, ensure_ascii=False)
+
+    def lines(self, log_path="/nonexistent/pilot-line.jsonl"):
+        found = som.previous_journal(self.root, "WP-561", "")
+        return som.pilot_handoff_lines(self.root, "WP-561", "", found[0] if found else None, log_path=log_path)
+
+    def test_latest_pilot_line_is_shown_verbatim(self):
+        self.note(1, "a", {"pilot_line": "Дальше: вы: старое"})
+        self.note(0, "b", {"pilot_line": "Дальше: вы: выбрать главный формат"})
+        self.assertEqual(self.lines()[0], "- прошлая сессия закончилась строкой: Дальше: вы: выбрать главный формат")
+
+    def test_old_note_without_pilot_line_says_it_was_not_saved(self):
+        self.note(0, "a", {"next_step": "Ф115"})
+        self.assertEqual(self.lines(), ["- строка «Дальше» прошлой сессии не сохранена (записка без поля pilot_line)"])
+
+    def test_pilot_item_not_carried_by_the_next_note_still_waits(self):
+        # Live 14.12: session 4385596c put the format choice to the pilot, f0993c02 dropped it.
+        self.note(1, "a", {"items": [{"what": "главный формат «Осталось»", "outcome": "pilot"}]})
+        self.note(0, "b", {"pilot_line": "Дальше: вы: решить, что дальше - готово",
+                           "items": [{"what": "починка тестов", "outcome": "pilot"}]})
+        lines = self.lines()
+        self.assertIn("- ждут вашего слова из прошлых записок (старые первыми):", lines)
+        day = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+        self.assertIn(f"  - {day} · главный формат «Осталось»", lines)
+        self.assertFalse(any("починка тестов" in line for line in lines), "latest note items are listed under it")
+
+    def test_resolved_item_leaves_and_relisted_item_returns(self):
+        self.note(2, "a", {"items": [{"what": "Главный  формат", "outcome": "pilot"},
+                                     {"what": "тесты", "outcome": "pilot"}]})
+        self.note(1, "b", {"pilot_resolved": ["главный формат", "тесты"]})
+        self.note(0, "c", {"pilot_line": "Дальше: я: жду", "pilot_resolved": [],
+                           "carried": [{"what": "тесты", "outcome": "pilot"}]})
+        self.assertEqual(self.lines(), ["- прошлая сессия закончилась строкой: Дальше: я: жду"])
+        self.note(0, "c", {"pilot_line": "Дальше: я: жду"})
+        self.note(0, "d", {"pilot_line": "Дальше: я: ждём"}, mtime=2000)
+        self.assertFalse(any("формат" in line for line in self.lines()))
+
+    def test_old_latest_note_keeps_its_line_but_old_pilot_items_drop(self):
+        self.note(som.PILOT_WINDOW_DAYS + 1, "a", {"pilot_line": "Дальше: вы: давнее",
+                                                   "items": [{"what": "древнее", "outcome": "pilot"}]})
+        self.note(som.PILOT_WINDOW_DAYS + 2, "b", {"items": [{"what": "ещё древнее", "outcome": "pilot"}]})
+        self.assertEqual(self.lines(), ["- прошлая сессия закончилась строкой: Дальше: вы: давнее"])
+
+    def test_latest_journal_without_note_is_not_replaced_by_an_older_note(self):
+        self.note(1, "a", {"pilot_line": "Дальше: вы: старое"})
+        day = datetime.date.today()
+        path = os.path.join(self.root, day.strftime("%Y-%m"), f"{day.isoformat()}-WP-561-b.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(journal("WP-561", {"Следующий шаг": "Ф115"}))
+        self.assertEqual(self.lines()[0], "- строка «Дальше» прошлой сессии не сохранена (записки нет)")
+
+    def test_gate_gave_up_shows_what_the_pilot_saw(self):
+        self.note(0, "a", {"pilot_line": "Дальше: вы: А"})
+        relative = som.previous_journal(self.root, "WP-561", "")[0]
+        log = os.path.join(self.root, "pilot-line.jsonl")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"orz_file": relative, "outcome": "not_saved", "shown": "Дальше: вы: Б"},
+                               ensure_ascii=False) + "\n{broken\n")
+        self.assertIn("- ⚠ проверка перед остановкой не добилась совпадения: пилот видел «Дальше: вы: Б»",
+                      self.lines(log_path=log))
+
+
 class NoteShapes(unittest.TestCase):
     """A note is written by an agent: odd field types are skipped, never raised."""
 

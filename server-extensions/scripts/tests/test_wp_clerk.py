@@ -49,7 +49,7 @@ def blob_oid(text: str) -> str:
 
 
 GOOD_NOTE = {
-    "version": 1,
+    "version": 2,
     "wp": "WP-561",
     "session": "ba0a4fa31a94cf2d",
     "baseline": blob_oid(CARD),
@@ -62,8 +62,9 @@ GOOD_NOTE = {
     ],
     "items": [
         {"id": "н1", "phase": "Ф115", "what": "обещание в пак", "who": "agent", "due": "2026-12-15", "outcome": "open"},
-        {"id": "н2", "what": "решить по Ф72", "who": "pilot", "outcome": "pilot"},
+        {"id": "н2", "what": "решить по Ф72", "who": "pilot", "outcome": "pilot", "in_pilot_line": True},
     ],
+    "pilot_line": "Дальше: вы: решить по Ф72, блокировать или нет - после этого я включу блок",
     "phase_changes": [{"phase": "Ф115", "set": {"next_action": "программа в режиме наблюдения"}}],
     "mail": [{"id": "И-57", "place": "Ф110"}],
     "learned": [{"text": "проверка читает сервер до публикации", "route": "F115 раздел 9"}],
@@ -218,10 +219,50 @@ class ClerkRun(unittest.TestCase):
         self.refused_with(self.note_with(wp="WP-484"), "записка про WP-484, а карточка про WP-561")
 
     def test_missing_fields_and_wrong_version_are_refused(self):
-        note = self.note_with(version=2)
+        note = self.note_with(version=3)
         del note["journal"]
         result = self.refused_with(note, "нет обязательных полей: journal")
-        self.assertIn("версия записки 2", result.stdout)
+        self.assertIn("версия записки 3", result.stdout)
+
+    # WP-561 F115 §19: the last «Дальше» line travels in the note (version 2).
+    def test_v1_note_without_pilot_line_is_accepted_with_a_note(self):
+        note = self.note_with(version=1)
+        del note["pilot_line"]
+        result = self.run_clerk(note)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("записка версии 1: строки «Дальше» (pilot_line) нет", result.stdout)
+
+    def test_v2_note_needs_pilot_line(self):
+        note = self.note_with()
+        del note["pilot_line"]
+        self.refused_with(note, "нет обязательных полей: pilot_line")
+
+    def test_pilot_line_is_one_dalshe_line(self):
+        self.refused_with(self.note_with(pilot_line="вы: решить"), "должна начинаться с «Дальше:»")
+        self.refused_with(self.note_with(pilot_line="Дальше: вы:\nрешить"), "нужна одна непустая строка «Дальше: …»")
+
+    def test_pilot_move_needs_marked_item(self):
+        note = self.note_with()
+        del note["items"][1]["in_pilot_line"]
+        self.refused_with(note, "в строке «Дальше» ход пилота, а в записке нет его дела")
+
+    def test_done_work_and_agent_lines_need_no_item(self):
+        for line in ("Дальше: вы: решить, что дальше - Ф115 выполнена; я предлагаю замер 20.12",
+                     "Дальше: я: жду фоновую проверку, вернусь в 08:30"):
+            note = self.note_with(pilot_line=line)
+            del note["items"][1]["in_pilot_line"]
+            result = self.run_clerk(note)
+            self.assertEqual(result.returncode, 0, line + "\n" + result.stdout)
+
+    def test_mark_only_on_pilot_items(self):
+        note = self.note_with()
+        note["items"][0]["in_pilot_line"] = True
+        self.refused_with(note, "н1: in_pilot_line только у дела с исходом pilot")
+
+    def test_pilot_resolved_is_list_of_texts(self):
+        self.refused_with(self.note_with(pilot_resolved="Ф72"), "pilot_resolved: нужен список непустых строк")
+        result = self.run_clerk(self.note_with(pilot_resolved=["решить по Ф70"]))
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_multiline_next_step_is_refused(self):
         self.refused_with(self.note_with(next_step="раз\nдва"), "next_step: нужна одна непустая строка")

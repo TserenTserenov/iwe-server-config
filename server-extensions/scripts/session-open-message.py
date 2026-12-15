@@ -49,6 +49,9 @@ SUMMARY_PREFIXES = ("Просьба: ", "Выжимка: ")
 SUMMARY_LIMIT = 140
 PHASE_LIMIT = 12
 HANDOFF_LINE_LIMIT = 6
+PILOT_WINDOW_DAYS = 14
+PILOT_LINE_LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              ".iwe-runtime", "wp-clerk", "pilot-line.jsonl")
 HANDOFF_TEXT_LIMIT = 220
 NEXT_STEP_LABEL_RE = re.compile(r"^\*\*Следующий шаг(?: \([^)]*\))?:\*\*")
 REMAINING_RE = re.compile(r"^## Осталось[^\n]*$", re.MULTILINE)
@@ -383,6 +386,91 @@ def previous_journal(sessions_dir, wp, current_journal, skipped=None):
     return None
 
 
+def read_note(journal_path):
+    """The handoff note beside a journal as a dict, None when there is none or it is unreadable."""
+    note_path = journal_path[: -len(".md")] + ".handoff.json"
+    try:
+        with open(note_path, encoding="utf-8-sig") as f:
+            note = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return note if isinstance(note, dict) else None
+
+
+def pilot_key(text):
+    return " ".join(text.lower().split())
+
+
+def not_saved_line(log_path, journal):
+    """What the pilot saw when the Stop gate gave up on this journal's session, None otherwise.
+
+    The gate's log lives on the machine that closed the session: an opening elsewhere
+    does not see it (limit of WP-561 F115 §19, the note is the cross-machine carrier).
+    """
+    shown = None
+    try:
+        with open(log_path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("orz_file") == journal and entry.get("outcome") == "not_saved":
+                    shown = text_of(entry.get("shown")) or "ответ без строки «Дальше» в конце"
+    except OSError:
+        return None
+    return shown
+
+
+def pilot_handoff_lines(sessions_dir, wp, current_journal, latest, log_path=PILOT_LINE_LOG):
+    """The previous session's «Дальше» line and the pilot's open words from earlier notes (WP-561 F115 §19).
+
+    Live 14.12: a choice put to the pilot only in the chat, and one put in a note the
+    next session did not carry over, both vanished; while the Clerk only observes, the
+    card does not keep them. `latest` is the journal previous_journal() chose (any age):
+    its note's pilot_line is shown verbatim, or why there is none. Pilot items of the
+    WP's notes of the last PILOT_WINDOW_DAYS days are gathered; an item leaves only
+    through pilot_resolved of a later note; the latest note's own items are listed
+    under it and not repeated here.
+    """
+    if latest is None:
+        return []
+    lines = []
+    note = read_note(os.path.join(sessions_dir, latest))
+    line = text_of(note.get("pilot_line")) if note else ""
+    if line:
+        lines.append(f"- прошлая сессия закончилась строкой: {line}")
+    else:
+        why = "записка без поля pilot_line" if note else "записки нет"
+        lines.append(f"- строка «Дальше» прошлой сессии не сохранена ({why})")
+    shown = not_saved_line(log_path, latest)
+    if shown:
+        lines.append(f"- ⚠ проверка перед остановкой не добилась совпадения: пилот видел «{clip(shown)}»")
+    cutoff = (datetime.date.today() - datetime.timedelta(days=PILOT_WINDOW_DAYS)).isoformat()
+    notes = []
+    for relative, path in wp_journals(sessions_dir, wp, current_journal):
+        if relative.split("/")[-1][:10] < cutoff:
+            break
+        found = read_note(path)
+        if found is not None:
+            notes.append((relative.split("/")[-1][:10], relative == latest, found))
+    waiting = {}
+    for day, is_latest, found in reversed(notes):
+        for resolved in as_list(found.get("pilot_resolved")):
+            waiting.pop(pilot_key(text_of(resolved)), None)
+        for item in as_list(found.get("carried")) + as_list(found.get("items")):
+            what = text_of(item.get("what")) if isinstance(item, dict) else ""
+            if what and item.get("outcome") == "pilot":
+                waiting[pilot_key(what)] = (day, what, is_latest)
+    earlier = sorted((day, what) for day, what, is_latest in waiting.values() if not is_latest)
+    if earlier:
+        lines.append("- ждут вашего слова из прошлых записок (старые первыми):")
+        lines += [f"  - {day} · {clip(what)}" for day, what in earlier[:HANDOFF_LINE_LIMIT]]
+        if len(earlier) > HANDOFF_LINE_LIMIT:
+            lines.append(f"  - и ещё {len(earlier) - HANDOFF_LINE_LIMIT} — в записках РП за {PILOT_WINDOW_DAYS} дней")
+    return lines
+
+
 def handoff_lines(opts):
     """The «передача прошлой сессии» part of the message (WP-561 F115, pilot 14.12)."""
     lines = ["Передача прошлой сессии — скажи пилоту, что из этого берёшь сейчас и что откладываешь:"]
@@ -403,6 +491,7 @@ def handoff_lines(opts):
     else:
         empty = []
         found = previous_journal(opts.sessions_dir, opts.wp, opts.journal, skipped=empty)
+        lines += pilot_handoff_lines(opts.sessions_dir, opts.wp, opts.journal, found[0] if found else None)
         if empty:
             # Live 14.12 (WP-510): the latest session left an empty journal, and
             # «журнала нет» read as if there had been no session at all.
