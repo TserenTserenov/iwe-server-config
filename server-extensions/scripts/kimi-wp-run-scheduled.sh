@@ -2714,14 +2714,12 @@ fi  # IS_TASK
 RC=0
 case "$AGENT" in
   kimi)
-    KIMI_BIN="$(command -v kimi 2>/dev/null || true)"
-    if [ -z "$KIMI_BIN" ]; then
-      KIMI_CANDIDATE="$HOME/Library/Application Support/Code/User/globalStorage/moonshot-ai.kimi-code/bin/kimi/kimi"
-      [ ! -x "$KIMI_CANDIDATE" ] || KIMI_BIN="$KIMI_CANDIDATE"
-    fi
-    if [ -z "$KIMI_BIN" ]; then
-      log "ERROR: kimi binary not found"
-      set_status failed; report_line failed "kimi binary not found"
+    # Pinned legacy Kimi CLI 1.43 (WP-589 F29, DRR И-33): no PATH lookup, so installing
+    # Kimi Code 2.x as `kimi` cannot switch scheduled runs to another engine silently.
+    KIMI_BIN="${IWE_KIMI_LEGACY_BIN:-$HOME/.iwe/vendor/kimi-cli-1.43.0/kimi}"
+    if [ ! -x "$KIMI_BIN" ]; then
+      log "ERROR: pinned kimi binary not found: $KIMI_BIN"
+      set_status failed; report_line failed "pinned kimi binary not found"
       bash "$IWE_ROOT/scripts/session-guard.sh" close --agent "$AGENT" >>"$LOG" 2>&1
       cleanup; exit 1
     fi

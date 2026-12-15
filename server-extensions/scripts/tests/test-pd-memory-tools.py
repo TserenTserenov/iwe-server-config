@@ -416,6 +416,17 @@ class Loader(unittest.TestCase):
             self.assertNotIn(OWNER, res.stdout)
             self.assertIn("карточка «кто вы» не показана: в ней найдено", res.stdout)
 
+    def test_card_with_a_phone_without_plus_is_not_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, phone in enumerate(("8 916 123-45-67", "8(916)1234567", "79161234567", "8 (916) 123 45 67")):
+                persona = self.persona(Path(tmp) / f"p{i}", f"Математик. Звоните {phone}.")
+                res = run(TOOLS / "load_context.py", "--repo", Path(tmp) / "absent", "--persona", persona)
+                self.assertNotIn(phone, res.stdout, phone)
+                self.assertIn("карточка «кто вы» не показана: в ней найдено", res.stdout)
+            dated = self.persona(Path(tmp) / "d", "Математик с 2019 года, миссия от 11.12.2026, 2026-12-15.")
+            res = run(TOOLS / "load_context.py", "--repo", Path(tmp) / "absent", "--persona", dated)
+            self.assertIn("Математик с 2019 года", res.stdout)
+
     def test_card_alone_is_a_core_and_a_long_card_does_not_push_out_the_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             persona = self.persona(tmp, "Кто я. " * 400)
