@@ -10,7 +10,9 @@ Note format: JSON (a JSON file is also valid YAML).  The gate runs stdlib-only, 
 hand-rolled YAML parser is ruled out (DP.M.580).  Form and known limits of this slice:
 DS-my-strategy inbox/WP-561/F115-delo-proizvoditel-rp-2026-12-13.md, sections 8 and 13.
 
-Item line grammar in «Осталось»: the first «Д-N» on a line is the item; its phase is the
+Item line grammar in «Осталось»: a list line (starting with «-» or «*») holds an item;
+the first «Д-N» on it is the item (a prose line may mention another WP's cases, live
+WP-561 card 15.12); its phase is the
 first «ФN» on the line that is not part of a foreign WP reference («РП-484 Ф285»,
 «WP-484/Ф285»), else the phase of the nearest «### ФN» heading above it.  Struck-out
 lines (~~…~~) are closed items.
@@ -64,6 +66,7 @@ PHASE_ON_LINE_RE = re.compile(r"(?<![\w/])(" + phase_status.PHASE_ID + r")\b")
 PHASE_HEADING_RE = re.compile(r"^#{3,}\s+(" + phase_status.PHASE_ID + r")\b")
 CARD_PHASE_HEADING_RE = re.compile(r"^#{2,}\s+(" + phase_status.PHASE_ID + r")\b", re.MULTILINE)
 STRUCK_RE = re.compile(r"~~[^~]*~~")
+LIST_LINE_RE = re.compile(r"^\s*[-*]\s")
 
 
 class Verdict:
@@ -112,7 +115,7 @@ def card_items(card_text: str) -> dict[str, str | None]:
             if heading:
                 heading_phase = heading.group(1)
                 continue
-            item = CARD_ITEM_RE.search(STRUCK_RE.sub(" ", line))
+            item = LIST_LINE_RE.match(line) and CARD_ITEM_RE.search(STRUCK_RE.sub(" ", line))
             if item:
                 items.setdefault(f"Д-{item.group(1)}", line_phase(line) or heading_phase)
     return items

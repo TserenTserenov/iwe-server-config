@@ -224,6 +224,17 @@ class ClerkRun(unittest.TestCase):
         result = self.refused_with(note, "нет обязательных полей: journal")
         self.assertIn("версия записки 3", result.stdout)
 
+    def test_prose_line_mentioning_cases_is_not_an_item(self):
+        # Live WP-561 card 15.12: a journal line in «Осталось» mentioned «дела Д-1…Д-26» of WP-484.
+        card = CARD.replace("## Осталось\n", "## Осталось\n\n**14.12, уборка РП-484** — дела Д-77…Д-90 перенесены.\n", 1)
+        self.assertNotEqual(card, CARD)
+        (self.tmp / "card.md").write_text(card)
+        (self.tmp / "baseline.md").write_text(card)
+        note = self.note_with(baseline=blob_oid(card))
+        result = self.run_clerk(note)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("Д-77", result.stdout)
+
     # WP-561 F115 §19: the last «Дальше» line travels in the note (version 2).
     def test_v1_note_without_pilot_line_is_accepted_with_a_note(self):
         note = self.note_with(version=1)
