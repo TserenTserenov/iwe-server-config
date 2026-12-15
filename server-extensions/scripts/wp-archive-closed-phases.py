@@ -20,6 +20,8 @@ Everything else is a NEGATIVE veto (any one keeps the section in the card):
   * an unchecked `- [ ]` inside the section
   * an `<!-- h id=` anchor (hypotheses_due.py contract, RP-541 Ф3)
   * the phase id is referenced in the «Следующий шаг» field of «Осталось»
+  * the card is an open-only umbrella (agent_scope: open-only): it keeps all its phases
+    in the card by contract (CLAUDE.md «WP Context Scope»), nothing is archived
   * the section is one of the last --keep-last K phases (convenience policy,
     not a safety proof -- Codex)
   * the H2 heading text is not unique in the card (ambiguous target -- Codex)
@@ -210,6 +212,19 @@ def ostalos_sections(card: Card) -> list[dict]:
     return [s for s in card.sections if s["heading"].strip().startswith("## Осталось")]
 
 
+# A heading of any level, as the close hygiene check (verify-r23-mechanical.sh card_hygiene) reads it.
+ANY_OSTALOS_HEADING_RE = re.compile(r"^#{1,6}[ \t]+Осталось(?:\b|$)", re.MULTILINE)
+
+
+UMBRELLA_OSTALOS_PROBLEM = ("зонтичная карточка (agent_scope: open-only) не держит заголовок «Осталось» "
+                            "ни одного уровня; следующий шаг — ключ next_step шапки")
+
+
+def is_umbrella(card: Card) -> bool:
+    """An open-only umbrella card: it keeps all its phases and no «Осталось» section."""
+    return _phase_status.is_umbrella(card.frontmatter_lines())
+
+
 def next_step_text(card: Card) -> str:
     """Value of every «**Следующий шаг…:**» field (also «…шаг агента:», «…шаг (…):»)
     including continuation lines up to the next **Поле:** line, across all
@@ -240,6 +255,7 @@ def analyze(card: Card, keep_last: int) -> dict:
     phases_unreadable = fm_phases == {}
     phase_secs = card.phase_sections
     keep_ids = {s["id"] for s in phase_secs[-keep_last:]} if keep_last > 0 else set()
+    umbrella = is_umbrella(card)
     next_step = next_step_text(card)
     # WP-484 Ф217: independent cross-check (phase_sections.scan_phase_heading_lines) --
     # a different, simpler algorithm from split_phase_sections() above, so a boundary
@@ -276,6 +292,8 @@ def analyze(card: Card, keep_last: int) -> dict:
             vetoes.append(f"id фазы не уникален в карточке (вхождение {s['occurrence']} из нескольких -- Codex, 19.10: дубли считаются по id, не по тексту заголовка)")
         if fm_status and not _phase_status.is_closed(fm_status):
             vetoes.append(f"frontmatter phases.{pid}={fm_status}")
+        if umbrella:
+            vetoes.append("зонтичная карточка (agent_scope: open-only) хранит все фазы у себя")
         entry = {"phase": pid, "heading": s["heading"], "start": s["start"] + 1, "end": s["end"],
                  "lines": s["end"] - s["start"], "sha256": sha256_text(body), "start0": s["start"]}
         if vetoes:
@@ -302,6 +320,12 @@ def ostalos_check(card: Card) -> dict:
     heads = ostalos_sections(card)
     exact = [s for s in heads if s["heading"].strip() == "## Осталось"]
     res: dict = {"ostalos_headings": len(heads), "exact_headings": len(exact)}
+    if is_umbrella(card):
+        body = "\n".join(card.lines[card.fm_end + 1:]) if card.fm_end >= 0 else card.text
+        found = len(ANY_OSTALOS_HEADING_RE.findall(body))
+        res.update({"umbrella": True, "any_level_headings": found, "ok": not found,
+                    "problems": [] if not found else [UMBRELLA_OSTALOS_PROBLEM]})
+        return res
     if len(exact) != 1:
         res["ok"] = False
         res["problems"] = ["секция «## Осталось» должна быть ровно одна (точное написание)"]
@@ -802,7 +826,9 @@ def main(argv: list[str]) -> int:
             print("  ⚠ в карточке нет блока phases: — фазы определяются по заголовкам разделов (прежний способ)")
         if "ostalos" in report:
             o = report["ostalos"]
-            print(f"  «Осталось»: {'ок' if o.get('ok') else 'проблемы'} — " + ("; ".join(o.get("problems", [])) or f"{o.get('lines')} строк, {o.get('bytes')} байт"))
+            print(f"  «Осталось»: {'ок' if o.get('ok') else 'проблемы'} — " + ("; ".join(o.get("problems", []))
+                   or ("зонтичная карточка, заголовка «Осталось» нет" if o.get("umbrella")
+                       else f"{o.get('lines')} строк, {o.get('bytes')} байт")))
         if "result" in report:
             r = report["result"]
             if r.get("applied"):

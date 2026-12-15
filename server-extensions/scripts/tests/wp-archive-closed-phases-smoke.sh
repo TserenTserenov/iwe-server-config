@@ -356,4 +356,29 @@ assert "$(printf '%s' "$out" | jq_ "d['phase_sections']")" "21" "21 phase headin
 assert "$(printf '%s' "$out" | jq_ "len(set(c['phase'] for c in d['candidates']+d['vetoed']+d['no_terminal_marker']))")" "20" "20 unique ids"
 assert "$(printf '%s' "$out" | jq_ "d['self_check']['match']")" "True" "self-check agrees"
 
+echo "scenario 27 (WP-262, 15.12): open-only umbrella card keeps all its phases -- nothing is a candidate, --apply leaves the card as is"
+mkdir -p "$GOV/inbox/WP-9205"
+UCARD="$GOV/inbox/WP-9205/WP-9205.md"
+write_umbrella() {
+  printf -- '---\nwp: 9205\ntitle: "Umbrella fixture"\nstatus: in_progress\nagent_scope: open-only\nnext_step: |\n  Ф8 — довести\ncreated: 2026-08-01\n---\n# WP-9205\n\n## Ф1 ✅ — closed\nBody.\n\n## Ф8 ✅ — closed\nBody.\n\n## Заметки по текущим хвостам\n\nx\n%s\n## Журнал\n\n- 2026-08-01: создана\n' "$1" > "$UCARD"
+}
+write_umbrella ''
+before_umbrella=$(cat "$UCARD")
+out=$(python3 "$TOOL" 9205 --governance-repo "$GOV" --runtime-dir "$RT" --json --keep-last 0 --ostalos-check)
+assert "$(printf '%s' "$out" | jq_ "len(d['candidates'])")" "0" "no candidates on an umbrella card"
+assert "$(printf '%s' "$out" | jq_ "all(any('хранит все фазы' in x for x in v['vetoes']) for v in d['vetoed']) and len(d['vetoed'])==2")" "True" "both closed phases vetoed by the umbrella contract"
+assert "$(printf '%s' "$out" | jq_ "d['ostalos']['ok']")" "True" "no «Осталось» heading is the healthy umbrella shape"
+out=$(python3 "$TOOL" 9205 --governance-repo "$GOV" --runtime-dir "$RT" --json --keep-last 0 --apply); rc=$?
+assert "$rc" "0" "umbrella --apply exit 0"
+assert "$(printf '%s' "$out" | jq_ "d['result']['reason']")" "no candidates" "nothing to move"
+assert "$(cat "$UCARD")" "$before_umbrella" "umbrella card unchanged"
+assert "$(test -f "$GOV/inbox/WP-9205/WP-9205-archive.md" && echo yes || echo no)" "no" "no archive written"
+
+echo "scenario 28 (WP-262, 15.12): «Осталось» of any heading level on an umbrella card is flagged, as the close hygiene check does"
+for heading in '## Осталось' '### Осталось (письма)'; do
+  write_umbrella $'\n'"$heading"$'\n\n- [ ] x\n'
+  out=$(python3 "$TOOL" 9205 --governance-repo "$GOV" --runtime-dir "$RT" --json --keep-last 0 --ostalos-check)
+  assert "$(printf '%s' "$out" | jq_ "d['ostalos']['ok']")" "False" "flagged: $heading"
+done
+
 [ "$fails" = 0 ] && echo "PASS: all scenarios" || { echo "FAIL: $fails assertion(s)"; exit 1; }
