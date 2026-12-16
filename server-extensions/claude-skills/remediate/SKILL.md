@@ -20,6 +20,8 @@ routing:
 gates_required: [wp]
 gates_enforced: []
 gates_rationale: "запись в каталог является артефактом существующего РП; новый класс риска и расширение разрешённых действий требуют решения пилота"
+audience: author
+runs_on: [claude]
 ---
 
 # /remediate — пополнение каталога починок Наладчика

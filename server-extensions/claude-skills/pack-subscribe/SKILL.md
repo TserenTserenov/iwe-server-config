@@ -18,6 +18,8 @@ annotations:
   destructive: false
   interactive: true
 related: [WP-532, WP-527, WP-474, H-293]
+audience: user
+runs_on: [claude]
 ---
 
 # /pack-subscribe — Подписка на чужой пак

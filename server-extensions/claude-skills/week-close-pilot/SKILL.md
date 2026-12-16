@@ -17,6 +17,8 @@ interaction: multi-step
 gates_required: []
 gates_enforced: []
 gates_rationale: "операционный скилл; WP Gate применим только при создании нового РП, не для операционных вызовов"
+audience: author
+runs_on: [claude, kimi, codex]
 ---
 
 # Скилл: /week-close-pilot — закрытие недели пилота личного руководства

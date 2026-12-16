@@ -26,6 +26,8 @@ interaction: one-shot
 gates_required: []
 gates_enforced: []
 gates_rationale: "операционный скилл; WP Gate применим только при создании нового РП, не для операционных вызовов"
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /lesson-close — закрыть занятие и замкнуть контур доставки

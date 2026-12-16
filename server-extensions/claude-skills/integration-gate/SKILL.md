@@ -16,6 +16,8 @@ triggers:
     - "IntegrationGate"
     - "скилл интеграционный гейт"
 related: [archgate]
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /integration-gate — IntegrationGate

@@ -16,6 +16,8 @@ triggers:
     - "авторское"
     - "шаблон FMT"
     - "скилл авторский режим IWE"
+audience: author
+runs_on: [claude, kimi, codex]
 ---
 
 # /author-mode — Авторский режим IWE

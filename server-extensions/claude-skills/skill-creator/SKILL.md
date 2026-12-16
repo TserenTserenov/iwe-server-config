@@ -21,6 +21,8 @@ triggers:
     - "создай скилл <name>"
     - "новый скилл <name>"
     - "скилл создание скилла"
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /skill-creator — create an IWE skill

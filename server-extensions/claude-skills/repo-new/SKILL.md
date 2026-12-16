@@ -17,6 +17,8 @@ triggers:
     - "создай репозиторий"
     - "новый репозиторий IWE"
     - "скилл создание нового репозитория"
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /repo-new

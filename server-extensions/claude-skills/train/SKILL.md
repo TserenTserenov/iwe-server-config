@@ -21,6 +21,8 @@ interaction: multi-step
 gates_required: []
 gates_enforced: []
 gates_rationale: "операционный скилл участника: не создаёт РП и не меняет состояние среды"
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /train — тренажёр понятий

@@ -14,6 +14,8 @@ triggers:
     - "скилл создание нового pack"
 realized_by:
   - DP.SC.048
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # Pack New — создание нового Pack

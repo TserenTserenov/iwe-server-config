@@ -20,6 +20,8 @@ gates_enforced: []
 gates_rationale: "подготовка описания — работа внутри РП-N (сессия открывается на РП-N); правила выбора РП — WP Gate"
 depends_on: [decompose]
 related: [WP-503, WP-626, WP-568, DP.SC.033]
+audience: author
+runs_on: [claude]
 ---
 
 # /wp-prepare — конвейер подготовки РП к Менеджеру РП

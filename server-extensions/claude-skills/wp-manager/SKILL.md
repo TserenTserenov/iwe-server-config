@@ -18,6 +18,8 @@ interaction: multi-step
 gates_required: [wp]
 gates_enforced: []
 gates_rationale: "прогон РП — работа внутри РП; WP Gate (РП и его описание) проверяется на М0"
+audience: author
+runs_on: [claude]
 ---
 
 # /wp-manager — Менеджер РП (v0)

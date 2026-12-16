@@ -15,6 +15,8 @@ triggers:
     - "сверь гипотезы недели"
     - "сверь гипотезы"
     - "скилл сверка гипотез"
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # /verify-hypotheses

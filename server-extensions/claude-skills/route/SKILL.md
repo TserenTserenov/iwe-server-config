@@ -38,6 +38,8 @@ related:
 bundled_resources:
   - scripts/
   - tests/
+audience: user
+runs_on: [claude, kimi, codex]
 ---
 
 # Скилл `/route` — Маршрутизатор материала пользователя
