@@ -2,11 +2,10 @@
 # style-registry-weekly-check.sh — weekly checks for the concept-kinds registry and the A14
 # detector (РП-388 Ф22). Called from extensions/week-close.after.style-registry-checks.md.
 #
-# Four blocking checks (exit 1 if any fails) and one report:
+# Three blocking checks (exit 1 if any fails) and one report:
 #   1. the detector's copy of the registry is in sync with the Pack registry
 #   2. every FPF pattern cited in the registry still exists in the local FPF copy
 #   3. the detector and entry test suites pass
-#   4. no registry-like file in any workspace repo is missing from the registry catalog
 #   report: A14 / A14_AMBIGUOUS hits of the last 7 days by agent, ambiguous heads that recur,
 #           registry rows still in draft, and the age of the last A14 acceptance run
 #
@@ -17,7 +16,6 @@ set -uo pipefail
 ROOT="${IWE_ROOT:-$HOME/IWE}"
 LOG="${STYLE_LOG:-$HOME/.claude/logs/style-violations.log}"
 REGISTRY="${CONCEPT_KINDS_REGISTRY:-$ROOT/PACK-digital-platform/pack/digital-platform/concept-kinds-registry.yaml}"
-CATALOG_SCRIPT="$ROOT/DS-ecosystem-development/0.OPS/scripts/registry-catalog.py"
 export CONCEPT_KINDS_REGISTRY="$REGISTRY"
 
 FAILED=0
@@ -39,12 +37,7 @@ check "все ссылки реестра на FPF находятся в лок�
 for suite in test-response-clarity-hook.sh test-concept-kinds.sh test-style-entries.sh; do
   check "тесты $suite" bash "$ROOT/.claude/hooks/tests/$suite"
 done
-if [ -f "$CATALOG_SCRIPT" ]; then
-  check "в каталоге реестров нет пропущенных реестров" env IWE_ROOT="$ROOT" python3 "$CATALOG_SCRIPT" --orphans --strict
-  check "записи каталога указывают на существующие цели, копия совпадает с источником" env IWE_ROOT="$ROOT" python3 "$CATALOG_SCRIPT" --reverse --strict
-else
-  check "в каталоге реестров нет пропущенных реестров (скрипт каталога найден)" test -f "$CATALOG_SCRIPT"
-fi
+# Registry catalog checks moved to scripts/registry-catalog-weekly-check.sh (WP-545, 16.12.2026).
 
 echo
 echo "## Журнал детектора за 7 дней"
