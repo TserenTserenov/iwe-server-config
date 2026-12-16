@@ -78,7 +78,7 @@ bash $IWE_SCRIPTS/fmt-critical-alert.sh --no-telegram
    - РП уже в плане (carry-over) → взять max(carry_over_budget, daily_slot)
    - Иначе → добавить с daily_slot
    - Не ограничиваться «2-4 штуки» — план дня отражает реальную нагрузку
-3. **MEMORY.md → «РП текущей недели»:** сверить — нет ли РП, упущенных в WeekPlan (ad-hoc, reopened)
+3. **Срез РП из шага 1d (вывод `wp-today-slice.py`):** сверить — нет ли РП, упущенных в WeekPlan (ad-hoc, reopened)
 4. `day-rhythm-config.yaml → mandatory_daily_wps` — обязательные РП (проверить наличие в плане, если нет → добавить)
 
 **Слот 1 = саморазвитие.**

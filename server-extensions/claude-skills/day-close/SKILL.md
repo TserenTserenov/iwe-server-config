@@ -331,9 +331,9 @@ python3 ${GOV_REPO_ROOT:?}/scripts/day-close-weekstate-fill.py \
   bash "$HOME/IWE/scripts/archive-done-wp.sh" --day-close {N}
   ```
   `archive-done-wp.sh` сам находит `inbox/WP-{N}/WP-{N}.md`, обновляет frontmatter, делает `git mv` через `wp-context-guarded-edit`. Уже заархивированные РП автоматически не подхватятся повторно — их папки физически отсутствуют в `inbox/` после переноса.
-- Done РП → удалить строку из MEMORY.md (они уже в WP-REGISTRY и WeekPlan)
+- Done РП → удалить строку из раздела «Текущая работа» MEMORY.md, **только пока этот раздел есть** (они уже в WP-REGISTRY и WeekPlan). Раздела нет (WP-589 Ф29 шаг 4) — ничего не делать и раздел не создавать заново: состояние РП живёт в реестре и карточках.
 
-> MEMORY.md хранит ТОЛЬКО активные РП (in_progress + pending). Done = удалить.
+> Пока раздел «Текущая работа» есть, он хранит ТОЛЬКО активные РП (in_progress + pending). Done = удалить.
 > Архивация DayPlan ОБЯЗАТЕЛЬНА: следующий Day Open читает carry-over из `archive/day-plans/DayPlan {вчера}.md` и предполагает, что `current/` чистый.
 
 `bash ~/IWE/scripts/day-close-step-log.sh end 3`
@@ -717,7 +717,7 @@ python3 $HOME/IWE/.claude/scripts/rule-classifier.py
 - [ ] **«Ты свободен» сказано и записано в ledger (шаг 3)** — Часть Б идёт без пилота
 - [ ] **Git-lock взят перед началом работы (шаг 0.6, WP-484 Ф2):** `day-close-lock.sh acquire` вернул 0, день не был закрыт/не закрывался параллельно (финальный коммит `day-close: YYYY-MM-DD` на шаге 15 сам служит завершающей меткой — отдельного снятия лока не требуется)
 - [ ] Все изменения закоммичены и запушены (по всем репо)
-- [ ] MEMORY.md: done-РП удалены, активные актуальны, drift-scan выполнен (шаг 7)
+- [ ] MEMORY.md: пока раздел «Текущая работа» есть — done-РП из него удалены; drift-scan выполнен (шаг 7)
 - [ ] Index Health Check (шаг 8): `check-index-health.py` — все FAIL/WARN разобраны или помечены skip
 - [ ] **FPF sync decision-log (РП499 Ф15 Б3):** нет строк `pending` старше 7 дней в `DS-my-strategy/inbox/fpf-sync-decision-log.md` — `awk -F'|' -v cutoff="$(date -v-7d +%Y-%m-%d)" 'NR>2{gsub(/ /,"",$2);gsub(/ /,"",$5);if($5=="pending"&&$2<cutoff)print $2}' DS-my-strategy/inbox/fpf-sync-decision-log.md`; непустой вывод → сообщить пилоту список дат, не решать самостоятельно (решение задним числом — за пилотом)
 - [ ] WP-REGISTRY.md обновлён: статусы + done-форматирование (done-строки зачёркнуты, ✅ не зачёркнут)
