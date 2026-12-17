@@ -25,7 +25,11 @@ set -uo pipefail
 
 IWE_ROOT="${IWE_ROOT:-$HOME/IWE}"
 GOV_REPO="${IWE_ROOT}/${IWE_GOVERNANCE_REPO:-DS-my-strategy}"
-SCRIPTS="${IWE_SCRIPTS:-${IWE_ROOT}/scripts}"
+# The scripts beside this one, never the caller's IWE_SCRIPTS: an editor started
+# before 06.12 still hands its agents the template's folder there, and the admission
+# check refuses a mark opened by that guard (Kimi, 17.12).
+SCRIPTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
+export IWE_SCRIPTS="$SCRIPTS"
 
 [ "$#" -eq 2 ] && [ "$1" = "--agent" ] || {
   echo "usage: day-close-start.sh --agent claude-code|codex|kimi|hermes|grok" >&2

@@ -7,11 +7,11 @@
 > Без неё следующий Day Open получит стейл-файл, и day-open.checks.md заблокирует commit.
 
 ```bash
-TODAY=$(date +%Y-%m-%d)
-cd "$HOME/IWE/DS-my-strategy"
+DC_CONTEXT=$(bash "$HOME/IWE/.iwe-runtime/day-close-interactive.sh" --context '<токен из шага 0.5>') || exit 1; eval "$DC_CONTEXT"
+TODAY="$IWE_CLOSE_DATE"; G="${GOV_REPO_ROOT:?}"
 # Проверить: DayPlan сегодняшнего дня заархивирован (находится в archive/day-plans/, НЕ в current/)
-ARCHIVED=$(git ls-files archive/day-plans/ 2>/dev/null | grep "DayPlan $TODAY\.md" || true)
-STILL_IN_CURRENT=$(git ls-files current/ 2>/dev/null | grep "DayPlan $TODAY\.md" || true)
+ARCHIVED=$(git -C "$G" ls-files archive/day-plans/ 2>/dev/null | grep "DayPlan $TODAY\.md" || true)
+STILL_IN_CURRENT=$(git -C "$G" ls-files current/ 2>/dev/null | grep "DayPlan $TODAY\.md" || true)
 if [ -n "$STILL_IN_CURRENT" ]; then
   echo "❌ DayPlan $TODAY ещё в current/ — архивировать ДО финального коммита:"
   echo "   git mv 'current/DayPlan $TODAY.md' archive/day-plans/"
@@ -23,7 +23,7 @@ else
   echo "⚠️ DayPlan $TODAY не найден ни в current/ ни в archive/ — создан сегодня? Проверить вручную."
 fi
 # Также проверить: нет ли ДРУГИХ стейл-DayPlan в current/ (накопленный мусор)
-OTHER_STALE=$(git ls-files current/ 2>/dev/null | grep -E "^current/DayPlan [0-9]{4}-[0-9]{2}-[0-9]{2}\.md$" | grep -v "DayPlan $TODAY\.md" || true)
+OTHER_STALE=$(git -C "$G" ls-files current/ 2>/dev/null | grep -E "^current/DayPlan [0-9]{4}-[0-9]{2}-[0-9]{2}\.md$" | grep -v "DayPlan $TODAY\.md" || true)
 if [ -n "$OTHER_STALE" ]; then
   echo "❌ Найдены старые DayPlan в current/ (мусор):"
   echo "$OTHER_STALE"
@@ -56,9 +56,9 @@ fi
 ### Синхронизация веток бота (pilot vs new-architecture)
 
 ```bash
-cd ~/IWE/DS-IT-systems/aist_bot_newarchitecture
-git fetch origin
-DIFF_STAT=$(git diff origin/pilot origin/new-architecture --stat -- ':!.DS_Store')
+BOT="$HOME/IWE/DS-IT-systems/aist_bot_newarchitecture"
+git -C "$BOT" fetch origin
+DIFF_STAT=$(git -C "$BOT" diff origin/pilot origin/new-architecture --stat -- ':!.DS_Store')
 if [ -z "$DIFF_STAT" ]; then
   echo "pilot и new-architecture: содержимое идентично ✅"
 else
@@ -72,9 +72,9 @@ fi
 ### Smoke-тесты бота (S59, WP-179)
 
 ```bash
-cd ~/IWE/DS-IT-systems/aist_bot_newarchitecture
-if [ -d ".venv" ]; then
-  .venv/bin/python -m pytest tests/smoke/ -q --tb=line 2>&1
+BOT="$HOME/IWE/DS-IT-systems/aist_bot_newarchitecture"
+if [ -d "$BOT/.venv" ]; then
+  (cd "$BOT" && .venv/bin/python -m pytest tests/smoke/ -q --tb=line 2>&1)
 fi
 ```
 
@@ -85,8 +85,7 @@ fi
 > Артефакты агентов (scheduler/reports, feedback-triage, scout, tester, extractor) коммитятся автоматически ночью — см. `DS-ai-systems/synchronizer/scripts/agent-workspace-commit` в scheduler (config.yaml `hour: 5`). Ручной коммит в Day Close — **аварийный режим**, сигнал сбоя auto-commit.
 
 ```bash
-cd ~/IWE/DS-agent-workspace
-if [ -n "$(git status --porcelain)" ]; then
+if [ -n "$(git -C "$HOME/IWE/DS-agent-workspace" status --porcelain)" ]; then
     echo "⚠️  DS-agent-workspace грязный — auto-commit не сработал. Проверь ~/logs/synchronizer/agent-workspace-commit-$(date +%F).log"
     # Аварийный ручной коммит (если auto-commit сбойнул):
     # git add -A && git commit -m "chore: manual sync $(date +%F) — auto-commit fail" && git push

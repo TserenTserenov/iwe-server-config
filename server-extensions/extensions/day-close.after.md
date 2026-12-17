@@ -28,7 +28,7 @@ bash "${GOV_REPO_ROOT:?}/scripts/ledger-append.sh" day "$TODAY" facts_digest "$D
 
 ### Emit day_plan_closed (WP-151 Блок B)
 
-> Выполнить **после** `day-close.sh` (основных шагов Close) и commit DayPlan.
+> Когда: **после публикации** (шаг 15в), до снятия служебной отметки: позже проверка допуска отклонит запись у Кими и Кодекса.
 > `executed_slots_count` — взять из DayPlan: число РП со статусом done/✅ за день.
 > Тип события — `day_plan_closed` (решение пилота 29.11.2026): его поля читает проекция плана дня (`learning.daily_plan`, миграция neon-migrations 107). Событие `day_close` (баллы за день) этот шаг НЕ шлёт — его отмечает ночная сборка активности (решение пилота 19.11.2026).
 > Проекция только обновляет строку, созданную `day_plan_opened` на открытии дня; без него закрытие плана не запишется.
@@ -82,7 +82,7 @@ EVENT_TYPE=day_plan_closed ID_PREFIX="$DATE" PAYLOAD="$PAYLOAD" IWE_EMIT_SYNC=1 
 
 ### Обновить priorities.yaml на завтра
 
-> Выполнить в самом конце Day Close, после commit DayPlan.
+> Когда: **до шага 15**, файл идёт в тот же коммит, что архивированный DayPlan.
 > Цель: автогенератор завтрашнего дня прочитает файл и подставит корректные «Утренние приоритеты» вместо заглушки `(не задано)`.
 
 **Алгоритм:**
@@ -110,28 +110,24 @@ today:
 > Day Open теперь откладывается, если Day Close за вчера не закоммичен (guard в day-open-pipeline.sh).
 > Значит после закрытия дня плановый файл надо пересобрать явно — это авторитетный сигнал «вчера финализировано».
 
-> Выполнить **в самом конце** Day Close, после commit+push (priorities.yaml обновлён выше).
+> Когда: **после завершения** (шаг 15г). Раньше нельзя: пересборка пишет события в журнал дня, и `--finish` может не подтвердить его публикацию.
+> Отдельным вызовом в фоне средствами клиента (несколько минут); без `>>` и `&`: после снятия отметки проверка допуска Кими и Кодекса вывод в файл и комментарии в команде не пропускает. `--force` обходит защиту от гонки: вчерашний день к этому моменту уже закрыт.
 
 ```bash
-# Regenerate today's DayPlan with fresh data now that yesterday's close is committed.
-# --force bypasses the race guard; deterministic sections (closed-WP count, self-dev,
-# strategy priorities) now come from real data, not LLM guesses.
-bash "$HOME/IWE/DS-my-strategy/scripts/day-open-pipeline.sh" --force >> \
-  "$HOME/IWE/DS-my-strategy/logs/day-open-pipeline.log" 2>&1 &
-echo "🔄 DayPlan пересобирается свежими данными (фоново, --force)"
+bash "$HOME/IWE/DS-my-strategy/scripts/day-open-pipeline.sh" --force
 ```
 
 ### Heartbeat для Day Open guard (WP-5 Ubuntu-audit П1, 2026-07-22)
 
 > **Источник:** внешний Ubuntu-аудит шаблона нашёл, что гард «вчера закрыт» в `day-open-pipeline.sh` ловил текст commit message (только НАЧАЛО закрытия, не завершение) — ровно та гонка со stale-данными, от которой гард должен защищать. Новый гард (уже задеплоен, `10376452f`) читает присутствие архивного DayPlan в git — этот шаг просто дополняет диагностику heartbeat-файлом (не обязателен для самой гарантии, но упрощает разбор при сбое).
 
-> Выполнить **после** `git push` шага 10 (Закоммитить DS-my-strategy) — DayPlan уже реально закоммичен на этом этапе.
+> Когда: **после публикации** (шаг 15в), до снятия служебной отметки — DayPlan уже реально опубликован на этом этапе.
 
 ```bash
 mkdir -p ~/.claude/state
 jq -n \
   --arg date "$(date +%Y-%m-%d)" \
-  --arg commit "$(git -C "$HOME/IWE/DS-my-strategy" rev-parse HEAD)" \
+  --arg commit "$(git -C ~/IWE/DS-my-strategy rev-parse origin/main)" \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{date: $date, commit_hash: $commit, timestamp: $ts, status: "success"}' \
   > ~/.claude/state/day-close-last-success.json

@@ -12,6 +12,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 FIX=$(mktemp -d)
 trap 'rm -rf "$FIX"' EXIT
 # Never inherit the caller's workspace: the script must not touch the real one.
+# IWE_SCRIPTS is then set to a foreign folder on purpose: Kimi runs with one.
 unset IWE_ROOT IWE_SCRIPTS IWE_GOVERNANCE_REPO IWE_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
 export HOME="$FIX/home"
 mkdir -p "$HOME" "$FIX/iwe/scripts" "$FIX/origin/scripts"
@@ -41,6 +42,9 @@ git clone -q "$FIX/origin" "$ROOT/DS-my-strategy"
 
 run() { env IWE_ROOT="$ROOT" "$@" bash "$ROOT/scripts/day-close-start.sh" --agent "${AGENT}" >"$FIX/out" 2>"$FIX/err"; echo $?; }
 
+export IWE_SCRIPTS="$FIX/template/scripts"
+mkdir -p "$IWE_SCRIPTS"; : > "$IWE_SCRIPTS/session-guard.sh"
+
 AGENT=kimi; check "kimi exit" 0 "$(run)"
 check "kimi stdout lines" 3 "$(wc -l < "$FIX/out" | tr -d ' ')"
 check "token stays on stderr" 1 "$(grep -c 'retain owner token' "$FIX/err")"
@@ -50,6 +54,7 @@ read -r seen_agent seen_id < "$FIX/seen"
 check "kimi agent passed" kimi "$seen_agent"
 check "kimi gets a session id" 1 "$([ "$seen_id" != none ] && echo 1)"
 check "step start logged" "start 0.5" "$(cat "$FIX/steps")"
+check "foreign IWE_SCRIPTS ignored" 1 "$(grep -c "bash $ROOT/scripts/session-guard.sh open" "$FIX/out")"
 
 # The printed mark, with a request number substituted, as Kimi sends it.
 MARK=$(sed -n 's/^Отметка: //p' "$FIX/out" | sed 's/<номер запроса>/0123456789abcdef0123456789abcdef/')

@@ -14,23 +14,25 @@ FAIL=0
 BLOCK=$(awk '/^# BEGIN-RECEIPT-ENV/{f=1} f{print} /^# END-RECEIPT-ENV/{f=0}' "$SKILL")
 [ -n "$BLOCK" ] || { echo "FAIL: markers BEGIN/END-RECEIPT-ENV not found in $SKILL"; exit 1; }
 
-mkdir -p "$T/root/.iwe-runtime/sessions" "$T/scripts" "$T/DS-my-strategy"
+mkdir -p "$T/root/.iwe-runtime/sessions" "$T/root/scripts" "$T/foreign" "$T/DS-my-strategy"
 git -C "$T/DS-my-strategy" init -q -b main
 git -C "$T/DS-my-strategy" -c user.email=t@example.test -c user.name=t commit -q --allow-empty -m x
 SHA=$(git -C "$T/DS-my-strategy" rev-parse HEAD)
 
 # Stub guard: records its arguments and the agent it saw; exits with $STUB_RC.
-cat > "$T/scripts/session-guard.sh" <<'STUB'
+cat > "$T/root/scripts/session-guard.sh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s|agent=%s\n' "$*" "${IWE_AGENT:-}" >> "$STUB_LOG"
 exit "${STUB_RC:-0}"
 STUB
-chmod +x "$T/scripts/session-guard.sh"
+chmod +x "$T/root/scripts/session-guard.sh"
+# IWE_SCRIPTS may name the template's folder (Kimi, 17.12): its guard must never be called.
+printf '#!/usr/bin/env bash\necho "FOREIGN GUARD CALLED"; exit 1\n' > "$T/foreign/session-guard.sh"
 
 run_block() {  # <stub rc> [agent]; prints "ENV=<array>" then stderr on the next lines
   (
     cd "$T/DS-my-strategy" || exit 9
-    export IWE_ROOT="$T/root" IWE_SCRIPTS="$T/scripts" STUB_LOG="$T/log" STUB_RC="$1"
+    export IWE_ROOT="$T/root" IWE_SCRIPTS="$T/foreign" STUB_LOG="$T/log" STUB_RC="$1"
     # The skill takes the closing agent from the prepared day-close context (step 0.5).
     export DAY_CLOSE_NATIVE_RUNTIME="${2:-claude-code}"
     # shellcheck disable=SC2034  # read by the extracted skill block
@@ -85,31 +87,32 @@ expect "no semaphore" "$OUT" "WARN: коммит дня не заявлен" yes
 
 # 4. Guard missing (template install without it): no env, warning, no crash.
 : > "$T/root/.iwe-runtime/sessions/claude-code-housekeeping-day-close.open"
-rm -f "$T/scripts/session-guard.sh"
+rm -f "$T/root/scripts/session-guard.sh"
 OUT=$(run_block 0)
 expect "no guard" "$OUT" "IWE_AGENT" no
 expect "no guard" "$OUT" "WARN: коммит дня не заявлен" yes
 
 # 4b. Repository name: an isolated worktree reports the owner repo, the IWE root reports iwe-root
 # (the same naming isolate-push.sh uses when it records the receipt).
-cat > "$T/scripts/session-guard.sh" <<'STUB'
+cat > "$T/root/scripts/session-guard.sh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s|agent=%s\n' "$*" "${IWE_AGENT:-}" >> "$STUB_LOG"
 exit "${STUB_RC:-0}"
 STUB
 git -C "$T/DS-my-strategy" worktree add -q -b iso "$T/iso-copy"
 : > "$T/log"
-OUT=$(cd "$T/iso-copy" && DAY_CLOSE_NATIVE_RUNTIME=claude-code G="$T/iso-copy" IWE_ROOT="$T/root" IWE_SCRIPTS="$T/scripts" STUB_LOG="$T/log" STUB_RC=0 DC_SHA="$SHA" \
+OUT=$(cd "$T/iso-copy" && DAY_CLOSE_NATIVE_RUNTIME=claude-code G="$T/iso-copy" IWE_ROOT="$T/root" IWE_SCRIPTS="$T/foreign" STUB_LOG="$T/log" STUB_RC=0 DC_SHA="$SHA" \
   bash -c "$BLOCK"$'\n'"echo ENV=\${DC_RECEIPT_ENV[*]:-}" 2>&1)
 expect "worktree" "$OUT" "ENV=IWE_AGENT=claude-code IWE_PUBLICATION_SESSION_ID=housekeeping-day-close" yes
 expect "worktree repo name" "$(cat "$T/log")" "--repo DS-my-strategy " yes
 
-mkdir -p "$T/rootrepo/.iwe-runtime/sessions"
+mkdir -p "$T/rootrepo/.iwe-runtime/sessions" "$T/rootrepo/scripts"
+cp "$T/root/scripts/session-guard.sh" "$T/rootrepo/scripts/"
 : > "$T/rootrepo/.iwe-runtime/sessions/claude-code-housekeeping-day-close.open"
 git -C "$T/rootrepo" init -q -b main
 git -C "$T/rootrepo" -c user.email=t@example.test -c user.name=t commit -q --allow-empty -m x
 : > "$T/log"
-OUT=$(cd "$T/rootrepo" && DAY_CLOSE_NATIVE_RUNTIME=claude-code G="$T/rootrepo" IWE_ROOT="$T/rootrepo" IWE_SCRIPTS="$T/scripts" STUB_LOG="$T/log" STUB_RC=0 DC_SHA="$SHA" \
+OUT=$(cd "$T/rootrepo" && DAY_CLOSE_NATIVE_RUNTIME=claude-code G="$T/rootrepo" IWE_ROOT="$T/rootrepo" IWE_SCRIPTS="$T/foreign" STUB_LOG="$T/log" STUB_RC=0 DC_SHA="$SHA" \
   bash -c "$BLOCK"$'\n'"echo ENV=\${DC_RECEIPT_ENV[*]:-}" 2>&1)
 expect "root repo name" "$(cat "$T/log")" "--repo iwe-root " yes
 
