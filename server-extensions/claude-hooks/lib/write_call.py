@@ -11,7 +11,7 @@ classify() returns one of:
   read        -- a known reader with arguments that only read;
   bookkeeping -- the opening steps themselves, run from the standard scripts
                  folder (session mark, intent record, inbox triage, sync bundle,
-                 reopen licence) and edits of the named WP's card/INBOX.md:
+                 reopen licence, Day Close preparation) and edits of the named WP's card/INBOX.md:
                  the order puts them before the Ritual; and the conversation
                  journal -- edits of journal files (same allowlist as
                  scripts/journal-publish.sh: a text file under a dated
@@ -64,7 +64,14 @@ BOOKKEEPING_SCRIPTS = {
     "wp-sync-bundle.sh": None,
     "wp-reopen-gate.sh": None,
     "journal-publish.sh": None,
+    # WP-484, 16.12.2026: Day Close preparation comes before its session mark,
+    # which can only be opened in the copy this step creates.
+    "day-close-start.sh": frozenset(("--agent",)),
 }
+# The only variable an opening Day Close may set: Kimi, Hermes and Grok pass their
+# session id this way. Any other (IWE_CLOSE_DATE, IWE_LEDGER_DIR ...) would be kept
+# by --prepare for every later step of the close.
+DAY_CLOSE_START_ENV = frozenset(("IWE_SESSION_ID",))
 SESSION_GUARD_READS = frozenset(("owner-status", "markers"))
 # Scripts that commit, publish, archive, sync or run agents.
 WRITER_SCRIPTS = frozenset(
@@ -401,6 +408,9 @@ def _simple(words, cwd):
         k += 1
     if k == len(words):
         return READ, ""
+    names = {w.split("=", 1)[0] for w in words[:k]}
+    if names - DAY_CLOSE_START_ENV and any(_basename(_expand_known(w)) == "day-close-start.sh" for w in words[k:]):
+        return WRITE, "переменная " + ", ".join(sorted(names - DAY_CLOSE_START_ENV)) + " меняет подготовку закрытия дня"
     command, args = words[k], words[k + 1 :]
     if "$" in command:
         return WRITE, "имя команды с подстановкой"

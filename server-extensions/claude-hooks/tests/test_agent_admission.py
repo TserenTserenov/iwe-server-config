@@ -150,6 +150,33 @@ class AgentAdmissionTest(unittest.TestCase):
                        created_at=self.now(), harness_session_id=KIMI_ID)
         self.assertEqual(self.check("kimi", write_call(KIMI_ID))["basis"], "protocol")
 
+    def test_day_close_starts_before_its_mark_and_writes_pass_after_it(self):
+        # WP-484 16.12: Kimi (14-16.12) and Codex could not start a Day Close: the mark
+        # is opened in the copy that the preparation creates, and the inline
+        # preparation block was refused as a write of a conversation without a mark.
+        start = f"bash {aa.ia.CODE_ROOT}/scripts/day-close-start.sh --agent kimi"
+        result = self.check("kimi", self.shell(start, KIMI_ID))
+        self.assertEqual((result["outcome"], result["basis"]), ("allow", "bookkeeping"))
+        inline = 'DCI=$(mktemp) || exit 1\nbash "$DCI" --prepare'
+        refused = self.check("kimi", self.shell(inline, KIMI_ID))
+        self.assertEqual(refused["basis"], "no_session")
+        self.assertIn("day-close-start.sh\" --agent kimi", refused["message"])
+        mark = (f"(cd {self.root}/.iwe-runtime/isolated-worktrees/x && bash {aa.ia.CODE_ROOT}/scripts/"
+                "session-guard.sh open --housekeeping day-close --agent codex)")
+        self.assertEqual(self.check("codex", self.shell(mark))["basis"], "bookkeeping")
+        self.semaphore("kimi-housekeeping-day-close", agent="kimi", housekeeping="day-close",
+                       created_at=self.now(), harness_session_id=KIMI_ID)
+        self.assertEqual(self.check("kimi", self.shell(inline, KIMI_ID))["basis"], "protocol")
+
+    def test_day_close_start_keeps_the_callers_identity(self):
+        script = f"{aa.ia.CODE_ROOT}/scripts/day-close-start.sh"
+        foreign = self.check("kimi", self.shell(f'"{script}" --agent claude-code', KIMI_ID))
+        self.assertEqual(foreign["basis"], "agent_mismatch")
+        borrowed = self.check("codex", self.shell(f"CODEX_THREAD_ID=zzz bash {script} --agent codex"))
+        self.assertEqual(borrowed["basis"], "identity_override")
+        own = self.check("codex", self.shell(f"bash {script} --agent codex"))
+        self.assertEqual((own["outcome"], own["basis"]), ("allow", "bookkeeping"))
+
     def test_recent_protocol_mark_without_any_id_passes_old_one_does_not(self):
         self.semaphore("kimi-housekeeping-week-close", agent="kimi", housekeeping="week-close",
                        created_at=self.now(hours_ago=13))

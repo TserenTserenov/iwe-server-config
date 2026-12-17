@@ -65,7 +65,9 @@ ASSIGNMENT = r"[A-Za-z_][A-Za-z0-9_]*="
 # not the name merely mentioned in the arguments of a reading command.
 IDENTITY_OVERRIDE_RE = re.compile(
     rf"(?:^|[;&|(\n]|\b(?:export|env)\s)\s*(?:{ASSIGNMENT}\S*\s+)*(?:CODEX_THREAD_ID|CLAUDE_CODE_SESSION_ID)=")
-IDENTITY_SCRIPTS = ("session-guard.sh", "declare-intent.sh")
+IDENTITY_SCRIPTS = ("session-guard.sh", "declare-intent.sh", "day-close-start.sh")
+# Day Close started for another agent would register that agent's conversation as its owner.
+DAY_CLOSE_START_AGENT_RE = re.compile(r"day-close-start\.sh[\"']?\s+--agent\s+(\S+)")
 OPEN_COMMAND = {
     "codex": 'bash "{root}/scripts/session-guard.sh" open --wp WP-N --agent codex --task "<задача>"',
     "kimi": 'bash "{root}/scripts/session-guard.sh" open --wp WP-N --agent kimi --task "<задача>" '
@@ -199,6 +201,9 @@ def decide(call, agent, root, now):
     if IDENTITY_OVERRIDE_RE.search(command) and any(name in command for name in IDENTITY_SCRIPTS):
         return refusal("identity_override", "Номер беседы задаёт программа агента: убери из команды "
                        "CODEX_THREAD_ID= и CLAUDE_CODE_SESSION_ID=.", wp)
+    started_for = DAY_CLOSE_START_AGENT_RE.findall(command)
+    if any(name != agent for name in started_for):
+        return refusal("agent_mismatch", f"Закрытие дня начинается под своим именем: --agent {agent}.", wp)
     if command.strip() == REQUEST_ID_COMMAND:
         return {"outcome": "allow", "basis": write_call.READ}
     call_kind, _ = write_call.classify(tool, tool_input, call.get("cwd") or "", wp)
@@ -209,7 +214,9 @@ def decide(call, agent, root, now):
     if lines is None:
         return refusal("no_session", "Перед первым изменением открой сессию РП одной командой: "
                        + OPEN_COMMAND[agent].format(root=root)
-                       + ". Охранник напечатает, нужен ли Ритуал и есть ли новые письма.")
+                       + ". Охранник напечатает, нужен ли Ритуал и есть ли новые письма. Закрытие дня "
+                       f"начинается без сессии РП: bash \"{root}/scripts/day-close-start.sh\" --agent {agent}, "
+                       "затем служебная отметка по её выводу.")
     verdict = ia._field(lines, "ritual_verdict").split(" ")[0]
     if verdict in ("reminder", "full") and not stored_ritual(runtime_dir, conversation, wp, now):
         record = f"bash \"{root}/scripts/declare-intent.sh\" {wp} --ritual \"<что согласовано>\""

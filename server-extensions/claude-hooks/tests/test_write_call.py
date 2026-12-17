@@ -112,6 +112,11 @@ WRITES = (
     "/usr/bin/tee f",
     "bash scripts/archive-done-wp.sh",
     "/tmp/evil/session-guard.sh open",
+    "/tmp/evil/day-close-start.sh --agent kimi",
+    "bash scripts/day-close-start.sh --abort token",
+    "bash scripts/day-close-start.sh",
+    "IWE_CLOSE_DATE=2020-01-01 bash scripts/day-close-start.sh --agent kimi",
+    "IWE_SESSION_ID=a IWE_LEDGER_DIR=/tmp/e bash scripts/day-close-start.sh --agent kimi",
     "python3 /tmp/evil/declare-intent.sh",
     # second review 04.12
     "/bin/../bin/rm -rf x",
@@ -203,6 +208,14 @@ BOOKKEEPING_CALLS = (
     "bash scripts/wp-inbox.sh list --wp 77 --rev origin/main",
     "bash .claude/scripts/wp-sync-bundle.sh WP-77",
     '(cd DS-my-strategy && bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh" open --wp WP-77 --isolate)',
+    # WP-484 16.12: Day Close preparation and the mark it prints, before any session mark.
+    "bash scripts/day-close-start.sh --agent kimi",
+    "IWE_SESSION_ID=0f6c-11 bash scripts/day-close-start.sh --agent kimi",
+    'bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/day-close-start.sh" --agent codex',
+    (
+        f"(cd /r/.iwe-runtime/isolated-worktrees/day-close && bash {CODE_ROOT}/scripts/session-guard.sh"
+        " open --housekeeping day-close --agent codex)"
+    ),
 )
 
 
