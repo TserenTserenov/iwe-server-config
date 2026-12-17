@@ -9,6 +9,7 @@ Run: python3 .claude/hooks/tests/test_agent_admission.py
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -151,7 +152,7 @@ class AgentAdmissionTest(unittest.TestCase):
         self.assertEqual(self.check("kimi", write_call(KIMI_ID))["basis"], "protocol")
 
     def test_day_close_starts_before_its_mark_and_writes_pass_after_it(self):
-        # WP-484 16.12: Kimi (14-16.12) and Codex could not start a Day Close: the mark
+        # WP-484 16.12: Kimi (11, 12 and 16.12) and Codex could not start a Day Close: the mark
         # is opened in the copy that the preparation creates, and the inline
         # preparation block was refused as a write of a conversation without a mark.
         start = f"bash {aa.ia.CODE_ROOT}/scripts/day-close-start.sh --agent kimi"
@@ -172,10 +173,32 @@ class AgentAdmissionTest(unittest.TestCase):
         script = f"{aa.ia.CODE_ROOT}/scripts/day-close-start.sh"
         foreign = self.check("kimi", self.shell(f'"{script}" --agent claude-code', KIMI_ID))
         self.assertEqual(foreign["basis"], "agent_mismatch")
+        for spelled in ('"--agent" claude-code', "--ag''ent claude-code", "\\\n --agent claude-code",
+                        "--agent 'claude-code'"):
+            quoted = self.check("kimi", self.shell(f"bash {script} {spelled}", KIMI_ID))
+            self.assertEqual(quoted["basis"], "agent_mismatch", spelled)
+        self.assertEqual(self.check("kimi", self.shell(f'bash {script} --agent "kimi"', KIMI_ID))["outcome"], "allow")
         borrowed = self.check("codex", self.shell(f"CODEX_THREAD_ID=zzz bash {script} --agent codex"))
         self.assertEqual(borrowed["basis"], "identity_override")
         own = self.check("codex", self.shell(f"bash {script} --agent codex"))
         self.assertEqual((own["outcome"], own["basis"]), ("allow", "bookkeeping"))
+
+    def test_day_close_tail_passes(self):
+        # 11.12 and 12.12 the finishing step was refused: its block loaded the context
+        # with $(...) when the conversation no longer had a mark.
+        skill = os.path.join(aa.ia.CODE_ROOT, ".claude", "skills", "day-close", "SKILL.md")
+        with open(skill, encoding="utf-8") as f:
+            text = f.read()
+        tail = text[text.index("**15г. Завершение**"):text.index("### Recovery: `night_cycle_complete`")]
+        blocks = re.findall(r"```bash\n(.*?)\n```", tail, re.DOTALL)
+        prose = re.sub(r"```.*?```", "", tail, flags=re.DOTALL)
+        inline = re.findall(r"`((?:bash|git -C ~|grep -|grep \"|python3|TZ=UTC |DC_SHA=)[^`]* [^`]*)`", prose)
+        self.assertTrue(any("--finish" in block for block in blocks))
+        self.assertGreaterEqual(len(inline), 8, inline)
+        for command in blocks + inline:
+            literal = re.sub(r"<[^<>]*>", "2026", command)
+            result = self.check("kimi", self.shell(literal, KIMI_ID))
+            self.assertEqual(result["outcome"], "allow", literal)
 
     def test_recent_protocol_mark_without_any_id_passes_old_one_does_not(self):
         self.semaphore("kimi-housekeeping-week-close", agent="kimi", housekeeping="week-close",

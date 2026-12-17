@@ -67,7 +67,9 @@ IDENTITY_OVERRIDE_RE = re.compile(
     rf"(?:^|[;&|(\n]|\b(?:export|env)\s)\s*(?:{ASSIGNMENT}\S*\s+)*(?:CODEX_THREAD_ID|CLAUDE_CODE_SESSION_ID)=")
 IDENTITY_SCRIPTS = ("session-guard.sh", "declare-intent.sh", "day-close-start.sh")
 # Day Close started for another agent would register that agent's conversation as its owner.
-DAY_CLOSE_START_AGENT_RE = re.compile(r"day-close-start\.sh[\"']?\s+--agent\s+(\S+)")
+DAY_CLOSE_START_AGENT_RE = re.compile(r"day-close-start\.sh\s+--agent\s+(\S+)")
+# Quotes, backslashes and line continuations the shell drops before the script sees its arguments.
+SHELL_QUOTING_RE = re.compile(r"\\\n|[\"'\\]")
 OPEN_COMMAND = {
     "codex": 'bash "{root}/scripts/session-guard.sh" open --wp WP-N --agent codex --task "<задача>"',
     "kimi": 'bash "{root}/scripts/session-guard.sh" open --wp WP-N --agent kimi --task "<задача>" '
@@ -201,7 +203,7 @@ def decide(call, agent, root, now):
     if IDENTITY_OVERRIDE_RE.search(command) and any(name in command for name in IDENTITY_SCRIPTS):
         return refusal("identity_override", "Номер беседы задаёт программа агента: убери из команды "
                        "CODEX_THREAD_ID= и CLAUDE_CODE_SESSION_ID=.", wp)
-    started_for = DAY_CLOSE_START_AGENT_RE.findall(command)
+    started_for = DAY_CLOSE_START_AGENT_RE.findall(SHELL_QUOTING_RE.sub("", command))
     if any(name != agent for name in started_for):
         return refusal("agent_mismatch", f"Закрытие дня начинается под своим именем: --agent {agent}.", wp)
     if command.strip() == REQUEST_ID_COMMAND:

@@ -10,8 +10,8 @@
 # 11.12) refuses every write of a conversation that has no session mark yet, and
 # the Day Close mark can only be opened inside the copy that --prepare creates
 # (the main checkout is frozen for it). The inline block (case, $(...), mktemp)
-# is a write to that check, so Kimi and Codex could not start a Day Close at all
-# (Kimi, 14-16.12). .claude/hooks/lib/write_call.py lists this script among the
+# is a write to that check, so following the skill a Kimi or Codex Day Close was
+# refused (Kimi, 11, 12 and 16.12). .claude/hooks/lib/write_call.py lists this script among the
 # opening steps, like `session-guard.sh open`; every call after the mark is
 # checked as before.
 #
