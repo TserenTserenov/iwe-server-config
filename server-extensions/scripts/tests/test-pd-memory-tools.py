@@ -151,6 +151,101 @@ class PersonalScan(unittest.TestCase):
 
 
 class Migration(unittest.TestCase):
+    def test_retry_preserves_owner_edits_and_reuses_the_id_in_an_empty_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "lessons_one.md"
+            source.write_text("---\nname: one\ndescription: факт\nvalid_from: 2026-06-01\n---\nИсходник\n")
+            out = root / "notes"
+            out.mkdir()
+            id_map = root / "map.csv"
+            args = [TOOLS / "migrate_v1_to_v2.py", "--src", root, "--host", "test",
+                    "--source-label", "src", "--id-map", id_map]
+
+            def migrate(destination):
+                return run(*args, "--out", destination, source.name)
+
+            self.assertEqual(migrate(out).returncode, 0)
+            [note] = out.iterdir()
+            original = note.read_bytes()
+            source_line = note_field(note, "source")
+            owned = provenance.parse_source(source_line)
+            owned["observation"] = {"executor": "владелец", "role": "автор", "method": "сверка"}
+            edited = note.read_text().replace(source_line, provenance.format_source(owned))
+            edited = edited.replace("version: 1\n", "version: 2\n").replace("Исходник\n", "Правка владельца\n")
+            note.write_text(edited)
+            retry = migrate(out)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertIn("\tskipped\t", retry.stdout)
+            self.assertEqual(note.read_bytes(), edited.encode())
+
+            renamed = out / note.name.replace("one--", "edited--")
+            note.rename(renamed)
+            self.assertEqual(migrate(out).returncode, 0)
+            self.assertEqual(list(out.iterdir()), [renamed])
+            self.assertEqual(renamed.read_bytes(), edited.encode())
+
+            empty = root / "elsewhere"
+            empty.mkdir()
+            self.assertEqual(migrate(empty).returncode, 0)
+            self.assertEqual((empty / note.name).read_bytes(), original)
+            source.write_text(source.read_text().replace("name: one", "name: two"))
+            conflict = migrate(out)
+            self.assertEqual(conflict.returncode, 1)
+            self.assertIn("source changed", conflict.stdout)
+            self.assertEqual(list(out.iterdir()), [renamed])
+            self.assertEqual(renamed.read_bytes(), edited.encode())
+            self.assertEqual(len(read_ids(id_map)), 1)
+
+    def test_parallel_import_and_duplicate_arguments_create_one_note_and_one_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "lessons_one.md"
+            src.write_text("---\nname: one\ndescription: факт\nvalid_from: 2026-06-01\n---\nТело\n")
+            out = root / "notes"
+            out.mkdir()
+            id_map = root / "map.csv"
+            cmd = [PY, TOOLS / "migrate_v1_to_v2.py", "--src", root, "--out", out,
+                   "--source-label", "fixture", "--host", "test", "--id-map", id_map, src.name, src.name]
+            processes = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                         for _ in range(2)]
+            replies = [p.communicate(timeout=30) for p in processes]
+            self.assertEqual([p.returncode for p in processes], [0, 0], replies)
+            output = "".join(stdout for stdout, _ in replies)
+            self.assertEqual(output.count("\tconverted\t"), 1)
+            self.assertEqual(output.count("\tskipped\t"), 3)
+            [note_id] = read_ids(id_map)
+            [note] = out.iterdir()
+            self.assertEqual(note_field(note, "id"), note_id)
+
+    def test_failed_creation_retries_with_the_reserved_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "lessons_one.md"
+            source.write_text("---\nname: one\ndescription: факт\nvalid_from: 2026-06-01\n---\nТело\n")
+            out = root / "notes"
+            id_map = root / "map.csv"
+            args = [TOOLS / "migrate_v1_to_v2.py", "--src", root, "--host", "test",
+                    "--source-label", "src", "--id-map", id_map, "--out", out]
+            refused = run(*args, source.name)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("cannot create note", refused.stdout)
+            [reserved] = read_ids(id_map)
+            out.mkdir()
+            self.assertEqual(run(*args, source.name).returncode, 0)
+            [note] = out.iterdir()
+            self.assertEqual(note_field(note, "id"), reserved)
+            self.assertEqual(read_ids(id_map), [reserved])
+
+            # A CSV with no final line ending is a valid legacy map.
+            id_map.write_bytes(id_map.read_bytes().rstrip(b"\r\n"))
+            second = root / "lessons_two.md"
+            second.write_text(source.read_text().replace("name: one", "name: two"))
+            self.assertEqual(run(*args, second.name).returncode, 0)
+            first_id, second_id = read_ids(id_map)
+            self.assertEqual(first_id, reserved)
+            self.assertNotEqual(second_id, first_id)
+
     def test_v1_note_converted_ids_stable_and_missing_description_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "src"

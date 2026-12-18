@@ -10,17 +10,21 @@ Rules agreed in peer session 2026-12-10-07 (Claude, Kimi, Codex):
 - the body is copied unchanged;
 - a note listed with --bundle gets status dormant and the legacy-bundle domain;
 - ids are stable: an existing id-map row for the same source path is reused.
+- an unchanged input skips a previously imported note, including owner edits;
+  a changed input with the same mapping is refused for manual reconciliation.
 Prints one line per file: "<source>\t<result>\t<target or reason>". Exit 1 if
 any file was refused.
 """
 import argparse
 import csv
 import datetime as dt
+import fcntl
 import hashlib
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from pathlib import Path
@@ -180,11 +184,15 @@ def import_source(fields: dict, key: str) -> dict:
               "wp": {"status": "unknown", "why": "перенос: номер РП в исходнике не записан"}})
 
 
-def load_id_map(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    with path.open(newline="") as fh:
-        return {row["source"]: row for row in csv.DictReader(fh)}
+def create_note(target: Path, text: str) -> None:
+    """Make the complete note visible at once, without replacing an existing file."""
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".import-") as directory:
+        staged = Path(directory) / "note"
+        with staged.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(staged, target)
 
 
 def yaml_str(value: str) -> str:
@@ -227,10 +235,22 @@ def main() -> int:
     ap.add_argument("--description", action="append", default=[], help="FILE=TEXT override")
     ap.add_argument("files", nargs="+")
     args = ap.parse_args()
+    # Concurrent retries must agree on one ID before either publishes a note.
+    try:
+        mapping = args.id_map.open("a+", newline="", encoding="utf-8")
+    except PermissionError:
+        mapping = args.id_map.open("r", newline="", encoding="utf-8")
+    with mapping:
+        fcntl.flock(mapping, fcntl.LOCK_EX)
+        return migrate_files(args, mapping)
+
+
+def migrate_files(args, mapping) -> int:
     overrides = dict(item.split("=", 1) for item in args.description)
-    id_map = load_id_map(args.id_map)
+    mapping.seek(0)
+    id_map = {row["source"]: row for row in csv.DictReader(mapping)}
+    writer = csv.DictWriter(mapping, fieldnames=["source", "sha256", "id"])
     refused = False
-    new_rows = []
     for fname in args.files:
         path = args.src / fname
         key = f"{args.source_label}:{fname}"
@@ -246,26 +266,49 @@ def main() -> int:
             print(f"{key}\trefused\t{exc}")
             continue
         row = id_map.get(key)
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        if row and row["sha256"] != digest:
+            print(f"{key}\trefused\tsource changed since initial import")
+            refused = True
+            continue
         note_id = row["id"] if row else f"mem_{new_ulid()}"
         target = args.out / f"{slugify(fields['name'])}--{note_id}.md"
-        if target.exists() and not row:
+        existing = list(args.out.glob(f"*--{note_id}.md"))
+        if existing:
+            if row and len(existing) == 1 and existing[0].is_file() and not existing[0].is_symlink():
+                print(f"{key}\tskipped\t{existing[0].name}")
+                continue
+            print(f"{key}\trefused\tidentifier collision {note_id}")
             refused = True
-            print(f"{key}\trefused\tname collision {target.name}")
             continue
-        target.write_text(render(fields, note_id, description, args.host, import_source(fields, key),
-                                 fname in args.bundle)
-                          + body.lstrip("\n"), encoding="utf-8")
         if not row:
-            new_rows.append({"source": key, "sha256": hashlib.sha256(text.encode()).hexdigest(), "id": note_id})
+            # A retry after interruption can finish creating the file with the same ID.
+            if not mapping.writable():
+                print(f"{key}\trefused\tread-only id map")
+                refused = True
+                continue
+            end = mapping.tell()
+            if end == 0:
+                writer.writeheader()
+            elif os.pread(mapping.fileno(), 1, end - 1) not in (b"\n", b"\r"):
+                mapping.write("\n")
+            id_map[key] = {"source": key, "sha256": digest, "id": note_id}
+            writer.writerow(id_map[key])
+            mapping.flush()
+            os.fsync(mapping.fileno())
+        try:
+            create_note(target, render(fields, note_id, description, args.host, import_source(fields, key),
+                                       fname in args.bundle) + body.lstrip("\n"))
+        except FileExistsError:
+            print(f"{key}\trefused\tname collision {target.name}")
+            refused = True
+            continue
+        except OSError as exc:
+            print(f"{key}\trefused\tcannot create note: {exc.strerror}")
+            refused = True
+            continue
         notes += provenance.input_codes(fields["origin"], "")
         print(f"{key}\tconverted\t{target.name}\t{'; '.join(notes) or '-'}")
-    if new_rows:
-        exists = args.id_map.exists()
-        with args.id_map.open("a", newline="") as fh:
-            w = csv.DictWriter(fh, fieldnames=["source", "sha256", "id"])
-            if not exists:
-                w.writeheader()
-            w.writerows(new_rows)
     return 1 if refused else 0
 
 
