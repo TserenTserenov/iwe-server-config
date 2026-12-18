@@ -114,6 +114,8 @@ Service Clause (DP.SC.*) и Role (DP.ROLE.*) не найдены.
 
 Stop until the gate is satisfied or explicitly bypassed by pilot words.
 
+Then run the gate's extensions (step 3a of `/integration-gate`): `bash "${IWE_WORKSPACE:-$HOME/IWE}/.claude/scripts/load-extensions.sh" integration-gate checks`. Exit 0 → `Read` every listed file and complete its steps before writing the skill; exit 1 with empty output → none; any other exit or a missing script → stop and tell the pilot the gate is incomplete.
+
 ### Step 4 — Collect parameters (4 short steps)
 
 **4a. Name and description**

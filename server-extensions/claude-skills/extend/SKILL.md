@@ -71,6 +71,7 @@ cat ${IWE_WORKSPACE:-$HOME/IWE}/params.yaml 2>/dev/null
 | `month-close` | `before` | `extensions/month-close.before.md` | Перед сбором данных |
 | `month-close` | `after` | `extensions/month-close.after.md` | После итогов месяца |
 | `protocol-open` | `after` | `extensions/protocol-open.after.md` | После ритуала согласования |
+| `integration-gate` | `checks` | `extensions/integration-gate.checks.md` | Проверка интеграции нового инструмента: после роли, перед реализацией |
 
 **Wildcard suffix (с 0.29.9):** один hook может иметь несколько файлов. Loader (`bash .claude/scripts/load-extensions.sh <protocol> <hook>`) возвращает все matching файлы в alphabetic order:
 - `extensions/<protocol>.<hook>.md` (manifest, как раньше)
