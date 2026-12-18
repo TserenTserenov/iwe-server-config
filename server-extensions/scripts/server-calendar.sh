@@ -117,7 +117,7 @@ CONFIG="${CONFIG_ARG:-$IWE/.iwe-runtime/day-rhythm-config.yaml}"
 # Calendar roles (WP-389 F12): git-tracked, not in .iwe-runtime — Day Close
 # overwrites that config on tsekh-1 every evening.
 ROLES_FILE="${IWE_CALENDAR_ROLES:-$IWE/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/calendar/calendar-roles.yaml}"
-SECRETS_FILE="${HOME}/.secrets/google-calendar"
+SECRETS_FILE="${IWE_GOOGLE_CALENDAR_CREDENTIALS_FILE:-${HOME}/.secrets/google-calendar}"
 
 # --- Pick a python3 with PyYAML (common resolver, WP-529 F6 / #453 #463) ---
 RESOLVER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/find-python3.sh"
@@ -163,7 +163,7 @@ fi
 CONFIG_READ=$($PYTHON3 -c "
 import yaml, sys
 try:
-    with open('$CONFIG') as f: d = yaml.safe_load(f) or {}
+    with open(sys.argv[1]) as f: d = yaml.safe_load(f) or {}
     if 'calendar_ids' in d:
         ids = d.get('calendar_ids')
     elif 'calendar_ids' in d.get('day_open', {}):
@@ -176,7 +176,7 @@ try:
 except Exception as e:
     print(f'server-calendar: config read failed: {e}', file=sys.stderr)
     print('MISSING')
-")
+" "$CONFIG")
 
 if [[ "$CONFIG_READ" == "MISSING" ]]; then
   report_pending "ключ calendar_ids отсутствует в конфиге ($CONFIG)"
