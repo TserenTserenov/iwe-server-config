@@ -1,6 +1,6 @@
 # Инструкции для всех репозиториев
 
-> Kimi → `AGENTS.md`, Hermes → Aisystant MCP `get_instructions`; доставка ядра в шаблон — `DS-ai-systems/setup/scripts/template-sync.sh` (защищённый конвейер, `--dry-run`/`--check`). Slim-ядро: триггеры + правила hot; детали → `memory/`, `.claude/rules-lazy/`, `.claude/skills/`.
+> Kimi → `AGENTS.md`, Hermes → Aisystant MCP `get_instructions`; доставка ядра в шаблон — `DS-ai-systems/setup/scripts/template-sync.sh` (конвейер, пробный прогон `--dry-run`). Slim-ядро: триггеры + правила hot; детали → `memory/`, `.claude/rules-lazy/`, `.claude/skills/`.
 
 ## 1. Архитектура репозиториев
 
