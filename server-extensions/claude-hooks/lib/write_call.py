@@ -91,9 +91,22 @@ PLAIN_READERS = frozenset(
         "date", "stat", "file", "du", "df", "which", "basename", "dirname", "realpath",
         "readlink", "test", "[", "whoami", "hostname", "uname", "nl", "paste", "fold",
         "rev", "tac", "md5", "shasum", "sha256sum", "cmp", "id", "sleep", "cd", "ps",
-        "pgrep", "tree", "xxd",
+        "pgrep", "tree", "xxd", "type",
     )
 )
+# `<prog> <sub> [<sub>] --help` prints help only for these CLIs (their parsers handle
+# --help before running anything); git, gh, npm and railway are left out: aliases,
+# extensions and `run`-style subcommands hand the flag to another program (Fable 18.12).
+HELP_SUBCOMMAND_PROGRAMS = frozenset(("codex", "kimi"))
+HELP_RUNNER_SUBCOMMANDS = frozenset(("run", "exec-server", "x", "foreach", "ssh", "alias", "sandbox"))
+HELP_FLAGS = frozenset(("--help", "-h", "--version"))
+# A bare `<prog> --help` is trusted only for CLIs known to honour it: some programs
+# ignore the flag and act (pbcopy, yes, source in zsh; Fable review 18.12).
+HELP_PROGRAMS = frozenset(("codex", "kimi", "claude", "gh", "git", "railway", "wrangler", "npm", "docker", "uv"))
+# `set` that only switches shell options (set -euo pipefail).
+SET_OPTION_RE = re.compile(r"^(?:[-+][euxo]+|pipefail|errexit|nounset|xtrace)$")
+LAUNCHCTL_READS = frozenset(("list", "print", "print-disabled", "blame"))
+GIT_CONFIG_LOCATION = frozenset(("--global", "--local", "--system", "--worktree"))
 INTERPRETER_RE = re.compile(r"^(?:bash|sh|zsh|python(?:3(?:\.\d+)?)?)$")
 # Option clusters an interpreter may carry before the script path.
 SHELL_FLAGS = re.compile(r"^-[eux]+$")
@@ -110,7 +123,7 @@ GIT_READS = frozenset(
     )
 )
 RG_EXEC_OPTIONS = ("--pre", "--pre-glob", "--hostname-bin")
-# Programs whose arguments are checked here; a $ in them hides the real argument.
+# Programs whose arguments are checked here; an expansion in them hides the real argument.
 ARG_CHECKED = frozenset(("git", "gh", "curl", "find", "sort", "rg"))
 # git options that write a file or run a program.
 GIT_EXEC_OPTIONS = (
@@ -139,7 +152,7 @@ CURL_VALUE_OPTIONS = frozenset(
 # Variables that change which program runs or what it loads.
 RISKY_ENV_RE = re.compile(
     r"^(?:PATH|HOME|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|LD_\w*|DYLD_\w*|PYTHON\w*|GIT_\w*|PERL5\w*|NODE_OPTIONS"
-    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC|GH_\w*"
+    r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC|GH_\w*|PAGER|MANPAGER|LESS\w*|BROWSER"
     r"|IWE_(?:ROOT|WORKSPACE|SCRIPTS|SESSIONS_ROOT|GOVERNANCE_REPO|DS_PUBLISH))="
 )
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -162,8 +175,34 @@ def _basename(word):
     return word.rstrip("/").rsplit("/", 1)[-1]
 
 
+def _expands(word):
+    """True when the shell would expand the word (a `$` outside single quotes).
+
+    Every expansion counts, known variables too: zsh modifiers ($HOME:s/../),
+    defaults (${X:-...}) and assignments (${X:=...}) turn them into options
+    (Fable review 18.12). A plain str (not from the parser) keeps the old
+    conservative test: any `$` counts.
+    """
+    return getattr(word, "expands", "$" in word)
+
+
+def _help_only(base, args):
+    """`prog --help`, or `codex|kimi <sub> [<sub>] --help`."""
+    if base not in HELP_PROGRAMS or not args or args[-1] not in HELP_FLAGS:
+        return False
+    if len(args) == 1:
+        return True
+    subs = args[:-1]
+    return (
+        base in HELP_SUBCOMMAND_PROGRAMS
+        and args[-1] == "--help"
+        and len(subs) <= 2
+        and all(re.fullmatch(r"[a-z][a-z0-9-]*", a) and a not in HELP_RUNNER_SUBCOMMANDS for a in subs)
+    )
+
+
 def _git(args):
-    if any("$" in a for a in args):
+    if any(_expands(a) for a in args):
         return WRITE, "git с подстановкой в аргументах"
     for arg in args:
         name = arg.split("=", 1)[0]
@@ -206,8 +245,12 @@ def _git(args):
         return READ, ""
     if sub == "worktree" and rest[:1] == ["list"]:
         return READ, ""
-    if sub == "config" and rest[:1] and rest[0] in GIT_CONFIG_READS and not set(rest) & GIT_CONFIG_WRITES:
-        return READ, ""
+    if sub == "config":
+        where = 0
+        while where < len(rest) and (rest[where] in GIT_CONFIG_LOCATION or rest[where] in ("--file", "-f")):
+            where += 2 if rest[where] in ("--file", "-f") else 1
+        if rest[where : where + 1] and rest[where] in GIT_CONFIG_READS and not set(rest) & GIT_CONFIG_WRITES:
+            return READ, ""
     return WRITE, "git " + sub
 
 
@@ -425,8 +468,24 @@ def _simple(words, cwd):
         found = _script(command, args, cwd)
         if found:
             return found
-    if base in ARG_CHECKED and any("$" in a for a in args):
+    if base in ARG_CHECKED and any(_expands(a) for a in args):
         return WRITE, base + " с подстановкой в аргументах"
+    if any(getattr(a, "braces", False) for a in args):
+        return WRITE, base + " с раскрытием скобок {} в аргументах"
+    if base == "tree" and any(a.startswith("-") and not a.startswith("--") and "o" in a[1:] for a in args):
+        return WRITE, "tree -o пишет файл"
+    if base == "xxd" and (any(a.startswith("-r") or a == "-revert" for a in args) or len(_xxd_files(args)) > 1):
+        return WRITE, "xxd пишет файл"
+    if not any(_expands(a) for a in args) and _help_only(base, args):
+        return READ, ""
+    if base == "command" and args[:1] in (["-v"], ["-V"]) and len(args) > 1:
+        return READ, ""
+    if base == "printenv" and args and not any(a.startswith("-") for a in args):
+        return READ, ""  # named variables only: a bare printenv dumps every token
+    if base == "set" and args and all(SET_OPTION_RE.match(a) for a in args):
+        return READ, ""
+    if base == "launchctl" and args[:1] and args[0] in LAUNCHCTL_READS:
+        return READ, ""
     if base == "rg" and any(
         a.startswith("--") and any(_abbrev_of(a.split("=", 1)[0], opt) for opt in RG_EXEC_OPTIONS) for a in args
     ):
@@ -452,9 +511,27 @@ def _simple(words, cwd):
         return (WRITE, "sort -o") if writes else (READ, "")
     if base == "uniq":
         return (WRITE, "uniq в файл") if len(_uniq_files(args)) > 1 else (READ, "")
+    if base == "printf" and any(a.startswith("-v") for a in args):
+        return WRITE, "printf -v присваивает переменную"
     if base in PLAIN_READERS:
         return READ, ""
     return WRITE, "команда " + base + " не из списка чтения"
+
+
+XXD_VALUE_OPTIONS = frozenset(("-c", "-g", "-l", "-o", "-s", "-n", "-cols", "-groupsize", "-len", "-seek", "-name"))
+
+
+def _xxd_files(args):
+    """Positional arguments of xxd; a second one is the output file."""
+    files, k = [], 0
+    while k < len(args):
+        if args[k] in XXD_VALUE_OPTIONS:
+            k += 2
+            continue
+        if args[k] == "-" or not args[k].startswith("-"):
+            files.append(args[k])  # a bare "-" is stdin, still a positional
+        k += 1
+    return files
 
 
 def _uniq_files(args):

@@ -228,16 +228,42 @@ ALLOWLIST_TEXT = (
 )
 
 
+# Forms that re-evaluate a value as code (Fable reviews 18.12): zsh flags right
+# after `${` or `$` (${(e)X}, ${~X}, $~X, $=X, $^X), bash ${X@P}, and arithmetic
+# in an index or a substring offset (${X[$(c)]}, ${HOME:Y} with Y='a[$(c)]').
+ZSH_FLAG_START = ("(", "~", "=", "^")
+# Right after `${` also bash indirect expansion ${!X} (Fable review 18.12).
+BRACED_START_REJECT = ZSH_FLAG_START + ("!",)
+# A `:` right after the parameter name may only start these operators; elsewhere
+# (inside a default or a pattern) a colon is plain text.
+BRACED_COLON_OPERATORS = ("-", "=", "+", "?")
+
+
+def _check_braced_start(cmd, j):
+    """cmd[j] is the first character after `${`: reject flags and offsets."""
+    if cmd[j : j + 1] in BRACED_START_REJECT:
+        raise NotAllowed("флаги zsh или косвенная подстановка внутри ${...}")
+    k = j + 1 if cmd[j : j + 1] == "#" else j
+    while k < len(cmd) and (cmd[k].isalnum() or cmd[k] == "_"):
+        k += 1
+    if cmd[k : k + 1] == ":" and cmd[k + 1 : k + 2] not in BRACED_COLON_OPERATORS:
+        raise NotAllowed("смещение или модификатор после : внутри ${...}")
+
+
 def _braced_end(cmd, i):
     """cmd[i:i+2] == '${': index after the matching '}' (no quotes or substitutions inside)."""
     depth, j, n = 1, i + 2, len(cmd)
+    _check_braced_start(cmd, j)
     while j < n and depth:
         ch = cmd[j]
+        if ch in "@[":
+            raise NotAllowed("оператор @ или индекс внутри ${...}")
         if ch in "'\"\\`":
             raise NotAllowed("кавычки или подстановка внутри ${...}")
-        if ch == "$" and cmd[j + 1 : j + 2] in ("(", "["):
-            raise NotAllowed("подстановка команды $(...)")
+        if ch == "$" and cmd[j + 1 : j + 2] in ("(", "[") + ZSH_FLAG_START:
+            raise NotAllowed("подстановка команды или флаги zsh внутри ${...}")
         if ch == "$" and cmd[j + 1 : j + 2] == "{":
+            _check_braced_start(cmd, j + 2)
             depth += 1
             j += 2
             continue
@@ -253,6 +279,8 @@ def _dollar(cmd, i, word):
     nxt = cmd[i + 1 : i + 2]
     if nxt in ("(", "["):
         raise NotAllowed("подстановка команды $(...)")
+    if nxt in ZSH_FLAG_START:
+        raise NotAllowed("флаги zsh после $ ($~X, $=X, $^X)")
     if nxt == "{":
         end = _braced_end(cmd, i)
         word.append(cmd[i:end])
@@ -261,7 +289,19 @@ def _dollar(cmd, i, word):
     return i + 1
 
 
-def _double_quoted(cmd, i, word):
+class Word(str):
+    """A parsed shell word that remembers whether the shell would expand it.
+
+    `expands` is True when the word had a `$` outside single quotes (bare or
+    inside double quotes). A `$` inside single quotes is a literal character,
+    e.g. the end-of-line anchor in `rg 'x$'`, and leaves it False.
+    """
+
+    expands = False
+    braces = False
+
+
+def _double_quoted(cmd, i, word, flags=None):
     n = len(cmd)
     while i < n:
         ch = cmd[i]
@@ -275,6 +315,8 @@ def _double_quoted(cmd, i, word):
             raise NotAllowed("подстановка команды `...`")
         elif ch == "$":
             i = _dollar(cmd, i, word)
+            if flags is not None:
+                flags["expands"] = True
         else:
             word.append(ch)
             i += 1
@@ -299,16 +341,20 @@ def split_simple_commands(cmd):
     Conservative by construction: a construct this parser does not model
     (subshell, substitution, redirection to a file, heredoc, unclosed quote)
     raises NotAllowed instead of being guessed. Expansions such as $HOME or
-    ${X:-y} stay literal; they cannot start a new command.
+    ${X:-y} stay literal; they cannot start a new command. Every word is a
+    Word: its `expands` tells a real expansion from a literal `$` in quotes.
     """
     commands, words, word = [], [], []
-    flags = {"in_word": False, "quoted": False}
+    flags = {"in_word": False, "quoted": False, "expands": False, "braces": False}
 
     def end_word():
         if flags["in_word"]:
-            words.append("".join(word))
+            parsed = Word("".join(word))
+            parsed.expands = flags["expands"]
+            parsed.braces = flags["braces"]
+            words.append(parsed)
         del word[:]
-        flags["in_word"] = flags["quoted"] = False
+        flags["in_word"] = flags["quoted"] = flags["expands"] = flags["braces"] = False
 
     def end_command():
         end_word()
@@ -342,7 +388,7 @@ def split_simple_commands(cmd):
             flags["in_word"] = flags["quoted"] = True
             i = end + 1
         elif ch == '"':
-            i = _double_quoted(cmd, i + 1, word)
+            i = _double_quoted(cmd, i + 1, word, flags)
             flags["in_word"] = flags["quoted"] = True
         elif ch == "`":
             raise NotAllowed("подстановка команды `...`")
@@ -350,7 +396,7 @@ def split_simple_commands(cmd):
             raise NotAllowed("комментарий вне кавычек: разделите команды для проверки")
         elif ch == "$":
             i = _dollar(cmd, i, word)
-            flags["in_word"] = True
+            flags["in_word"] = flags["expands"] = True
         elif ch in "()":
             raise NotAllowed("подоболочка ( )")
         elif ch == "|":
@@ -393,6 +439,8 @@ def split_simple_commands(cmd):
         else:
             word.append(ch)
             flags["in_word"] = True
+            if ch in "{}":
+                flags["braces"] = True  # unquoted: brace expansion can make several words
             i += 1
     end_command()
     return commands
