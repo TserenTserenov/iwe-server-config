@@ -130,6 +130,8 @@ if ! PYTHON3=$("$RESOLVER"); then
 fi
 
 # --- Load credentials ---
+unset IWE_GOOGLE_CALENDAR_ACCOUNT IWE_CALENDAR_SETUP_IDS IWE_CALENDAR_SETUP_REFRESH_TOKEN \
+  IWE_CALENDAR_SETUP_CLIENT_ID IWE_CALENDAR_SETUP_CLIENT_SECRET
 if [[ -f "$SECRETS_FILE" ]]; then
   set -a; source "$SECRETS_FILE"; set +a
 fi
@@ -137,6 +139,30 @@ fi
 REFRESH_TOKEN="${GOOGLE_REFRESH_TOKEN:-}"
 CLIENT_ID="${GOOGLE_CLIENT_ID:-}"
 CLIENT_SECRET="${GOOGLE_CLIENT_SECRET:-}"
+MANAGED_IDS=""
+
+if [[ -n "${IWE_GOOGLE_CALENDAR_ACCOUNT:-}" || -n "${IWE_CALENDAR_SETUP_IDS:-}" ]]; then
+  # The connection created by setup carries the selected calendars. Each
+  # reader configuration can narrow this selection.
+  if ! MANAGED_IDS=$(printf '%s' "${IWE_CALENDAR_SETUP_IDS:-}" | "$PYTHON3" -c '
+import json, sys
+try:
+    ids = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(ids, list) or not ids or not all(
+    isinstance(cid, str) and cid and cid.isprintable()
+    and not any(ch.isspace() for ch in cid) for cid in ids
+):
+    sys.exit(1)
+print("\n".join(dict.fromkeys(ids)))
+'); then
+    report_pending "Выбор календарей для этого доступа не подтверждён. Повторите настройку календарей."
+  fi
+  REFRESH_TOKEN="${IWE_CALENDAR_SETUP_REFRESH_TOKEN:-}"
+  CLIENT_ID="${IWE_CALENDAR_SETUP_CLIENT_ID:-}"
+  CLIENT_SECRET="${IWE_CALENDAR_SETUP_CLIENT_SECRET:-}"
+fi
 
 if [[ -z "$REFRESH_TOKEN" || -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
   report_pending "Google credentials не настроены. Установить: ~/.secrets/google-calendar (GOOGLE_REFRESH_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)"
@@ -183,6 +209,21 @@ if [[ "$CONFIG_READ" == "MISSING" ]]; then
 fi
 
 CALENDAR_IDS="$CONFIG_READ"
+
+if [[ -n "$MANAGED_IDS" ]]; then
+  if [[ -n "$CALENDAR_IDS" ]]; then
+    CALENDAR_IDS=$("$PYTHON3" -c '
+import sys
+allowed = set(sys.argv[1].splitlines())
+print("\n".join(cid for cid in sys.argv[2].splitlines() if cid in allowed))
+' "$MANAGED_IDS" "$CALENDAR_IDS")
+  else
+    CALENDAR_IDS="$MANAGED_IDS"
+  fi
+  if [[ -z "$CALENDAR_IDS" ]]; then
+    report_pending "Настройки чтения не содержат согласованных календарей. Сверьте список подключения."
+  fi
+fi
 
 if [[ -z "$CALENDAR_IDS" ]]; then
   # Empty list = the documented "all available calendars" (day-rhythm-config.yaml
@@ -269,12 +310,12 @@ else
 fi
 
 # --- Query each calendar ---
-EVENTS_JSON=$(ROLES_FILE="$ROLES_FILE" $PYTHON3 << PYEOF
+EVENTS_JSON=$(IWE_READER_CALENDAR_IDS="$CALENDAR_IDS" IWE_READER_MANAGED_IDS="$MANAGED_IDS" ROLES_FILE="$ROLES_FILE" $PYTHON3 << PYEOF
 # -*- coding: utf-8 -*-
 import json, os, subprocess, urllib.parse, sys, re
 from datetime import datetime, timezone, timedelta
 
-calendar_ids = """${CALENDAR_IDS}""".strip().split('\n')
+calendar_ids = os.environ["IWE_READER_CALENDAR_IDS"].splitlines()
 time_min = "${TIME_MIN}"
 time_max = "${TIME_MAX}"
 access_token = "${ACCESS_TOKEN}"
@@ -309,7 +350,9 @@ def load_roles(path):
 roles = load_roles(roles_path)
 if roles is not None:
     listed = [c.strip() for c in calendar_ids if c.strip()]
-    calendar_ids = listed + [cid for cid in roles if cid not in listed]
+    calendar_ids = listed
+    if not os.environ["IWE_READER_MANAGED_IDS"]:
+        calendar_ids.extend(cid for cid in roles if cid not in listed)
     # role=retired: the calendar was deleted by its owner; skip it even while the
     # Mac-managed calendar_ids still lists it (a 404 would mark the whole read degraded).
     calendar_ids = [cid for cid in calendar_ids if (roles.get(cid) or {}).get("role") != "retired"]
