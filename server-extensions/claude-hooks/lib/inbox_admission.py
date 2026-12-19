@@ -295,10 +295,19 @@ class Word(str):
     `expands` is True when the word had a `$` outside single quotes (bare or
     inside double quotes). A `$` inside single quotes is a literal character,
     e.g. the end-of-line anchor in `rg 'x$'`, and leaves it False.
+    `quoted` is True when any part of the word was quoted or escaped: such a
+    word is never a shell reserved word (`'if'` runs a program named if).
+    `after_redirect` is True for every word after a redirection in the same
+    command (`>/dev/null if …`, `! >/dev/null for …`): bash reads none of them as
+    a reserved word. `fully_quoted` is True when no part of the word was bare:
+    `"$x"` cannot split into several words, `""$x` can.
     """
 
     expands = False
     braces = False
+    quoted = False
+    fully_quoted = False
+    after_redirect = False
 
 
 def _double_quoted(cmd, i, word, flags=None):
@@ -345,22 +354,30 @@ def split_simple_commands(cmd):
     Word: its `expands` tells a real expansion from a literal `$` in quotes.
     """
     commands, words, word = [], [], []
-    flags = {"in_word": False, "quoted": False, "expands": False, "braces": False}
+    flags = {"in_word": False, "quoted": False, "bare": False, "expands": False, "braces": False,
+             "redirected": False}
 
     def end_word():
         if flags["in_word"]:
             parsed = Word("".join(word))
             parsed.expands = flags["expands"]
             parsed.braces = flags["braces"]
+            parsed.quoted = flags["quoted"]
+            parsed.fully_quoted = flags["quoted"] and not flags["bare"]
+            parsed.after_redirect = flags["redirected"]
             words.append(parsed)
         del word[:]
-        flags["in_word"] = flags["quoted"] = flags["expands"] = flags["braces"] = False
+        flags["in_word"] = flags["quoted"] = flags["bare"] = flags["expands"] = flags["braces"] = False
 
     def end_command():
         end_word()
         if words:
             commands.append(list(words))
         del words[:]
+        flags["redirected"] = False
+
+    def redirect():
+        flags["redirected"] = True
 
     i, n = 0, len(cmd)
     while i < n:
@@ -396,7 +413,7 @@ def split_simple_commands(cmd):
             raise NotAllowed("комментарий вне кавычек: разделите команды для проверки")
         elif ch == "$":
             i = _dollar(cmd, i, word)
-            flags["in_word"] = flags["expands"] = True
+            flags["in_word"] = flags["expands"] = flags["bare"] = True
         elif ch in "()":
             raise NotAllowed("подоболочка ( )")
         elif ch == "|":
@@ -408,6 +425,7 @@ def split_simple_commands(cmd):
                 i += 2
             elif cmd[i + 1 : i + 2] == ">":
                 end_word()
+                redirect()
                 i = _devnull_target(
                     cmd, i + 2 + (1 if cmd[i + 2 : i + 3] == ">" else 0)
                 )
@@ -420,6 +438,7 @@ def split_simple_commands(cmd):
                 flags["in_word"] = False
             else:
                 end_word()
+            redirect()
             j = i + 1
             nxt = cmd[j : j + 1]
             if nxt == "&":
@@ -438,7 +457,7 @@ def split_simple_commands(cmd):
             raise NotAllowed("перенаправление ввода")
         else:
             word.append(ch)
-            flags["in_word"] = True
+            flags["in_word"] = flags["bare"] = True
             if ch in "{}":
                 flags["braces"] = True  # unquoted: brace expansion can make several words
             i += 1

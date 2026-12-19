@@ -124,7 +124,26 @@ GIT_READS = frozenset(
 )
 RG_EXEC_OPTIONS = ("--pre", "--pre-glob", "--hostname-bin")
 # Programs whose arguments are checked here; an expansion in them hides the real argument.
-ARG_CHECKED = frozenset(("git", "gh", "curl", "find", "sort", "rg"))
+# Commands with an option that writes a file (tree -o, xxd -r or a second file, file -C,
+# sort -o, sed -i, an awk program …): an expansion in their arguments can become that
+# option or program. printf is checked by its first argument only (see _simple).
+ARG_CHECKED = frozenset(
+    ("git", "gh", "curl", "find", "sort", "rg", "tree", "xxd", "file", "sed", "awk", "gawk", "uniq"))
+# test/[ unary file and string checks: a quoted expansion right after one is only an operand.
+TEST_UNARY = frozenset(("-e", "-f", "-d", "-s", "-r", "-w", "-x", "-L", "-h", "-n", "-z", "-p", "-S", "-b", "-c"))
+
+
+def _test_safe(base, args):
+    """True when test/[ cannot evaluate an array subscript: no -v/-R, and every
+    expansion is a quoted operand of a unary check in a two-argument test."""
+    rest = args[:-1] if base == "[" and args and args[-1] == "]" else args
+    if any(a in ("-v", "-R") for a in rest):
+        return False
+    if not any(_expands(a) for a in rest):
+        return True
+    # Only a word quoted in full cannot split: `""$x` is quoted but splits (Fable 18.12, round 3).
+    return (len(rest) == 2 and rest[0] in TEST_UNARY and not _expands(rest[0])
+            and getattr(rest[1], "fully_quoted", False))
 # git options that write a file or run a program.
 GIT_EXEC_OPTIONS = (
     "--output", "--upload-pack", "--exec", "--textconv", "--ext-diff", "--filters",
@@ -153,9 +172,77 @@ CURL_VALUE_OPTIONS = frozenset(
 RISKY_ENV_RE = re.compile(
     r"^(?:PATH|HOME|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|LD_\w*|DYLD_\w*|PYTHON\w*|GIT_\w*|PERL5\w*|NODE_OPTIONS"
     r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC|GH_\w*|PAGER|MANPAGER|LESS\w*|BROWSER"
-    r"|IWE_(?:ROOT|WORKSPACE|SCRIPTS|SESSIONS_ROOT|GOVERNANCE_REPO|DS_PUBLISH))="
+    r"|IWE_(?:ROOT|WORKSPACE|SCRIPTS|SESSIONS_ROOT|GOVERNANCE_REPO|DS_PUBLISH)"
+    # zsh ties these arrays to PATH, CDPATH, FPATH, MANPATH, MODULE_PATH.
+    r"|path|cdpath|fpath|manpath|module_path"
+    # Integer specials: assigning one evaluates the value as arithmetic, and an array
+    # subscript there runs a command substitution: OPTIND='a[$(cmd)]' (Fable 18.12).
+    r"|OPTIND|OPTERR|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|HISTSIZE|SAVEHIST|HISTFILESIZE|SHLVL"
+    r"|COLUMNS|LINES|TMOUT|KEYTIMEOUT|LISTMAX|MAILCHECK|DIRSTACKSIZE|ERRNO|TRY_BLOCK_\w*|BASH_\w*)="
 )
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# A quoted value is still evaluated when the variable is an integer one: a command
+# substitution or arithmetic inside any assigned value is not a read.
+ASSIGNED_CODE_RE = re.compile(r"\$\(|`|\$\[")
+# WP-592 F11 (18.12): `if [ -f x ]; then sed -n 1p x; fi` and
+# `for f in results/*; do cat "$f"; done` were writes because the split leaves
+# reserved words in front of the commands. Only these are dropped: every command
+# after them (an if/while condition, a loop body) is still classified on its own.
+# A loop variable stays an expansion in the body: the readers that take options or
+# a program from arguments refuse it (ARG_CHECKED). Loop values are not put into
+# the body: the shell's own rules for nested loops and special names made every
+# such attempt bypassable (Fable review 18.12, round 2).
+LEADING_RESERVED = ("if", "then", "elif", "else", "do", "while", "until", "!")
+CLOSING_RESERVED = ("fi", "done")
+# A loop name the shell treats as an ordinary variable: lowercase, no `_` (rewritten
+# after every command) and none of the zsh lowercase specials.
+LOOP_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,15}$")
+ZSH_LOWERCASE_SPECIALS = frozenset((
+    "argv", "status", "pipestatus", "psvar", "mailpath", "watch", "signals", "prompt",
+    "histchars", "fignore", "options", "commands", "functions", "aliases", "parameters",
+    "builtins", "modules", "nameddirs", "userdirs", "history", "historywords", "dirstack",
+    "reswords", "patchars", "funcstack", "functrace", "sysparams", "termcap", "terminfo",
+    "errnos", "keymaps", "widgets", "mapfile", "jobtexts", "jobdirs", "jobstates",
+    "galiases", "saliases", "usergroups", "funcfiletrace", "funcsourcetrace",
+))
+
+
+def _reserved(word, names):
+    """A word the shell reads as one of these reserved words.
+
+    Only an unquoted, unexpanded word in command position counts: not after an
+    assignment (`X=1 if`) and not after a redirection anywhere earlier in the
+    command (`! >/dev/null for …` runs a program named for in bash).
+    """
+    return (word in names and not getattr(word, "quoted", True) and not getattr(word, "expands", True)
+            and not getattr(word, "after_redirect", True))
+
+
+def _loop_header(words):
+    """True for `for NAME` or `for NAME in WORDS…` with an ordinary NAME: it runs nothing."""
+    if not (len(words) >= 2 and _reserved(words[0], ("for",))):
+        return False
+    name = words[1]
+    if getattr(name, "quoted", True) or getattr(name, "expands", True) or getattr(name, "after_redirect", True):
+        return False
+    if not LOOP_NAME_RE.match(name) or name in ZSH_LOWERCASE_SPECIALS or RISKY_ENV_RE.match(name + "="):
+        return False
+    if any(ASSIGNED_CODE_RE.search(value) for value in words[3:]):
+        return False  # a loop value is assigned like `NAME=value`: the same check applies
+    return len(words) == 2 or _reserved(words[2], ("in",))
+
+
+def _strip_reserved(words):
+    """Words of one split command without the reserved words that run nothing.
+
+    A lone `fi` or `done` closes a construct and runs nothing.
+    """
+    rest = list(words)
+    while rest and _reserved(rest[0], LEADING_RESERVED):
+        rest = rest[1:]
+    if len(rest) == 1 and _reserved(rest[0], CLOSING_RESERVED):
+        return []
+    return rest
 # One sed command that only prints, deletes or substitutes: [address[,address]][!] then
 # p, q, d, = or s/re/repl/ with flags g, p, I or a number. Anything else (w, W, e, r, R,
 # s///w, s///e, braces, labels) is not recognised and makes the call a write.
@@ -448,6 +535,8 @@ def _simple(words, cwd):
     while k < len(words) and ASSIGNMENT_RE.match(words[k]):
         if RISKY_ENV_RE.match(words[k]):
             return WRITE, "переменная " + words[k].split("=", 1)[0] + " меняет запускаемую программу"
+        if ASSIGNED_CODE_RE.search(words[k].split("=", 1)[1]):
+            return WRITE, "в значении переменной " + words[k].split("=", 1)[0] + " подстановка команды"
         k += 1
     if k == len(words):
         return READ, ""
@@ -511,6 +600,16 @@ def _simple(words, cwd):
         return (WRITE, "sort -o") if writes else (READ, "")
     if base == "uniq":
         return (WRITE, "uniq в файл") if len(_uniq_files(args)) > 1 else (READ, "")
+    if base == "file" and any(
+            a == "--compile" or (a.startswith("-") and not a.startswith("--") and "C" in a[1:]) for a in args):
+        return WRITE, "file -C записывает файл magic.mgc"
+    if base in ("test", "[") and not _test_safe(base, args):
+        # bash 5 evaluates an array subscript in `test -v 'x[$(cmd)]'`, and an
+        # expansion can become that -v (Fable review 18.12).
+        return WRITE, base + " с -v или с подстановкой вне проверки файла"
+    if base == "printf" and args and _expands(args[0]):
+        # Options come before the format: an expansion there can become -v.
+        return WRITE, "printf с подстановкой вместо формата"
     if base == "printf" and any(a.startswith("-v") for a in args):
         return WRITE, "printf -v присваивает переменную"
     if base in PLAIN_READERS:
@@ -562,6 +661,9 @@ def classify_bash(command, cwd=""):
     kind = READ
     cwd = cwd or os.getcwd()
     for words in commands:
+        words = _strip_reserved(words)
+        if not words or _loop_header(words):
+            continue
         # WP-561 F103 (Fable reviews): `cd <dir> && bash x.sh` resolved x.sh
         # against the caller's folder. Follow a plain cd. A cd with a leading
         # assignment (CDPATH=…) or an unknown target leaves the folder unknown:
@@ -571,6 +673,9 @@ def classify_bash(command, cwd=""):
         while rest and ASSIGNMENT_RE.match(rest[0]):
             rest = rest[1:]
         if rest and _basename(rest[0]) == "cd":
+            for assignment in words[: len(words) - len(rest)]:
+                if RISKY_ENV_RE.match(assignment) or ASSIGNED_CODE_RE.search(assignment.split("=", 1)[1]):
+                    return WRITE, "переменная " + assignment.split("=", 1)[0] + " перед cd"
             target = _expand_known(rest[1]) if len(rest) == 2 and rest is words else ""
             if not target or "$" in target or target in ("-", "--"):
                 cwd = UNKNOWN_CWD
