@@ -16604,7 +16604,7 @@ def git(checkout, *args):
 # for that repository, and withdrawing it would shrink the scope.
 iwe_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sem))))
 workspace = [iwe_root]
-for parent in (iwe_root, os.path.join(iwe_root, "DS-IT-systems")):
+for parent in (iwe_root, os.path.join(iwe_root, "DS-IT-systems"), os.path.join(iwe_root, "DS-MCP")):
     try:
         workspace.extend(os.path.join(parent, name) for name in sorted(os.listdir(parent))
                          if os.path.isdir(os.path.join(parent, name)))

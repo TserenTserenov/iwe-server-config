@@ -347,6 +347,29 @@ guard note-file --forget 'MC-sessions/' --agent fixture --slug forget >/dev/null
 check "checkout-root collision with detached declared child: refused" "1" "$RC"
 check "checkout-root collision with detached declared child: claim retained" "1" "$(claims 'MC-sessions/')"
 
+# --- a declared commit that lives under DS-MCP/ (WP-602, 19.12) ------------------
+# The commit homes covered the workspace root and DS-IT-systems/* only, so one commit claim
+# from a product repository under DS-MCP/ made every withdrawal answer "declared commit not
+# found in any checkout" and a local scratch claim could never be withdrawn.
+MCP_REPO="$TEST_ROOT/DS-MCP/product"
+mkdir -p "$MCP_REPO"
+git -C "$MCP_REPO" init -q
+git -C "$MCP_REPO" config user.email test@test.local
+git -C "$MCP_REPO" config user.name test
+echo product > "$MCP_REPO/src.ts"
+git -C "$MCP_REPO" add src.ts
+git -C "$MCP_REPO" commit -q -m product
+MCP_SHA=$(git -C "$MCP_REPO" rev-parse HEAD)
+printf 'file: scratch-prompt.txt\ncommit: product %s\n' "$MCP_SHA" >> "$SEM"
+guard note-file --forget scratch-prompt.txt --agent fixture --slug forget >/dev/null 2>&1; RC=$?
+check "claim withdrawn although a declared commit lives under DS-MCP: allowed" "0" "$RC"
+check "claim withdrawn although a declared commit lives under DS-MCP: claim gone" "0" "$(claims scratch-prompt.txt)"
+printf 'file: product-src.ts\n' >> "$SEM"
+git -C "$MCP_REPO" mv src.ts product-src.ts 2>/dev/null || cp "$MCP_REPO/src.ts" "$MCP_REPO/product-src.ts"
+guard note-file --forget product-src.ts --agent fixture --slug forget >/dev/null 2>&1; RC=$?
+check "path that exists in a DS-MCP repository: still refused" "1" "$RC"
+check "path that exists in a DS-MCP repository: claim kept" "1" "$(claims product-src.ts)"
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
   echo "PASS: note-file --forget withdraws only claims with nothing left to deliver"
