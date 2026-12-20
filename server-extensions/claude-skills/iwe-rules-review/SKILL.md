@@ -104,10 +104,14 @@ python3 "$HOME/IWE/scripts/hot-budget-ratchet.py" waivers > "<папка отч�
 одна её ячейка ≠ `—`/пусто/только пробелы — не заголовок таблицы без строк) → факт
 М17 (WP-522 §М, пир-сессия 2026-08-31-30): вызвать писателя, best-effort. Согласование
 в §4 для факта НЕ требуется — применение правок в DP.M.008 отдельно от самого факта
-«ответил содержательно»:
+«ответил содержательно». Факт принимается только с файлом готового отчёта (решение пилота
+20.12.2026): сначала записать показанный отчёт целиком, от «## Ревью культуры работы IWE (W{N})»
+до раздела «Итого», инструментом записи файлов в
+`$HOME/IWE/.iwe-runtime/iwe-rules-review/W<N>.md`. Число нарушений и кандидатов программа
+считает по таблицам сама:
 ```bash
 python3 "${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/scripts/post-culture-fact.py" \
-  --element M17 --mode record --evidence "<N нарушений>/<M кандидатов> в ревью W<N>" \
+  --element M17 --mode record --proof "$HOME/IWE/.iwe-runtime/iwe-rules-review/W<N>.md" \
   >/dev/null 2>>"${IWE_RUNTIME_DIR:-$HOME/IWE/.iwe-runtime}/culture-fact-errors.log" || true
 ```
 

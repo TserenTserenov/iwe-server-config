@@ -444,12 +444,17 @@ Verdict ∈ {PASS, FAIL, CONDITIONAL, UNKNOWN} (UNKNOWN — честный ре�
 пир-сессия 2026-08-31-30, код-ревью: `handler_type: deterministic`, напр.
 `rule-engine.sh`, — механическая проверка правилом, не «один агент проверяет
 другого», критерию М13 не соответствует, хук туда не относится): вызвать писателя,
-best-effort, ДО вывода пользователю. Строку `verdict: <PASS|FAIL|CONDITIONAL|UNKNOWN> — <артефакт>`
-сначала записать инструментом записи файлов в `$HOME/IWE/.iwe-runtime/verify/<slug-проверки>.evidence.txt`
-(имя артефакта не подставлять в кавычки команды):
+best-effort, ДО вывода пользователю и только после проверки вердикта кодом (Шаг 3), если она
+положена режиму. Факт принимается только с файлом ответа субагента (решение пилота 20.12.2026):
+в режимах с условием опровержения это уже записанный `<slug-проверки>.answer.md`, в остальных
+сначала записать ответ субагента целиком туда же инструментом записи файлов. Если субагентов
+несколько (`subsection`) или обработчик — навык (`/vdv audit`), записать итоговый ответ по формату
+Шага 3: с одной строкой «## Verdict:» и строкой «**Артефакт:**». Вердикт и артефакт
+программа читает из строк «## Verdict:» и «**Артефакт:**» этого файла. Итоговый вердикт
+`NOT_VERIFIABLE` (в том числе после отказа проверочной программы) — писателя не вызывать:
 ```bash
 python3 "${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/scripts/post-culture-fact.py" \
-  --element M13 --mode record --evidence "$(cat "$HOME/IWE/.iwe-runtime/verify/<slug-проверки>.evidence.txt")" \
+  --element M13 --mode record --proof "$HOME/IWE/.iwe-runtime/verify/<slug-проверки>.answer.md" \
   >/dev/null 2>>"${IWE_RUNTIME_DIR:-$HOME/IWE/.iwe-runtime}/culture-fact-errors.log" || true
 ```
 
