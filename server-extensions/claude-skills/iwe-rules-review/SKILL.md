@@ -108,7 +108,8 @@ python3 "$HOME/IWE/scripts/hot-budget-ratchet.py" waivers > "<папка отч�
 20.12.2026): сначала записать показанный отчёт целиком, от «## Ревью культуры работы IWE (W{N})»
 до раздела «Итого», инструментом записи файлов в
 `$HOME/IWE/.iwe-runtime/iwe-rules-review/W<N>.md`. Число нарушений и кандидатов программа
-считает по таблицам сама:
+считает по таблицам сама. Если сохранение или вызов отклонила защитная проверка (нет открытой
+сессии РП) — факт пропустить, сессию ради него не открывать:
 ```bash
 python3 "${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/scripts/post-culture-fact.py" \
   --element M17 --mode record --proof "$HOME/IWE/.iwe-runtime/iwe-rules-review/W<N>.md" \
