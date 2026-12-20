@@ -36,6 +36,7 @@ done
 warn() { echo "WARN: $*" >&2; }
 export REINDEX_STATE_DIR="$TEST_ROOT/state"
 export WORKSPACE_DIR="$TEST_ROOT/work"
+INDEX_ONLY_CLONES=""
 # shellcheck source=/dev/null
 source "$FIXTURE"
 
@@ -118,11 +119,12 @@ git -C "$TEST_ROOT/upstream-en" add new.md
 git -C "$TEST_ROOT/upstream-en" commit -q -m "translation"
 git -C "$TEST_ROOT/upstream-en" push -q origin HEAD:main
 INDEX_ONLY_CLONES="$TEST_ROOT/work/IWE-index $TEST_ROOT/work/missing-clone"
+check "never indexed clone with only old commits: needed" "yes" "$(needs "$TEST_ROOT/work/IWE-index")"
 refresh_index_only_clones 2>/dev/null
 check "refresh fast-forwards the index-only clone to origin" \
   "$(git -C "$TEST_ROOT/upstream-en" rev-parse HEAD)" "$(git -C "$TEST_ROOT/work/IWE-index" rev-parse HEAD)"
 check "pulled translation published today: needed" "yes" "$(needs "$TEST_ROOT/work/IWE-index")"
-check "a configured clone that does not exist is skipped silently" "" "$(refresh_index_only_clones 2>&1)"
+check "a configured clone that does not exist is reported" "1" "$(refresh_index_only_clones 2>&1 | grep -c "WARN:.*missing-clone")"
 check "do_reindex refreshes the clones before the scan" "1" "$(grep -c '^  refresh_index_only_clones$' "$SCRIPT")"
 check "do_reindex walks the index-only clones" "1" "$(grep -c 'DS-IT-systems/\* \$INDEX_ONLY_CLONES)' "$SCRIPT")"
 # One checkout feeding two sources: every matching line of the map is queued.

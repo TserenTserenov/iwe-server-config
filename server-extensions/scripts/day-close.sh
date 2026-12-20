@@ -267,15 +267,19 @@ iwe_repo_dirs() {
 # all). The question is now: did the published main branch move past the last commit we indexed?
 REINDEX_STATE_DIR="${IWE_REINDEX_STATE_DIR:-$WORKSPACE_DIR/.iwe-runtime/reindex-state}"
 
-# WP-581 (2026-12-15): clones kept only to be indexed, such as the English template iwesys/IWE.
+# WP-581 (2026-12-15): clones kept only to be indexed: the English template iwesys/IWE and
+# the English edition of the ecosystem pack, aisystant/PACK-ecosystem.
 # Nobody works in them, so nothing else pulls them: Day Close fast-forwards each one before the
 # reindex looks for changes. Space-separated paths; override with IWE_INDEX_ONLY_CLONES.
-INDEX_ONLY_CLONES="${IWE_INDEX_ONLY_CLONES:-$WORKSPACE_DIR/IWE-index}"
+INDEX_ONLY_CLONES="${IWE_INDEX_ONLY_CLONES:-$WORKSPACE_DIR/IWE-index $WORKSPACE_DIR/PACK-ecosystem-index}"
 
 refresh_index_only_clones() {
   local clone
   for clone in $INDEX_ONLY_CLONES; do
-    [ -d "$clone/.git" ] || continue
+    if [ ! -d "$clone/.git" ]; then
+      warn "  нет копии ${clone#"$WORKSPACE_DIR"/} — её источник не индексируется; создай её через git clone"
+      continue
+    fi
     # No `timeout` binary on stock macOS: git itself aborts a stalled transfer after 30 s.
     if ! git -C "$clone" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 pull -q --ff-only 2>/dev/null; then
       warn "  не удалось обновить ${clone#"$WORKSPACE_DIR"/} — индексируется прежнее содержимое"
@@ -324,6 +328,8 @@ repo_needs_reindex() {  # <repo>
   if [ -f "$state" ]; then
     last=$(tr -d '[:space:]' < "$state")
     [ "$indexed" != "$last" ] || return 1
+  elif [[ " $INDEX_ONLY_CLONES " == *" $repo "* ]]; then
+    :  # a new index-only clone has never been indexed, whatever the date of its last commit
   elif [ "$(git -C "$repo" log --since="today 00:00" --oneline --no-merges 2>/dev/null | wc -l | tr -d ' ')" -eq 0 ]; then
     return 1  # no record yet: the first run keeps the old "changed today" rule
   fi
