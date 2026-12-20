@@ -50,6 +50,23 @@
       ]
     },
     {
+      "name": "trial 4a: a window conclusion keeps the evidence and write operation separately",
+      "source": "{ channel: \"platform-intake:window\", ref: \"fictional:evidence.md\", kind: \"derived\", observation: { executor: \"tester\", role: \"reviewer\", method: \"inspection\" }, context_gaps: { session: { status: \"unknown\", why: \"verified context unavailable\" }, wp: { status: \"unknown\", why: \"verified context unavailable\" } }, operation: \"intake-operation:0123456789abcdef0123456789abcdef\" }",
+      "legacy": false,
+      "codes": [
+        "PROV_DERIVED_UNKNOWN_CONTEXT"
+      ]
+    },
+    {
+      "name": "negative: a write operation cannot stand in for evidence",
+      "source": "{ channel: \"platform-intake:window\", kind: \"derived\", observation: { executor: \"tester\", role: \"reviewer\", method: \"inspection\" }, context_gaps: { session: { status: \"unknown\", why: \"verified context unavailable\" }, wp: { status: \"unknown\", why: \"verified context unavailable\" } }, operation: \"intake-operation:0123456789abcdef0123456789abcdef\" }",
+      "legacy": false,
+      "codes": [
+        "PROV_REF_MISSING",
+        "PROV_DERIVED_UNKNOWN_CONTEXT"
+      ]
+    },
+    {
       "name": "trial 4b: new conclusion with full context and observation",
       "source": "{ channel: \"editor\", ref: \"MC-sessions:2026-12/11/x/report.md\", kind: \"derived\", session: \"2026-12-11-20-wp589-provenance-v2\", wp: \"WP-589\", observation: { executor: \"codex\", role: \"проверяющий\", method: \"прогон тестов\" } }",
       "legacy": false,
@@ -175,6 +192,7 @@
         "name": "Zulip только чтение",
         "description": "Сообщения публикует только владелец",
         "path": "notes/zulip--mem_01M9FW1985TXVDK8H2E8H1FFX4.md",
+        "source": "{ channel: \"platform-intake:window\", ref: \"fictional:evidence.md\", kind: \"derived\", observation: { executor: \"tester\", role: \"reviewer\", method: \"inspection\" }, context_gaps: { session: { status: \"unknown\", why: \"verified context unavailable\" }, wp: { status: \"unknown\", why: \"verified context unavailable\" } }, operation: \"intake-operation:0123456789abcdef0123456789abcdef\" }",
         "body": "Номер РП-73 и сессия 8cdf1929-b470-481e-91b5-8c3afec10141 остаются в теле"
       },
       "profile": "external",
