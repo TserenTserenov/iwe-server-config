@@ -409,13 +409,13 @@ def pilot_key(text):
     return " ".join(text.lower().split())
 
 
-def not_saved_line(log_path, journal):
-    """What the pilot saw when the Stop gate gave up on this journal's session, None otherwise.
+def gate_entries(log_path, journal):
+    """The Stop gate's log lines about this journal's session, oldest first; none when unreadable.
 
     The gate's log lives on the machine that closed the session: an opening elsewhere
     does not see it (limit of WP-561 F115 §19, the note is the cross-machine carrier).
     """
-    shown = None
+    entries = []
     try:
         with open(log_path, encoding="utf-8") as f:
             for line in f:
@@ -423,11 +423,26 @@ def not_saved_line(log_path, journal):
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and entry.get("orz_file") == journal and entry.get("outcome") == "not_saved":
-                    shown = text_of(entry.get("shown")) or "ответ без строки «Дальше» в конце"
+                if isinstance(entry, dict) and entry.get("orz_file") == journal:
+                    entries.append(entry)
     except OSError:
-        return None
-    return shown
+        return []
+    return entries
+
+
+def gate_warnings(log_path, journal):
+    """Lines about the gate's last word on this journal: it gave up (what the pilot saw) or it
+    failed itself (gate_error, WP-561 F116 21.12: a silent defect hid the check for six days)."""
+    entries = gate_entries(log_path, journal)
+    lines = []
+    shown = [text_of(e.get("shown")) or "ответ без строки «Дальше» в конце"
+             for e in entries if e.get("outcome") == "not_saved"]
+    if shown:
+        lines.append(f"- ⚠ проверка перед остановкой не добилась совпадения: пилот видел «{clip(shown[-1])}»")
+    if entries and entries[-1].get("outcome") == "gate_error":
+        lines.append("- ⚠ проверка перед остановкой не выполнилась (сбой самой проверки): "
+                     "строка «Дальше» с запиской не сверена")
+    return lines
 
 
 def pilot_handoff_lines(sessions_dir, wp, current_journal, latest, log_path=PILOT_LINE_LOG):
@@ -451,9 +466,7 @@ def pilot_handoff_lines(sessions_dir, wp, current_journal, latest, log_path=PILO
     else:
         why = "записка без поля pilot_line" if note else "записки нет"
         lines.append(f"- строка «Дальше» прошлой сессии не сохранена ({why})")
-    shown = not_saved_line(log_path, latest)
-    if shown:
-        lines.append(f"- ⚠ проверка перед остановкой не добилась совпадения: пилот видел «{clip(shown)}»")
+    lines += gate_warnings(log_path, latest)
     cutoff = (datetime.date.today() - datetime.timedelta(days=PILOT_WINDOW_DAYS)).isoformat()
     notes = []
     for relative, path in wp_journals(sessions_dir, wp, current_journal):
@@ -482,6 +495,17 @@ def pilot_handoff_lines(sessions_dir, wp, current_journal, latest, log_path=PILO
 def handoff_lines(opts):
     """The «передача прошлой сессии» part of the message (WP-561 F115, pilot 14.12)."""
     lines = ["Передача прошлой сессии — скажи пилоту, что из этого берёшь сейчас и что откладываешь:"]
+    empty, found = [], None
+    if opts.sessions_dir:
+        found = previous_journal(opts.sessions_dir, opts.wp, opts.journal, skipped=empty)
+        if empty:
+            # Live 14.12 (WP-510): the latest session left an empty journal, and
+            # «журнала нет» read as if there had been no session at all. Said before the
+            # «Дальше» line below: that line then belongs to an older session.
+            lines.append(f"- последняя сессия {empty[0]} итога не записала (журнал пустой)")
+        # The «Дальше» line the pilot last saw opens the handoff (WP-561 F116, 21.12):
+        # below the card's next step it sat second, after up to seven lines.
+        lines += pilot_handoff_lines(opts.sessions_dir, opts.wp, opts.journal, found[0] if found else None)
     card = git_show(opts.gov, f"origin/main:inbox/{opts.wp}/{opts.wp}.md") or ""
     has_label, next_step = card_next_step(card)
     if next_step:
@@ -497,13 +521,6 @@ def handoff_lines(opts):
     if not opts.sessions_dir:
         lines.append("- журнал прошлой сессии не прочитан: папка журналов не передана")
     else:
-        empty = []
-        found = previous_journal(opts.sessions_dir, opts.wp, opts.journal, skipped=empty)
-        lines += pilot_handoff_lines(opts.sessions_dir, opts.wp, opts.journal, found[0] if found else None)
-        if empty:
-            # Live 14.12 (WP-510): the latest session left an empty journal, and
-            # «журнала нет» read as if there had been no session at all.
-            lines.append(f"- последняя сессия {empty[0]} итога не записала (журнал пустой)")
         if found is None:
             lines.append("- журнала прошлой сессии этого РП с итогом за два месяца нет")
         else:

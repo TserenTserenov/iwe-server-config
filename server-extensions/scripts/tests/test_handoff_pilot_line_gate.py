@@ -51,14 +51,26 @@ class Gate(unittest.TestCase):
             f"orz_file: 2026-12/2026-12-15-WP-561-{name}.md", ""]))
         return self.root / "MC" / "2026-12" / f"2026-12-15-WP-561-{name}.handoff.json"
 
+    def service_session(self, name="extractor-housekeeping-commit-1", conversation=CONVERSATION,
+                        created="2026-12-15T13:05:00Z"):
+        """A closed service semaphore of the same conversation: no WP, no journal (WP-561 F116)."""
+        sem = self.root / ".iwe-runtime" / "sessions" / f"{name}.open.closed"
+        sem.write_text("\n".join([
+            "---", f"session_id: {name}", f"harness_session_id: {conversation}",
+            f"created_at: {created}", ""]))
+        return sem
+
     def reply(self, text):
         records = [{"type": "user", "message": {"content": "закрывай"}},
                    {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}]
         self.transcript.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records))
 
-    def run_gate(self):
+    def run_gate(self, since="2026-12-15T12:00:00Z"):
         event = {"session_id": CONVERSATION, "transcript_path": str(self.transcript), "stop_hook_active": False}
-        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "IWE_HANDOFF_GATE_SINCE": "2026-12-15T12:00:00Z"}
+        env = {key: value for key, value in os.environ.items() if key != "IWE_HANDOFF_GATE_SINCE"}
+        env["CLAUDE_PROJECT_DIR"] = str(self.root)
+        if since:
+            env["IWE_HANDOFF_GATE_SINCE"] = since
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True,
                                 text=True, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -149,11 +161,76 @@ class Gate(unittest.TestCase):
         self.assertEqual((last["outcome"], last["shown"]), ("not_saved", "Дальше: вы: другое"))
         self.assertEqual(last["orz_file"], "2026-12/2026-12-15-WP-561-claude-code-aaa.md")
 
-    def test_defect_of_the_gate_lets_the_stop_pass(self):
+    def test_defect_of_the_gate_lets_the_stop_pass_and_is_logged(self):
         self.close_session().write_text(json.dumps(note(), ensure_ascii=False))
         (self.root / "scripts" / "wp-clerk.py").write_text("raise RuntimeError('broken')\n")
         self.reply("Дальше: вы: другое")
         self.assertIsNone(self.run_gate())
+        last = self.log()[-1]
+        self.assertEqual((last["outcome"], last["conversation"]), ("gate_error", CONVERSATION))
+        self.assertIn("broken", last["error"])
+        self.assertEqual(last["orz_file"], "2026-12/2026-12-15-WP-561-claude-code-aaa.md",
+                         "the next opening of the WP finds the failure by its journal")
+        state = self.root / ".iwe-runtime" / "handoff-stop" / "claude-code-aaa.open.closed.json"
+        self.assertFalse(state.exists(), "a failed check must not mark the session as checked")
+
+    def test_defect_with_an_unwritable_journal_goes_to_stderr(self):
+        self.close_session().write_text(json.dumps(note(), ensure_ascii=False))
+        (self.root / "scripts" / "wp-clerk.py").write_text("raise RuntimeError('broken')\n")
+        (self.root / ".iwe-runtime" / "wp-clerk" / "pilot-line.jsonl").mkdir(parents=True)  # not a file
+        self.reply("Дальше: вы: другое")
+        event = {"session_id": CONVERSATION, "transcript_path": str(self.transcript), "stop_hook_active": False}
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "IWE_HANDOFF_GATE_SINCE": "2026-12-15T12:00:00Z"}
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True,
+                                text=True, env=env, check=False)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, ""))
+        self.assertIn("broken", result.stderr)
+        self.assertIn("запись в журнал не удалась", result.stderr)
+        self.assertIn(CONVERSATION, result.stderr)
+
+    def test_closes_before_the_second_rollout_are_not_checked_afterwards(self):
+        # 15-21.12 the gate failed open; a resumed old conversation must not get a block now
+        # for a line its pilot saw days ago (independent review 21.12).
+        self.close_session(created="2026-12-18T09:00:00Z").write_text(json.dumps(note(), ensure_ascii=False))
+        self.reply("Дальше: вы: другое")
+        self.assertIsNone(self.run_gate(since=None))
+        self.assertFalse((self.root / ".iwe-runtime" / "wp-clerk" / "pilot-line.jsonl").exists())
+        self.close_session(name="claude-code-new", created="2026-12-21T12:30:00Z").write_text(
+            json.dumps(note(), ensure_ascii=False))
+        self.assertEqual(self.run_gate(since=None)["decision"], "block", "sessions after it are checked")
+
+    def test_service_semaphore_of_the_conversation_does_not_switch_the_check_off(self):
+        # Live 15-18.12 on the Mac: an extractor-housekeeping-commit-* semaphore of the same
+        # conversation made note_of() raise, the gate failed open, nothing was checked or logged.
+        self.close_session().write_text(json.dumps(note(), ensure_ascii=False))
+        self.service_session()
+        self.reply("Итог.\n\n" + LINE)
+        self.assertIsNone(self.run_gate())
+        self.assertEqual([(r["sem"], r["outcome"]) for r in self.log()], [("claude-code-aaa.open.closed", "ok")])
+
+    def test_service_semaphore_does_not_hide_a_different_line(self):
+        self.close_session().write_text(json.dumps(note(), ensure_ascii=False))
+        self.service_session()
+        self.reply("Дальше: вы: другое")
+        self.assertEqual(self.run_gate()["decision"], "block")
+
+    def test_work_session_with_housekeeping_in_its_slug_is_still_checked(self):
+        # A real WP-484 session of 24.10 is named «…-wp484-land-housekeeping-alias-fix»: a name
+        # filter would have skipped it; the fields (wp, journal) decide.
+        self.close_session(name="claude-code-2026-10-24-09-wp484-land-housekeeping-alias-fix").write_text(
+            json.dumps(note(), ensure_ascii=False))
+        self.reply("Дальше: вы: другое")
+        self.assertEqual(self.run_gate()["decision"], "block")
+
+    def test_work_session_without_journal_fields_blocks_with_a_reason(self):
+        sem = self.root / ".iwe-runtime" / "sessions" / "claude-code-nojournal.open.closed"
+        sem.write_text("\n".join([
+            "---", "session_id: nojournal", "wp: WP-561", f"harness_session_id: {CONVERSATION}",
+            "created_at: 2026-12-15T13:00:00Z", ""]))
+        self.reply(LINE)
+        result = self.run_gate()
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("нет журнала", result["reason"])
 
 
 if __name__ == "__main__":

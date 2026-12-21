@@ -299,6 +299,20 @@ class PilotHandoff(unittest.TestCase):
         self.assertIn("- ⚠ проверка перед остановкой не добилась совпадения: пилот видел «Дальше: вы: Б»",
                       self.lines(log_path=log))
 
+    def test_gate_failure_is_named_until_a_later_check_passes(self):
+        # WP-561 F116, 21.12: the gate's own defect was silent for six days.
+        self.note(0, "a", {"pilot_line": "Дальше: вы: А"})
+        relative = som.previous_journal(self.root, "WP-561", "")[0]
+        log = os.path.join(self.root, "pilot-line.jsonl")
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"orz_file": relative, "outcome": "gate_error", "error": "ValueError: x"}) + "\n")
+        warning = ("- ⚠ проверка перед остановкой не выполнилась (сбой самой проверки): "
+                   "строка «Дальше» с запиской не сверена")
+        self.assertIn(warning, self.lines(log_path=log))
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"orz_file": relative, "outcome": "ok"}) + "\n")
+        self.assertNotIn(warning, self.lines(log_path=log))
+
 
 class NoteShapes(unittest.TestCase):
     """A note is written by an agent: odd field types are skipped, never raised."""
@@ -365,6 +379,33 @@ class RenderHandoff(unittest.TestCase):
         self.assertIn(f"- журнал прошлой сессии {MONTH}/{TODAY}-WP-262-prev.md (записки нет, разделы журнала):", out)
         self.assertIn("  - Ключевые решения: вариант А", out)
         self.assertLess(out.index("Передача прошлой сессии"), out.index("Ритуал:"))
+
+    def test_pilot_line_opens_the_handoff_before_the_card_next_step(self):
+        # WP-561 F116, 21.12: the line the pilot last saw sat second, below the card's next step.
+        prev = os.path.join(self.sessions, MONTH, f"{TODAY}-WP-262-prev.handoff.json")
+        with open(prev, "w", encoding="utf-8") as f:
+            json.dump({"pilot_line": "Дальше: вы: выбрать вариант"}, f, ensure_ascii=False)
+        lines = self.render(self.sessions).splitlines()
+        header = lines.index("Передача прошлой сессии — скажи пилоту, что из этого берёшь сейчас и что откладываешь:")
+        self.assertEqual(lines[header + 1], "- прошлая сессия закончилась строкой: Дальше: вы: выбрать вариант")
+        self.assertLess(header + 1, lines.index("- «Следующий шаг» карточки:"))
+
+    def test_empty_latest_journal_is_named_before_an_older_pilot_line(self):
+        # Independent review 21.12: the «Дальше» line of an older session came first and the
+        # warning that the latest session left nothing sat below the card's next step.
+        with open(os.path.join(self.sessions, MONTH, f"{TODAY}-WP-262-prev.handoff.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"pilot_line": "Дальше: вы: старое"}, f, ensure_ascii=False)
+        empty = os.path.join(self.sessions, MONTH, f"{TODAY}-WP-262-empty.md")
+        with open(empty, "w", encoding="utf-8") as f:
+            f.write(journal("WP-262", {}))
+        later = os.path.getmtime(os.path.join(self.sessions, MONTH, f"{TODAY}-WP-262-prev.md")) + 60
+        os.utime(empty, (later, later))
+        lines = self.render(self.sessions).splitlines()
+        header = lines.index("Передача прошлой сессии — скажи пилоту, что из этого берёшь сейчас и что откладываешь:")
+        self.assertEqual(lines[header + 1:header + 3], [
+            f"- последняя сессия {MONTH}/{TODAY}-WP-262-empty.md итога не записала (журнал пустой)",
+            "- прошлая сессия закончилась строкой: Дальше: вы: старое"])
 
     def test_without_sessions_dir_says_so(self):
         self.assertIn("- журнал прошлой сессии не прочитан: папка журналов не передана", self.render(""))
