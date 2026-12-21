@@ -13,6 +13,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 - "$FILTER" "$CLOSE_CLI" <<'PY'
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,9 +39,34 @@ class ShorthandForms(unittest.TestCase):
             "вноси и потом ПСЗ",
             "доделай хвосты и пото ПСЗ",  # WP-561 F110, И-54: typo of «потом»
             "доделай зате ПСЗ",
+            # WP-561 F110 (09.12): live forms from 270 pilot messages
+            "ПСЗ без рефлексии",
+            "ПСЗ ьез рефлексии",
+            "сливай все и потом ПСз безь рефлексси",
+            "ПСЗ\n1 час",
+            "ПСЗ 2 часа",
+            "сз и рефлексии нет",
+            "принимаю и тут ПСЗ",
+            "оставь, продолжим на Маке. тут ПСЗ",
+            "слил и давай тут ПСЗ без рефлексии",
+            "слил и давай СЗ без рефлексии",
+            "проверь тут все и если даже нет, то ПСЗ",
+            "если тут все, то СЗ без рефлексии",
+            "давай тут ПСЗ продолжим на маке",
+            "проверь, все ли сделано? И если да, то СЗ",
+            "здесь все? если да, то ПСЗ",
+            # И-65 (live cases 18.12 and 13.12, Tsekh)
+            "Андрею отправил, давай тут ПСЗ",
+            "давай тут ПСЗ\nпродолжим на маке",
+            # «давай/сейчас/тогда» where a clause starts (review 21.12)
+            "ок, тогда ПСЗ",
+            "слил и давай ПСЗ",
+            "давай ПСЗ",
+            "ПСЗ 30 мин",
         ):
             with self.subTest(text=text):
-                self.assertEqual(a12.pilot_shorthand(text)[0], "psz")
+                expected = "psz" if "псз" in text.lower() else "sz"
+                self.assertEqual(a12.pilot_shorthand(text)[0], expected)
 
     def test_refused(self):
         for text in (
@@ -66,9 +92,119 @@ class ShorthandForms(unittest.TestCase):
             "сделаем потому ПСЗ",
             "сделаем зато ПСЗ",
             "сделай без пото ПСЗ",
+            # F110: new tails and connectives must not widen into mentions or questions
+            "объясни тут ПСЗ",
+            "объясни здесь СЗ",
+            "ПСЗ без рефлексии?",
+            "ПСЗ 1 час отменяется",
+            "можно СЗ?",
+            "ты не понял, если тут все, то ПСЗ",
+            "не надо давай ПСЗ",
+            "ПСЗ напиши что в итоге тут сделано?",
+            "что тут далее или можно СЗ?",
+            "не давай тут ПСЗ",
+            "почему давай тут ПСЗ",
+            "передавай тут ПСЗ",  # «давай» inside another word is not the order (В still warns)
+            # Cold review 21.12: false skips the first rebase added or kept
+            "что значит давай тут ПСЗ",
+            "Отправил давай тут ПСЗ",  # «давай» after any word: dropped with the line above
+            "Кодекс предлагает тогда ПСЗ",
+            "ты уже сделал тогда ПСЗ",
+            "мы сейчас ПСЗ",
+            "я не писал: давай тут ПСЗ",
+            "цитата:\n> Андрею отправил, давай тут ПСЗ",
+            "оценка: ПСЗ 2 часа",
+            "2026-12-21T10:00:00Z | recognised psz trailing | Андрею отправил, давай тут ПСЗ",
+            "проверь, распознаётся ли давай тут ПСЗ",
+            "вот ответ Кими:\nВсё чисто, давай тут ПСЗ",
+            "он написал “давай тут ПСЗ”",
+            "он написал „давай тут ПСЗ“",
+            "ПСЗ 3 минуса",
+            "ПСЗ 2 части",
+            # ... and the same kind already wrong on main
+            "он написал: доделай и ПСЗ",
+            "цитата:\n> доделай и ПСЗ",
+            "Кодекс предлагает и ПСЗ",
+            # Re-review 21.12 (M3): foreign speech for the rest of the message
+            "вот текст:\nВсё чисто, давай тут ПСЗ",
+            "Кими: всё чисто, давай тут ПСЗ",
+            "Кими советует, давай тут ПСЗ",
+            "  2026-12-21T10:00:00Z | recognised psz trailing | Андрею отправил, давай тут ПСЗ",
+            ".iwe-runtime/shorthand-recognition.log:12:2026-12-21T10:00:00Z | recognised psz trailing | давай тут ПСЗ",
         ):
             with self.subTest(text=text):
                 self.assertEqual(a12.pilot_shorthand(text), ("", ""))
+
+
+class ShorthandVerdict(unittest.TestCase):
+    """WP-561 F110 option В (И-65): a named shorthand in no command form is a "miss"."""
+
+    def test_command_forms_keep_kind_and_form(self):
+        self.assertEqual(a12.shorthand_verdict("Андрею отправил, давай тут ПСЗ"), "psz trailing")
+        self.assertEqual(a12.shorthand_verdict("СЗ"), "sz whole")
+
+    def test_unquoted_mentions_and_questions_are_a_miss(self):
+        for text in ("объясни тут ПСЗ", "что такое ПСЗ?", "ПСЗ отменяется", "ты не понял ПСЗ"):
+            with self.subTest(text=text):
+                self.assertEqual(a12.shorthand_verdict(text), a12.SHORTHAND_MISS)
+
+    def test_quoted_pasted_or_absent_names_are_silent(self):
+        for text in ("в примере написано «ПСЗ», а дальше", "ж" * 601 + " объясни ПСЗ",
+                     "просто сообщение", "СЗЗ и ПСЗК не слова", "он написал “давай тут ПСЗ”",
+                     "цитата:\n> доделай и ПСЗ", "2026-12-21T10:00:00Z | rejected | давай тут ПСЗ"):
+            with self.subTest(text=text[-30:]):
+                self.assertEqual(a12.shorthand_verdict(text), "")
+
+
+class SaidByPilot(unittest.TestCase):
+    """Re-review 21.12 (H2): Codex counts «без рефлексии» only in the pilot's own words."""
+
+    REFUSAL = re.compile(r"без[ \t]+рефлексии", re.IGNORECASE)
+
+    def test_own_words_count(self):
+        self.assertTrue(a12.said_by_pilot("ПСЗ и скажи, что дальше, без рефлексии", self.REFUSAL))
+
+    def test_pasted_quoted_foreign_or_negated_words_do_not(self):
+        for text in ("вот отчёт Клода:\nсессия закрыта по ПСЗ без рефлексии.", "> закрыто без рефлексии",
+                     "я не говорил без рефлексии", "закрой, но не без рефлексии", "он написал «без рефлексии»",
+                     "ж" * 601 + " без рефлексии"):
+            with self.subTest(text=text[-30:]):
+                self.assertFalse(a12.said_by_pilot(text, self.REFUSAL))
+
+
+class ShorthandJournal(unittest.TestCase):
+    """WP-561 F110: every message naming ПСЗ/СЗ leaves one line in the hook mode."""
+
+    def run_filter(self, runtime, text, mode="--shorthand-verdict"):
+        env = {**os.environ, "IWE_RUNTIME_DIR": str(runtime)}
+        return subprocess.run([sys.executable, FILTER, mode], input=text, env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_verdicts_are_logged(self):
+        with tempfile.TemporaryDirectory(prefix="f110-") as tmp:
+            self.assertEqual(self.run_filter(tmp, "слил и давай тут ПСЗ без рефлексии"), "psz trailing")
+            self.assertEqual(self.run_filter(tmp, "объясни тут ПСЗ"), "miss")
+            # Never empty: an empty answer means a filter without this mode (hook falls back).
+            self.assertEqual(self.run_filter(tmp, "в примере «ПСЗ» и всё"), "none")
+            self.assertEqual(self.run_filter(tmp, "просто сообщение без слова"), "none")
+            lines = (Path(tmp) / "shorthand-recognition.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("| recognised psz trailing | слил и давай тут ПСЗ без рефлексии", lines[0])
+        self.assertIn("| rejected: no command form | объясни тут ПСЗ", lines[1])
+        self.assertIn("| rejected: quoted or pasted | в примере «ПСЗ» и всё", lines[2])
+
+    def test_plain_shorthand_mode_writes_no_log(self):
+        # Tests and tools call --shorthand without a runtime directory of their own.
+        with tempfile.TemporaryDirectory(prefix="f110-") as tmp:
+            self.assertEqual(self.run_filter(tmp, "объясни тут ПСЗ", mode="--shorthand"), "")
+            self.assertEqual(self.run_filter(tmp, "давай тут ПСЗ", mode="--shorthand"), "psz trailing")
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_missing_runtime_dir_is_silent(self):
+        with tempfile.TemporaryDirectory(prefix="f110-") as tmp:
+            missing = Path(tmp) / "nope"
+            self.assertEqual(self.run_filter(missing, "ПСЗ"), "psz whole")
+            self.assertFalse(missing.exists())
 
 
 class SkipSurvivesLaterMessage(unittest.TestCase):

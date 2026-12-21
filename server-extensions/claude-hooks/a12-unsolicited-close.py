@@ -13,8 +13,11 @@ Usage: a12-unsolicited-close.py <transcript.jsonl>
        a12-unsolicited-close.py --valid-prefix <regex>   (prompt on stdin, prints offset of the first command match)
        a12-unsolicited-close.py --mask-quotes            (prompt on stdin, prints it with quoted spans blanked)
        a12-unsolicited-close.py --shorthand              (prompt on stdin, prints "psz|sz whole|trailing" or "")
+       a12-unsolicited-close.py --shorthand-verdict      (as --shorthand, "miss" or "none"; writes the recognition log)
 """
+import datetime
 import json
+import os
 import re
 import sys
 
@@ -71,7 +74,10 @@ COMMAND_BLOCK_RE = re.compile(r"<command-(?:name|args)>(.*?)</command-(?:name|ar
 INLINE_WRAPPER_RE = re.compile(
     r"<(system-reminder|ide_selection|ide_opened_file)>.*?</\1>", re.DOTALL
 )
-QUOTED_SPAN_RE = re.compile(r"«[^»]*»|\"[^\"]*\"|`[^`]*`|```.*?```", re.DOTALL)
+# WP-561 F110 review (21.12): typographic quotes “…” and „…“ too («он написал “давай тут
+# ПСЗ”» is a quote, not the pilot's order), and markdown quote lines ("> ...").
+QUOTED_SPAN_RE = re.compile(r"«[^»]*»|\"[^\"]*\"|“[^”]*”|„[^“”]*[“”]|`[^`]*`|```.*?```", re.DOTALL)
+BLOCKQUOTE_LINE_RE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
 # A pasted inbox/open-sessions.log line: "YYYY-MM-DD HH:MM | <wp> | <agent> | <note>".
 # WP-484 Ф206 (live incident 16.10): a close word inside such a line, copied
 # verbatim across hosts during cross-session discussion and never wrapped in
@@ -80,7 +86,11 @@ QUOTED_SPAN_RE = re.compile(r"«[^»]*»|\"[^\"]*\"|`[^`]*`|```.*?```", re.DOTAL
 # the start of the line so a real command sharing a line with log-like text
 # after it is never masked -- only a line that itself opens with the log's own
 # timestamp format is pasted content, not something the pilot typed as prose.
-LOG_LINE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*\|.*$", re.MULTILINE)
+# The ISO form "YYYY-MM-DDTHH:MM:SSZ | ..." is the recognition log's own line (F110), also
+# indented or behind a grep prefix ("shorthand-recognition.log:12:2026-…", review 21.12).
+LOG_LINE_RE = re.compile(
+    r"^[ \t]*(?:[^\s|]*?:)?(?:\d+:)?\d{4}-\d{2}-\d{2}(?:\s+|T)\d{2}:\d{2}(?::\d{2})?Z?\s*\|.*$", re.MULTILINE
+)
 PASTE_PREFIX_LIMIT = 600  # same threshold as close-gate-reminder.sh
 
 # The pilot's shorthands (CLAUDE.md section 9): «ПСЗ» = check with a subagent, push,
@@ -97,24 +107,50 @@ PASTE_PREFIX_LIMIT = 600  # same threshold as close-gate-reminder.sh
 # hit skips the reflection question without the pilot's word, so the tail is a WHITE
 # list): nothing, a polite word, «субагентом ...» / «с субагентом ...» with an optional
 # name, «, остальное ...».
-SHORTHAND_TAIL = (
+# WP-561 F110 (09.12, 270 live messages): the white list also takes the pilot's own
+# frequent endings -- «без рефлексии» (with the typos he makes: «ьез», «безь»,
+# «рефлексси»), «рефлексии нет» and «продолжим на маке / в новой сессии» (also on the
+# next line). Several tails may follow one another.
+SHORTHAND_PLAIN_TAIL = (
     r"(?:\W*(?:пожалуйста|спасибо)"
-    r"|[ \t,]+(?:с[ \t]+)?субагент\w*(?:[ \t]+(?:fable|фабл\w*|kimi|кими|codex|кодекс\w*))?"
-    r"|[ \t]*,[ \t]*остальное[ \t]+(?:в|на)[ \t]+(?:нов\w+|следующ\w+)[ \t]+(?:сесси\w+|беседе|чате))?"
+    r"|[ \t,.]*[бь]е[зщ]ь?[ \t]+рефл\w*"
+    r"|[ \t,.]*(?:и[ \t]+)?рефлекси\w*[ \t]+нет"
+    r"|[ \t,.\n]*(?:и[ \t]+)?продолжим[ \t]+(?:на[ \t]+\w+|в[ \t]+нов\w+[ \t]+\w+))"
 )
+# A time figure only after a LEADING shorthand («ПСЗ 1 час», «ПСЗ\n2 часа»): after a label
+# («оценка: ПСЗ 2 часа») the figure is the label's. Whole unit words only: «минуса» and
+# «части» are not units (review 21.12).
+SHORTHAND_HOURS_TAIL = r"|[ \t\n]+\d+(?:[.,]\d+)?[ \t]*(?:час(?:а|ов)?|мин(?:ут[аы]?)?|ч)(?!\w)\.?"
+SHORTHAND_AGENT_TAILS = (
+    r"|[ \t,]+(?:с[ \t]+)?субагент\w*(?:[ \t]+(?:fable|фабл\w*|kimi|кими|codex|кодекс\w*))?"
+    r"|[ \t]*,[ \t]*остальное[ \t]+(?:в|на)[ \t]+(?:нов\w+|следующ\w+)[ \t]+(?:сесси\w+|беседе|чате)"
+)
+SHORTHAND_TAIL = r"(?:" + SHORTHAND_PLAIN_TAIL + SHORTHAND_AGENT_TAILS + r")*"
 SHORTHAND_WHOLE_RE = re.compile(r"^\W*(п?сз)\W*$", re.IGNORECASE)
 # After punctuation or a line break (a pasted log line) only a bare shorthand or a polite
 # word counts; the «субагентом ...» tail needs a connective word before the shorthand.
+# «тут ПСЗ» / «здесь СЗ» ("принимаю и тут ПСЗ", "давай тут ПСЗ", "оставь, продолжим на маке.
+# тут ПСЗ"): «тут/здесь» counts after a boundary or a connective, so "объясни тут ПСЗ"
+# stays a mention. «давай/сейчас/тогда» (F110) count only where a clause starts: after a
+# boundary or «и/а» («ок, тогда ПСЗ», «слил и давай ПСЗ»), not after any word ("Кодекс
+# предлагает тогда ПСЗ", "что значит давай тут ПСЗ", review 21.12).
 SHORTHAND_TRAILING_RE = re.compile(
-    r"(?:(?:^|[.,;:!—–\n-])\s*(п?сз)(?!\w)(?:\W*(?:пожалуйста|спасибо))?"
+    r"(?:(?:^|[.,;:!—–\n-])\s*(п?сз)(?!\w)" + SHORTHAND_PLAIN_TAIL + r"*"
     # WP-561 F110, И-54: typos of «потом»/«затем» ("и пото ПСЗ", 10.12) are connectives too.
-    r"|(?<!\w)(?:и|а|то|потом|пото|птом|потм|затем|зате|затм|далее|после\s+этого|в\s+конце)\s*(п?сз)(?!\w)"
-    + SHORTHAND_TAIL + r")\W*$",
+    r"|(?<!\w)(?:и|а|то|потом|пото|птом|потм|затем|зате|затм|далее|после\s+этого|в\s+конце)"
+    r"\s*(п?сз)(?!\w)" + SHORTHAND_TAIL +
+    r"|(?:^|[.,;:!—–\n-]|(?<!\w)(?:и|а|то|потом|пото|птом|потм|затем|зате|затм|далее)\s)"
+    r"\s*(?:давай\s+)?(?:тут|здесь)\s+(п?сз)(?!\w)" + SHORTHAND_TAIL +
+    r"|(?:(?:^|[.,;:!—–\n-])\s*|(?<!\w)(?:и|а)\s+)(?:давай|сейчас|тогда)\s*(п?сз)(?!\w)" + SHORTHAND_TAIL +
+    r")\W*$",
     re.IGNORECASE,
 )
 # «ПСЗ» as the FIRST word with an allowed tail ("ПСЗ субагентом Fable", "ПСЗ, остальное
-# в новой сессии"); live cases 22.11 and 25.11.
-SHORTHAND_LEADING_RE = re.compile(r"^\W*(п?сз)(?!\w)" + SHORTHAND_TAIL + r"\W*$", re.IGNORECASE)
+# в новой сессии", "ПСЗ 1 час"); live cases 22.11, 25.11 and 09.12.
+SHORTHAND_LEADING_RE = re.compile(
+    r"^\W*(п?сз)(?!\w)(?:" + SHORTHAND_PLAIN_TAIL + SHORTHAND_HOURS_TAIL + SHORTHAND_AGENT_TAILS + r")*\W*$",
+    re.IGNORECASE,
+)
 IF_WORD_RE = re.compile(r"(?<!\w)если(?!\w)", re.IGNORECASE)
 # A negation or a question word in the clause right before the shorthand makes it
 # a complaint or a refusal, also across a comma: "ты опять не понял, ПСЗ",
@@ -127,6 +163,21 @@ SHORTHAND_CLAUSE_NEGATION_RE = re.compile(
 # Another shorthand earlier in the same sentence means both are being named, not
 # ordered: "объясни разницу между СЗ и ПСЗ", "ПСЗ, СЗ" (cold review 21.11).
 SHORTHAND_NAMED_IN_CLAUSE_RE = re.compile(r"(?<!\w)п?сз(?!\w)[^.!?;\n]*$", re.IGNORECASE)
+# "если даже нет, то ПСЗ": a negation INSIDE the «если ..., то» condition is part of
+# the condition, not a refusal; only the text before «если» is checked for negation.
+SHORTHAND_IF_THEN_RE = re.compile(r"(?<!\w)если(?!\w)[^.!?;\n]*(?<!\w)то$", re.IGNORECASE)
+# Foreign speech (reviews 21.12): from a speaker label at a line start ("Кими: всё чисто,
+# давай тут ПСЗ"), an introducer with a colon ("вот текст:", "ответ Кими:", "цитата:") or a
+# speech verb ("Кими советует", "он написал", "я не писал") on, the rest of the message is
+# someone else's words, not the pilot's order. A real order after them is only warned about.
+FOREIGN_SPEECH_RE = re.compile(
+    r"(?m:^[ \t]*(?-i:[A-ZА-ЯЁ])[\w.-]{0,30}(?:[ \t]+(?-i:[A-ZА-ЯЁ])[\w.-]{0,30})?[ \t]*:)"
+    r"|(?<!\w)(?:вот[ \t]+\w+|ответ|цитат[аеуы]|лог|вывод|сообщени[ея]|реплик[аи]|текст|отч[её]т)(?!\w)"
+    r"[^.!?\n]{0,40}:"
+    r"|(?<!\w)(?:(?:на)?писал[аио]?|пиш(?:ет|ут|ешь)|сказал[аио]?|говор(?:ит|ят|ил[аио]?)|предлага(?:ет|ют)"
+    r"|предложил[аио]?|ответил[аио]?|отвечает|совету(?:ет|ют)|советовал[аио]?|цитирую)(?!\w)",
+    re.IGNORECASE,
+)
 # Known trade-off (cold review 21.11): a complaint without a negation word
 # ("ты опять ошибся, ПСЗ", "я же просил: ПСЗ") counts as the command; the pilot
 # writes the shorthand after a complaint to mean "fix it and ПСЗ" as well.
@@ -203,9 +254,10 @@ def last_human_message(rows):
 
 
 def mask_quoted_spans(text):
-    """Replace quoted spans AND pasted session-log lines with spaces of the
-    same length (offsets stay valid)."""
+    """Replace quoted spans, markdown quote lines AND pasted session-log lines with
+    spaces of the same length (offsets stay valid)."""
     masked = QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group()), text)
+    masked = BLOCKQUOTE_LINE_RE.sub(lambda m: " " * len(m.group()), masked)
     return LOG_LINE_RE.sub(lambda m: " " * len(m.group()), masked)
 
 
@@ -234,7 +286,8 @@ def pilot_intends_to_close(text, paste_limit=PASTE_PREFIX_LIMIT):
 def pilot_shorthand(text, paste_limit=PASTE_PREFIX_LIMIT):
     """Return (kind, form): kind "psz"|"sz", form "whole"|"trailing"; ("", "") if none.
 
-    Quoted spans are masked first; any question mark makes the message a question.
+    Quoted spans are masked first; a question mark at or after the shorthand makes the
+    message a question (a question in an earlier sentence does not, WP-561 F110).
     A trailing shorthand after more than `paste_limit` characters is treated like a
     close word buried in pasted text: not a command (same 600 as the close words).
     """
@@ -244,25 +297,54 @@ def pilot_shorthand(text, paste_limit=PASTE_PREFIX_LIMIT):
     if whole:
         return ("psz" if whole.group(1).lower() == "псз" else "sz"), "whole"
     stripped = mask_quoted_spans(text)
-    if "?" in stripped:
-        return "", ""
-    leading = SHORTHAND_LEADING_RE.match(stripped)
+    leading = None if "?" in stripped else SHORTHAND_LEADING_RE.match(stripped)
     if leading:
         return ("psz" if leading.group(1).lower() == "псз" else "sz"), "trailing"
     trailing = SHORTHAND_TRAILING_RE.search(stripped)
     if not trailing:
         return "", ""
-    grp = 1 if trailing.group(1) else 2  # the shorthand sits in group 1 (after punctuation) or 2 (after a connective)
+    # group 1: after punctuation, 2: after a connective, 3: after «тут/здесь»,
+    # 4: after a clause-initial «давай/сейчас/тогда»
+    grp = next(i for i in (1, 2, 3, 4) if trailing.group(i))
     if paste_limit is not None and trailing.start(grp) > paste_limit:
+        return "", ""
+    # A question mark cancels the command only when it stands at or after the shorthand
+    # ("ПСЗ напиши итог?", "можно СЗ?"); a question in an EARLIER sentence is the pilot
+    # asking and then ordering ("все ли сделано? И если да, то СЗ").
+    if stripped.rfind("?") > trailing.start(grp):
         return "", ""
     # The connective «то» counts only inside an "если ..., то ПСЗ" sentence.
     before = stripped[: trailing.start(grp)]
     if re.search(r"(?<!\w)то\W*$", before, re.IGNORECASE) and not IF_WORD_RE.search(before):
         return "", ""
     clause = stripped[:trailing.start(grp)].rstrip(" \t\n.,;:!—–-")
-    if SHORTHAND_CLAUSE_NEGATION_RE.search(clause) or SHORTHAND_NAMED_IN_CLAUSE_RE.search(clause):
+    if_then = SHORTHAND_IF_THEN_RE.search(clause)
+    negation_scope = clause[: if_then.start()].rstrip(" \t\n.,;:!—–-") if if_then else clause
+    if SHORTHAND_CLAUSE_NEGATION_RE.search(negation_scope) or SHORTHAND_NAMED_IN_CLAUSE_RE.search(clause):
+        return "", ""
+    if FOREIGN_SPEECH_RE.search(before):
         return "", ""
     return ("psz" if trailing.group(grp).lower() == "псз" else "sz"), "trailing"
+
+
+def pilot_own_words(text, paste_limit=PASTE_PREFIX_LIMIT):
+    """The part of a message that is the pilot's own words, offsets kept: quotes, «>» lines
+    and pasted log lines blanked, nothing past the paste limit or the start of foreign speech."""
+    own = mask_quoted_spans(text)
+    if paste_limit is not None:
+        own = own[:paste_limit]
+    foreign = FOREIGN_SPEECH_RE.search(own)
+    return own[: foreign.start()] if foreign else own
+
+
+def said_by_pilot(text, phrase_re, paste_limit=PASTE_PREFIX_LIMIT):
+    """True when phrase_re matches the pilot's own words with no negation right before it
+    ("не без рефлексии"). For phrases other than the shorthands, e.g. Codex's «без рефлексии»."""
+    own = pilot_own_words(text, paste_limit)
+    for match in phrase_re.finditer(own):
+        if not SHORTHAND_CLAUSE_NEGATION_RE.search(own[: match.start()].rstrip(" \t\n.,;:!—–-")):
+            return True
+    return False
 
 
 def detect(path):
@@ -277,6 +359,57 @@ def detect(path):
     if pilot_intends_to_close(human) or pilot_shorthand(human)[0]:
         return ""
     return line
+
+
+SHORTHAND_WORD_RE = re.compile(r"(?<!\w)п?сз(?!\w)", re.IGNORECASE)
+SHORTHAND_MISS = "miss"
+
+
+def shorthand_verdict(text, paste_limit=PASTE_PREFIX_LIMIT):
+    """Return "<kind> <form>" for a command, SHORTHAND_MISS or "".
+
+    SHORTHAND_MISS (WP-561 F110, option В): the message names ПСЗ/СЗ outside quotes and
+    within the paste limit, but in no command form. It only makes the hooks warn the
+    agent that the reflection skip was NOT recorded; a mention or a question never
+    becomes a skip.
+    """
+    kind, form = pilot_shorthand(text, paste_limit)
+    if kind:
+        return f"{kind} {form}"
+    masked = mask_quoted_spans(text)
+    for match in SHORTHAND_WORD_RE.finditer(masked):
+        if paste_limit is None or match.start() <= paste_limit:
+            return SHORTHAND_MISS
+    return ""
+
+
+def log_shorthand_decision(text, verdict):
+    """Append one line per message that names ПСЗ/СЗ (WP-561 F110).
+
+    Before F110 a missed shorthand left no trace: the reason had to be rebuilt from
+    transcripts. Best effort: no runtime directory (tests, a fresh clone) or a write
+    error never changes the decision, the error goes to stderr.
+    """
+    if not SHORTHAND_WORD_RE.search(text):
+        return
+    root = os.environ.get("IWE_RUNTIME_DIR") or os.path.join(
+        os.environ.get("IWE_ROOT") or os.path.expanduser("~/IWE"), ".iwe-runtime")
+    if not os.path.isdir(root):
+        return
+    if verdict == SHORTHAND_MISS:
+        decision = "rejected: no command form"
+    elif verdict:
+        decision = f"recognised {verdict}"
+    else:
+        decision = "rejected: quoted or pasted"
+    # datetime.UTC needs Python 3.11; the hooks also run where python3 is older.
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: UP017
+    line = f"{stamp} | {decision} | {' '.join(text.split())[:160]}\n"
+    try:
+        with open(os.path.join(root, "shorthand-recognition.log"), "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except (OSError, ValueError) as exc:  # ValueError: lone surrogate in the prompt
+        sys.stderr.write(f"shorthand log not written: {exc}\n")
 
 
 if __name__ == "__main__":
@@ -297,10 +430,19 @@ if __name__ == "__main__":
         sys.exit(0)
     if len(sys.argv) == 2 and sys.argv[1] == "--shorthand":
         # Prompt on stdin -> "<kind> <form>" ("psz trailing") or an empty line.
-        # Any failure exits non-zero; the reminder hook then falls back to its own
-        # whole-message check (the behaviour before WP-561 F81).
+        # Pure: no recognition log (tests call this mode without a runtime directory).
         kind, form = pilot_shorthand(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
         print(f"{kind} {form}" if kind else "")
+        sys.exit(0)
+    if len(sys.argv) == 2 and sys.argv[1] == "--shorthand-verdict":
+        # Mode for close-gate-reminder.sh: "<kind> <form>" | "miss" | "none" and one line in
+        # the recognition log. Never empty: an empty answer means a filter that predates
+        # this mode (it reads the flag as a transcript path), and the hook falls back to
+        # its own whole-message check, as on any failure (non-zero exit).
+        prompt = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        verdict = shorthand_verdict(prompt)
+        log_shorthand_decision(prompt, verdict)
+        print(verdict or "none")
         sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--valid-prefix":
         # Offset of the first VALID occurrence of the given regex (a command, not a

@@ -83,6 +83,13 @@ class QuotedTriggerTests(unittest.TestCase):
         self.assertEqual(result.stdout.count("\n") >= 1, True, "hook must print one JSON line")
         return json.loads(result.stdout)
 
+    def delivered(self, out):
+        """WP-561 F110 (review 21.12): the shorthand texts reach the agent only in the
+        UserPromptSubmit envelope."""
+        self.assertNotIn("additionalContext", out)
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        return out["hookSpecificOutput"]["additionalContext"]
+
     def state_file(self):
         """What a real command leaves behind: an obligation (normal) or an intent record (peer)."""
         return self.intent if self.PEER else self.obligation
@@ -290,7 +297,7 @@ class QuotedTriggerTests(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.reset_state()
                 out = self.run_hook(prompt)
-                self.assertIn("субагентом", out["additionalContext"])
+                self.assertIn("субагентом", self.delivered(out))
                 self.assertFalse(self.obligation.exists(), "ПСЗ armed the obligation")
                 self.assertFalse(self.sentinel.exists(), "ПСЗ wrote the commit sentinel")
                 record = json.loads(self.intent.read_text())
@@ -310,16 +317,15 @@ class QuotedTriggerTests(unittest.TestCase):
                        "сделай правку и ПСЗ 🚀", "когда закончишь — псз"):
             with self.subTest(prompt=prompt):
                 self.reset_state()
-                out = self.run_hook(prompt)
-                self.assertIn("сначала выполни само поручение", out["additionalContext"])
-                self.assertIn("субагентом", out["additionalContext"])
+                context = self.delivered(self.run_hook(prompt))
+                self.assertIn("сначала выполни само поручение", context)
+                self.assertIn("субагентом", context)
                 self.assertFalse(self.obligation.exists(), "trailing ПСЗ armed the obligation")
                 self.assertFalse(self.sentinel.exists(), "trailing ПСЗ wrote the commit sentinel")
                 self.assertTrue(json.loads(self.intent.read_text())["skip_reflection"], prompt)
 
     def test_whole_psz_has_no_instruction_hint(self):
-        out = self.run_hook("ПСЗ")
-        self.assertNotIn("сначала выполни само поручение", out["additionalContext"])
+        self.assertNotIn("сначала выполни само поручение", self.delivered(self.run_hook("ПСЗ")))
 
     def test_sz_after_an_instruction_arms_warn_without_sentinel(self):
         # Codex/Kimi 21.11: a trailing «СЗ» is a close order (Stop must remind), but the

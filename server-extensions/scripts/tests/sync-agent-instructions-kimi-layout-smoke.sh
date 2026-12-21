@@ -118,6 +118,16 @@ run "$I" --force >/dev/null 2>"$I/err"; rc=$?
 [ "$rc" = 4 ] || fail "long first agent section: exit $rc, expected 4"
 grep -q 'Tail section' "$I/err" || fail "long first agent section: error does not name it"
 
+# 5c. Kimi CLI puts a source note ("<!-- From: <path> -->") before the file and counts it
+# against the budget: a tail marker ending in the bytes the note takes is refused (WP-592 F19).
+N="$TMP/note"; make_root "$N" 100
+run "$N" --force >/dev/null 2>&1
+end=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); m=b"\n<!-- AGENT-BLOCKS-START -->\n"; print(d.index(m)+len(m))' "$N/AGENTS.md")
+make_root "$N" $((100 + 32768 - 10 - end))
+run "$N" --force >/dev/null 2>"$N/err"; rc=$?
+[ "$rc" = 4 ] || fail "source note: tail marker 10 bytes under 32768, exit $rc, expected 4"
+grep -q 'AGENT-BLOCKS-START' "$N/err" || fail "source note: error does not name the tail marker"
+
 # 6. A large file within coverage only warns and names the cut section.
 L="$TMP/large"; make_root "$L" 30000
 grow_tail "$L/AGENTS-agent-blocks.md" yes

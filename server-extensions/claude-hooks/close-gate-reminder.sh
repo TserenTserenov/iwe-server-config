@@ -28,6 +28,18 @@
 
 # lower_text: Unicode-safe lowercasing (GNU tr does not fold Cyrillic); tr if the lib is absent.
 . "${BASH_SOURCE[0]%/*}/lib/text-lower.sh" 2>/dev/null || lower_text() { tr '[:upper:]' '[:lower:]'; }
+# The one output of a run that carries a message for the agent. Claude Code delivers
+# additionalContext of UserPromptSubmit only inside hookSpecificOutput ("UserPromptSubmit
+# decision control", code.claude.com/docs/en/hooks). Used for the shorthand texts only.
+_emit_context() {
+  jq -cn --arg ctx "$1" '{hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $ctx}}'
+}
+# WP-561 F110 (review 21.12): the other texts are not fit for delivery yet, so they keep
+# main's top-level form, which is not delivered; $2, an option В warning, is delivered.
+_emit_undelivered() {
+  jq -cn --arg ctx "$1" --arg note "${2:-}" '{additionalContext: $ctx}
+    + (if $note == "" then {} else {hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $note}} end)'
+}
 INPUT=$(cat)
 # Устойчивость к многострочным промптам: literal \n в JSON value
 # невалиден для jq. Заменяем все control chars на пробелы до парсинга.
@@ -43,45 +55,6 @@ MACHINE_PROBE=${PROMPT_ORIGINAL_CASE#"${PROMPT_ORIGINAL_CASE%%[![:space:]]*}"}
 case "$MACHINE_PROBE" in
   "[SYSTEM NOTIFICATION"*|"<task-notification"*|"<agent-message from="*) exit 0 ;;
 esac
-# WP-561 F61, pilot decisions 2D (16.11) and 17.11: the pilot's shorthands
-# count only as the whole message; a question mark makes it a question.
-# «СЗ» = close without the reflection question: expanded to the phrase the
-# pilot would otherwise type, so every branch below treats it exactly like it.
-# «ПСЗ» = check with a subagent first, then push and close without reflection
-# (CLAUDE.md section 9). It must not arm the close: the check comes first and
-# may stop the close. Only the skip of the reflection question is recorded
-# (the PSZ branch below); the agent starts the close itself after the check.
-# WP-561 F81 (21.11): the shorthand also counts as the last word after an
-# instruction ("вноси и доделай и потом ПСЗ"); the shared filter
-# a12-unsolicited-close.py --shorthand decides (quotes, negations, questions,
-# the 600-char paste limit). A filter failure falls back to the whole-message
-# check below (the behaviour before F81).
-# A trailing «СЗ» arms the close in warn mode: the instruction before it may need
-# commits and questions to the pilot, which block mode would stop; the Stop gate
-# still reminds about the close.
-PSZ_SHORTHAND=false
-SZ_TRAILING=false
-PSZ_FORM=""
-SHORTHAND=""
-SHORTHAND_FILTER="${BASH_SOURCE[0]%/*}/a12-unsolicited-close.py"
-if ! SHORTHAND=$(printf '%s' "$PROMPT_ORIGINAL_CASE" | python3 "$SHORTHAND_FILTER" --shorthand 2>/dev/null); then
-  SHORTHAND=""
-  if printf '%s' "$PROMPT" | grep -qxE '[[:space:][:punct:]]*(п)?сз[[:space:][:punct:]]*' \
-      && ! printf '%s' "$PROMPT" | grep -q '?'; then
-    if printf '%s' "$PROMPT" | grep -q 'псз'; then SHORTHAND="psz whole"; else SHORTHAND="sz whole"; fi
-  fi
-fi
-case "$SHORTHAND" in
-  "psz "*)
-    PSZ_SHORTHAND=true
-    PSZ_FORM="${SHORTHAND#psz }"
-    PROMPT_ORIGINAL_CASE="без рефлексии" ;;
-  "sz whole") PROMPT_ORIGINAL_CASE="закрывай без рефлексии" ;;
-  "sz trailing")
-    SZ_TRAILING=true
-    PROMPT_ORIGINAL_CASE="без рефлексии" ;;
-esac
-[ -n "$SHORTHAND" ] && PROMPT="$PROMPT_ORIGINAL_CASE"
 SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 # Fallback + exact-reject (WP-484 Ф148, cold-context review 31.08, peer-session
 # 2026-08-31-40-close-runner-gate-session): this hook (UserPromptSubmit) writes
@@ -116,6 +89,58 @@ if [ -n "$SESSION_ID" ] && [ "$SESSION_ID" != unknown ] && [ -f "$LOCAL_RELEASE_
     exit $?
   fi
 fi
+
+# WP-561 F61, pilot decisions 2D (16.11) and 17.11: the pilot's shorthands
+# count only as the whole message; a question mark makes it a question.
+# «СЗ» = close without the reflection question: expanded to the phrase the
+# pilot would otherwise type, so every branch below treats it exactly like it.
+# «ПСЗ» = check with a subagent first, then push and close without reflection
+# (CLAUDE.md section 9). It must not arm the close: the check comes first and
+# may stop the close. Only the skip of the reflection question is recorded
+# (the PSZ branch below); the agent starts the close itself after the check.
+# WP-561 F81 (21.11): the shorthand also counts as the last word after an
+# instruction ("вноси и доделай и потом ПСЗ"); the shared filter
+# a12-unsolicited-close.py --shorthand-verdict decides (quotes, negations, questions,
+# the 600-char paste limit) and writes the recognition log. A filter failure falls
+# back to the whole-message check below (the behaviour before F81); so does an empty
+# answer: the verdict mode always prints a word ("none" included), and a filter that
+# predates it prints nothing for the unknown flag.
+# Runs after the F228 re-entry above, so each message is parsed and logged once.
+# A trailing «СЗ» arms the close in warn mode: the instruction before it may need
+# commits and questions to the pilot, which block mode would stop; the Stop gate
+# still reminds about the close.
+# WP-561 F110 option В (И-65, 18.12): a shorthand named in no command form ("miss")
+# records nothing; the generic exit below only warns the agent that the skip was
+# NOT recorded, so the pilot is asked for «без рефлексии» at once, not after the check.
+PSZ_SHORTHAND=false
+SZ_TRAILING=false
+SHORTHAND_MISS=false
+PSZ_FORM=""
+SHORTHAND=""
+SHORTHAND_FILTER="${BASH_SOURCE[0]%/*}/a12-unsolicited-close.py"
+if ! SHORTHAND=$(printf '%s' "$PROMPT_ORIGINAL_CASE" | IWE_ROOT="$IWE_ROOT" python3 "$SHORTHAND_FILTER" --shorthand-verdict 2>/dev/null) \
+    || [ -z "$SHORTHAND" ]; then
+  SHORTHAND=""
+  if printf '%s' "$PROMPT" | grep -qxE '[[:space:][:punct:]]*(п)?сз[[:space:][:punct:]]*' \
+      && ! printf '%s' "$PROMPT" | grep -q '?'; then
+    if printf '%s' "$PROMPT" | grep -q 'псз'; then SHORTHAND="psz whole"; else SHORTHAND="sz whole"; fi
+  fi
+fi
+case "$SHORTHAND" in
+  "psz "*)
+    PSZ_SHORTHAND=true
+    PSZ_FORM="${SHORTHAND#psz }"
+    PROMPT_ORIGINAL_CASE="без рефлексии" ;;
+  "sz whole") PROMPT_ORIGINAL_CASE="закрывай без рефлексии" ;;
+  "sz trailing")
+    SZ_TRAILING=true
+    PROMPT_ORIGINAL_CASE="без рефлексии" ;;
+  miss)
+    SHORTHAND_MISS=true
+    SHORTHAND="" ;;
+  none) SHORTHAND="" ;;
+esac
+[ -n "$SHORTHAND" ] && PROMPT="$PROMPT_ORIGINAL_CASE"
 
 OBLIGATION_CLI="$IWE_ROOT/${IWE_GOVERNANCE_REPO:-DS-my-strategy}/scripts/close_obligation.py"
 SENTINEL_DIR="/tmp/iwe-close-intent"
@@ -165,12 +190,12 @@ if echo "$CANCEL_PROMPT" | grep -qE '(не закрывай|не надо зак
       --action cancel-close --actor pilot --reason "$REASON")
     RC=$?
     if [ "$RC" -ne 0 ] || printf '%s' "$OUT" | grep -q '"status": "error"'; then
-      echo '{"additionalContext": "❌ ОШИБКА cancel-close: ledger append не удался, obligation остаётся активной. Не утверждай, что закрытие отменено. Пилот должен разрешить ситуацию вручную или повторить cancel-close позже."}'
+      _emit_undelivered "❌ ОШИБКА cancel-close: ledger append не удался, obligation остаётся активной. Не утверждай, что закрытие отменено. Пилот должен разрешить ситуацию вручную или повторить cancel-close позже."
       exit 0
     fi
   fi
   rm -f "$SENTINEL_DIR/$SESSION_ID.flag" 2>/dev/null
-  echo '{"additionalContext": "Обязательство закрытия сессии снято пилотом (cancel-close записан в ledger). Продолжай работу, Quick Close не требуется."}'
+  _emit_undelivered "Обязательство закрытия сессии снято пилотом (cancel-close записан в ledger). Продолжай работу, Quick Close не требуется."
   exit 0
 fi
 
@@ -181,12 +206,12 @@ if echo "$PROMPT" | grep -qE '(в обход раннера|без раннер�
       --action close-override --actor pilot --reason "$REASON")
     RC=$?
     if [ "$RC" -ne 0 ] || printf '%s' "$OUT" | grep -q '"status": "error"'; then
-      echo '{"additionalContext": "❌ ОШИБКА close-override: ledger append не удался, obligation остаётся активной. Не утверждай, что пилот разрешил обход раннера."}'
+      _emit_undelivered "❌ ОШИБКА close-override: ledger append не удался, obligation остаётся активной. Не утверждай, что пилот разрешил обход раннера."
       exit 0
     fi
   fi
   rm -f "$SENTINEL_DIR/$SESSION_ID.flag" 2>/dev/null
-  echo '{"additionalContext": "Пилот явно разрешил закрытие В ОБХОД раннера (close-override записан в ledger с цитатой). Закрывай вручную, но в отчёте честно назови это «закрытие в обход раннера по команде пилота», а не «Quick Close»."}'
+  _emit_undelivered "Пилот явно разрешил закрытие В ОБХОД раннера (close-override записан в ledger с цитатой). Закрывай вручную, но в отчёте честно назови это «закрытие в обход раннера по команде пилота», а не «Quick Close»."
   exit 0
 fi
 
@@ -213,7 +238,7 @@ elif echo "$DAY_PROMPT_UNQUOTED" | grep -qE '(итоги дня|закрываю
   DAY_CLOSE_TEXT="$DAY_CLOSE_TEXT_FALLBACK"
 fi
 if [ -n "$DAY_CLOSE_TEXT" ]; then
-  jq -n --arg ctx "$DAY_CLOSE_TEXT" '{"additionalContext": $ctx}'
+  _emit_undelivered "$DAY_CLOSE_TEXT"
   exit 0
 fi
 
@@ -240,14 +265,14 @@ _arm_obligation() {
   # session 2026-08-31-40, High finding; closed here, not silently deferred
   # again).
   if [ "$SESSION_ID" = "unknown" ]; then
-    echo '{"additionalContext": "❌ session_id не определён (payload и CLAUDE_CODE_SESSION_ID оба пусты, либо в найденном значении недопустимые символы) — обязательство НЕ создано, sentinel НЕ записан. Stop-гейт не сможет подтвердить выполнение Close для этой сессии. Не заявляй, что закрытие отслежено — проведи Close вручную с повышенным вниманием."}'
+    _emit_undelivered "❌ session_id не определён (payload и CLAUDE_CODE_SESSION_ID оба пусты, либо в найденном значении недопустимые символы) — обязательство НЕ создано, sentinel НЕ записан. Stop-гейт не сможет подтвердить выполнение Close для этой сессии. Не заявляй, что закрытие отслежено — проведи Close вручную с повышенным вниманием."
     exit 0
   fi
   if _obligation_available; then
     OUT=$(_run_obligation arm --session-id "$SESSION_ID" --mode "$mode")
     RC=$?
     if [ "$RC" -ne 0 ] || printf '%s' "$OUT" | grep -q '"status": "error"'; then
-      echo '{"additionalContext": "❌ ОШИБКА arm close-obligation: не удалось создать obligation. Не утверждай, что Quick Close заармирован. Без obligation тихое завершение сессии не будет заблокировано на Stop-гейте."}'
+      _emit_undelivered "❌ ОШИБКА arm close-obligation: не удалось создать obligation. Не утверждай, что Quick Close заармирован. Без obligation тихое завершение сессии не будет заблокировано на Stop-гейте."
       exit 0
     fi
   fi
@@ -465,6 +490,37 @@ _consume_pending_reflection() {
   fi
 }
 
+# Option В (see the top of this file): the warning for a shorthand named in no command
+# form. Silent when this conversation already has a recorded skip («давай тут ПСЗ», then
+# «ну так что с ПСЗ, доделывай»). The record is read where close_obligation.py, called
+# from this hook with the same environment, keeps it (IWE_RUNTIME_DIR, else IWE_ROOT,
+# else ~/IWE), and is not consumed.
+MISS_WARNING="«ПСЗ»/«СЗ» в сообщении не распознано как команда — пропуск рефлексии НЕ записан. Если пилот имел в виду команду, сразу попроси его ответить «без рефлексии»; если это упоминание или вопрос — ничего не делай."
+_skip_already_recorded() {
+  python3 - "$SESSION_ID" <<'PY' 2>/dev/null
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+root = Path(os.environ.get("IWE_ROOT", str(Path.home() / "IWE")))
+runtime = Path(os.environ.get("IWE_RUNTIME_DIR", str(root / ".iwe-runtime")))
+name = hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:32] + ".json"
+try:
+    record = json.loads((runtime / "close-intent-records" / name).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(0 if isinstance(record, dict) and record.get("skip_reflection") is True else 1)
+PY
+}
+# Prints the warning this run must deliver, or nothing.
+_miss_note() {
+  [ "$SHORTHAND_MISS" = true ] || return 0
+  _skip_already_recorded && return 0
+  printf '%s' "$MISS_WARNING"
+}
+
 # WP-484 Ф156: record peer close intent after cancellation/day routing,
 # while keeping its own close protocol: no runner obligation or sentinel.
 CLOSE_PATH_MATCH=$(grep -Flx -- "harness_session_id: $SESSION_ID" \
@@ -490,8 +546,7 @@ if [ "$PSZ_SHORTHAND" = true ]; then
   rm -f "$SENTINEL_DIR/$SESSION_ID.flag" 2>/dev/null
   PSZ_ORDER_PREFIX=""
   [ "$PSZ_FORM" = trailing ] && PSZ_ORDER_PREFIX="0) «ПСЗ» стоит в конце поручения пилота: сначала выполни само поручение из этого сообщения; "
-  jq -n --arg ctx "«ПСЗ» (CLAUDE.md §9): ${PSZ_ORDER_PREFIX}1) сначала проверь результат сессии субагентом; 2) нашёл проблему — исправь в рамках поручения и проверь заново; нужна новая развилка или решение пилота — остановись и доложи, не заливай и не закрывай (пак, правило 6.5); 3) проверка прошла — закрывай через Skill run-protocol close. Пропуск вопроса о рефлексии уже записан по слову пилота, вопрос задан не будет. Закрытие пока не взведено: Stop-гейт не требует его до твоего запуска." \
-    '{additionalContext: $ctx}'
+  _emit_context "«ПСЗ» (CLAUDE.md §9): ${PSZ_ORDER_PREFIX}1) сначала проверь результат сессии субагентом; 2) нашёл проблему — исправь в рамках поручения и проверь заново; нужна новая развилка или решение пилота — остановись и доложи, не заливай и не закрывай (пак, правило 6.5); 3) проверка прошла — закрывай через Skill run-protocol close. Пропуск вопроса о рефлексии уже записан по слову пилота, вопрос задан не будет. Закрытие пока не взведено: Stop-гейт не требует его до твоего запуска."
   exit 0
 fi
 
@@ -523,7 +578,7 @@ if [ -n "$CLOSE_PATH_MATCH" ] && grep -q '^close_path: peer-session$' "$CLOSE_PA
     fi
     _consume_pending_reflection
   fi
-  echo '{"additionalContext": "Сессия объявлена как пир-сессия (close_path=peer-session) — закрытие идёт по её собственному протоколу (DP.SC.154 Шаг 3.8/4.5), не через /run-protocol close. Этот гейт не вмешивается."}'
+  _emit_undelivered "Сессия объявлена как пир-сессия (close_path=peer-session) — закрытие идёт по её собственному протоколу (DP.SC.154 Шаг 3.8/4.5), не через /run-protocol close. Этот гейт не вмешивается." "$(_miss_note)"
   exit 0
 fi
 
@@ -538,8 +593,7 @@ if [ "$SZ_TRAILING" = true ]; then
     _arm_obligation warn
     rm -f "$SENTINEL_DIR/$SESSION_ID.flag" 2>/dev/null
   fi
-  jq -n --arg ctx "«СЗ» в конце поручения (CLAUDE.md §9): сначала выполни поручение из этого сообщения, затем залей изменения сессии и закрывай через Skill run-protocol close. Пропуск вопроса о рефлексии уже записан по слову пилота, вопрос задан не будет. Закрытие взведено в режиме напоминания: коммиты по поручению не блокируются, при остановке без закрытия Stop-гейт напомнит; если для поручения нужен ответ пилота — спроси его." \
-    '{additionalContext: $ctx}'
+  _emit_context "«СЗ» в конце поручения (CLAUDE.md §9): сначала выполни поручение из этого сообщения, затем залей изменения сессии и закрывай через Skill run-protocol close. Пропуск вопроса о рефлексии уже записан по слову пилота, вопрос задан не будет. Закрытие взведено в режиме напоминания: коммиты по поручению не блокируются, при остановке без закрытия Stop-гейт напомнит; если для поручения нужен ответ пилота — спроси его."
   exit 0
 fi
 
@@ -557,10 +611,7 @@ if [ "$FILTER_NO" != true ] && echo "$PROMPT" | grep -qE "($CLOSE_TRIGGER_RE)"; 
   else
     _arm_and_sentinel block ""
     _record_close_intent
-
-    cat <<'EOF'
-{"additionalContext": "⛔ БЛОКИРУЮЩЕЕ: Session Close выполняется ТОЛЬКО через skill /run-protocol с аргументом 'close'. ПЕРВОЕ И ЕДИНСТВЕННОЕ действие = вызвать Skill tool: skill='run-protocol', args='close'. НЕ выполнять шаги самостоятельно. /run-protocol гарантирует пошаговый TodoList + верификацию. Обязательство закрытия (Ф74б) зафиксировано: тихое завершение без карточки RUN-quick-close будет заблокировано на Stop. Если в этой же фразе уже была названа рефлексия — она уже записана как close-intent record, повторно не спрашивай (session-reflection-render прочитает её сам)."}
-EOF
+    _emit_undelivered "⛔ БЛОКИРУЮЩЕЕ: Session Close выполняется ТОЛЬКО через skill /run-protocol с аргументом 'close'. ПЕРВОЕ И ЕДИНСТВЕННОЕ действие = вызвать Skill tool: skill='run-protocol', args='close'. НЕ выполнять шаги самостоятельно. /run-protocol гарантирует пошаговый TodoList + верификацию. Обязательство закрытия (Ф74б) зафиксировано: тихое завершение без карточки RUN-quick-close будет заблокировано на Stop. Если в этой же фразе уже была названа рефлексия — она уже записана как close-intent record, повторно не спрашивай (session-reflection-render прочитает её сам)." "$(_miss_note)"
     exit 0
   fi
 fi
@@ -568,10 +619,7 @@ fi
 if [ "$FILTER_NO" != true ] && echo "$PROMPT" | grep -qE '(заливай|запуши|запушь)'; then
   _arm_and_sentinel warn "1"
   _record_close_intent '[Зз]алива[йю]|[Зз]апуш[иь]'
-
-  cat <<'EOF'
-{"additionalContext": "⚠️ ПРЕДУПРЕЖДЕНИЕ (Ф74б): похоже, ты упомянул push/заливку. Если это попытка закрыть сессию — Session Close выполняется ТОЛЬКО через skill /run-protocol с аргументом 'close'. ПЕРВОЕ действие = вызвать Skill tool: skill='run-protocol', args='close'. НЕ выполнять шаги самостоятельно. Обязательство закрытия зафиксировано в режиме warn: при отсутствии карточки RUN-quick-close Stop-гейт выдаст предупреждение. Если это не close — скажи явно, и sentinel будет снят."}
-EOF
+  _emit_undelivered "⚠️ ПРЕДУПРЕЖДЕНИЕ (Ф74б): похоже, ты упомянул push/заливку. Если это попытка закрыть сессию — Session Close выполняется ТОЛЬКО через skill /run-protocol с аргументом 'close'. ПЕРВОЕ действие = вызвать Skill tool: skill='run-protocol', args='close'. НЕ выполнять шаги самостоятельно. Обязательство закрытия зафиксировано в режиме warn: при отсутствии карточки RUN-quick-close Stop-гейт выдаст предупреждение. Если это не close — скажи явно, и sentinel будет снят." "$(_miss_note)"
   exit 0
 fi
 
@@ -601,5 +649,11 @@ _consume_pending_reflection
 # решение пилота п.2). NB: снимается только sentinel (gate коммитов, Ф74а);
 # obligation Ф74б НЕ снимается — её снимают verified completed / cancel / override.
 rm -f "$SENTINEL_DIR/$SESSION_ID.flag" 2>/dev/null
+# Option В: warn only, record nothing (a skip recorded just above or earlier silences it).
+MISS_NOTE=$(_miss_note)
+if [ -n "$MISS_NOTE" ]; then
+  _emit_context "$MISS_NOTE"
+  exit 0
+fi
 echo '{}'
 exit 0

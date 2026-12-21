@@ -15,7 +15,8 @@
 # KIMI-BOOTSTRAP-START/END in AGENTS-agent-blocks.md is therefore moved to the top;
 # it tells Kimi to load the InfoCore and to read the cut tail from the
 # AGENT-BLOCKS-START marker on. The build fails (exit 4, AGENTS.md untouched) when
-# the bootstrap or that marker would end past the 32 KiB budget; a larger file only
+# the bootstrap or that marker would end past the 32 KiB budget, less the source note
+# Kimi puts before the file and counts against it; a larger file only
 # warns on stderr and names the sections Kimi does not see.
 #
 # Источники (в $IWE_ROOT, default $HOME/IWE):
@@ -149,14 +150,18 @@ HEADER
   echo '<!-- AGENT-BLOCKS-END -->'
 }
 
-# Kimi budget check of a built AGENTS.md (UTF-8 bytes). Exit 4 when the bootstrap or the
+# Kimi budget check of a built AGENTS.md (UTF-8 bytes); the second argument is the path
+# Kimi will read it from. Exit 4 when the bootstrap or the
 # tail marker would be cut: Kimi then misses the InfoCore or the read-the-tail step.
 # Past the budget otherwise: a warning on stderr with the cut section and the hidden ones.
 check_kimi_budget() {
-  python3 - "$1" "$KIMI_BUDGET_BYTES" <<'PY'
-import sys
+  python3 - "$1" "$KIMI_BUDGET_BYTES" "$2" <<'PY'
+import os, sys
 data = open(sys.argv[1], "rb").read()
-budget = int(sys.argv[2])
+# Kimi CLI 1.43 puts "<!-- From: <path> -->" before the file and counts it against the
+# budget (WP-592 F19); the note grows with the path, about 50 bytes for ~/IWE/AGENTS.md.
+note = f"<!-- From: {os.path.abspath(sys.argv[3])} -->\n".encode()
+budget = int(sys.argv[2]) - len(note)
 
 # Whole lines with their end offsets: the bootstrap quotes the markers inside its
 # awk command, so a substring search would find the quote, not the marker line.
@@ -211,7 +216,7 @@ else
 fi
 trap 'rm -f "$GENERATED_FILE"' EXIT
 build_agents > "$GENERATED_FILE"
-check_kimi_budget "$GENERATED_FILE" || exit 4
+check_kimi_budget "$GENERATED_FILE" "$OUT_MD" || exit 4
 GENERATED="$(cat "$GENERATED_FILE")"
 
 # --- Режимы ---

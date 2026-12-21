@@ -6,13 +6,14 @@
 <!-- KIMI-BOOTSTRAP-START -->
 ## Сначала для Kimi
 
-Не Kimi — пропусти. Kimi видит только первые 32 КБ файла, хвост обрезан. В начале каждой беседы, до ответа:
+Не Kimi — пропусти. В начале каждой беседы, до ответа:
 
 1. Нет блока «ИнфоЯдро для агентов» в беседе — `python3 "$HOME/IWE/scripts/pd-memory/load_context.py"`. Ошибка или пусто — напиши «ИнфоЯдро не загружено: <причина>».
-2. `awk '/^<!-- AGENT-BLOCKS-START -->$/{f=1;next} f{print;n++} END{exit !n}' "$HOME/IWE/AGENTS.md"` — обрезанные разделы для агентов, они обязательны. Последняя строка вывода — `<!-- AGENT-BLOCKS-END -->`; её нет или ошибка — скажи, что инструкции неполные.
+2. Последний раздел этого файла называет контрольное слово. Знаешь его: файл виден целиком, хвост не дочитывай. Не знаешь (файл обрезан на 32 КБ): `awk '/^<!-- AGENT-BLOCKS-START -->$/{f=1;next} f{print;n++} END{exit !n}' ~/IWE/AGENTS.md`, это обрезанные разделы для агентов, они обязательны. Последняя строка вывода — `<!-- AGENT-BLOCKS-END -->`; её нет или ошибка — скажи, что инструкции неполные.
 3. Сведения о человеке не бери из `DS-my-strategy/exocortex/` и чужих `MEMORY.md`: это резервные копии.
+4. Протокол открытия (80 КБ) не читай целиком. Всегда: «Порядок открытия разговора», «WP Gate» до «Совпадает — работаем» и пункт «DayPlan Gate». Новый РП или слово охранника: «Не совпадает — СТОП», «Ритуал согласования». Строки: `grep -n -E '^#{2,4} |DayPlan Gate' ~/IWE/memory/protocol-open.md`.
 
-Шаги 1–2 уже сделаны в этой беседе — не повторяй; беседу сжали — повтори.
+Шаги 1, 2, 4 уже сделаны в этой беседе — не повторяй; беседу сжали — повтори.
 <!-- KIMI-BOOTSTRAP-END -->
 
 
@@ -176,16 +177,9 @@ Co-Authored-By ставит только агент, реально участв
 
 Если агент только верифицировал (проверил) коммит — использовать `Verified-by: [Agent] <[email]>` или пометку «Проверено [роль]» в теле коммита, а не Co-Authored-By.
 
-### Peer-сессия: аналитик vs редактор
+### Пир-сессия: аналитик и редактор
 
-When Claude participates as **reviewer/analyst** in a peer session (no direct file edits):
-- Use `Analyzed-by: Claude Sonnet 4.6 <noreply@anthropic.com>` in commit body
-- Do NOT use `Co-Authored-By` (requires actual file authorship)
-
-When Claude participates as **co-editor** (direct file edits):
-- Use `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>` trailer as usual
-
-Rule: `Co-Authored-By` = file authorship. `Analyzed-by` = intellectual contribution without edits.
+Правил файлы: `Co-Authored-By`. Только анализировал: `Analyzed-by: <Агент> <почта>` в теле коммита.
 
 ### Для коммитов с участием Kimi
 
@@ -210,7 +204,7 @@ git commit --amend --trailer "Co-Authored-By: Kimi <noreply@moonshot.ai>"
 git commit -m "feat: description" --trailer "Co-Authored-By: Codex <noreply@openai.com>"
 ```
 
-Codex читает `AGENTS.md` нативно; в пир-сессиях выступает критиком (ревью без правок файлов → `Analyzed-by: Codex <noreply@openai.com>`, по тому же правилу «редактор vs аналитик», что и у Claude).
+Codex читает `AGENTS.md` нативно; в пир-сессиях выступает критиком (ревью без правок файлов → `Analyzed-by: Codex <noreply@openai.com>`, по правилу выше).
 
 ### Для коммитов с участием Hermes (Nous Research)
 
@@ -224,9 +218,7 @@ Calling `get_instructions` (Aisystant MCP): use `level="experienced"`, not the d
 
 ## Coordination Protocol (MCP Gateway)
 
-> Для агентов с доступом к Local Gateway (Claude Code, Kimi). Hermes НЕ имеет MCP Gateway
-> (`acquire_file_lock` / `release_file_lock`) — он использует `terminal` + `patch` напрямую,
-> а при конфликте на push сообщает пилоту.
+> Только если у тебя есть инструменты `acquire_file_lock` и `release_file_lock`; нет их — пропусти раздел.
 
 Before starting any edit task:
 
@@ -249,8 +241,8 @@ Before starting any edit task:
 
 **«ПСЗ»** (Проверь-Залей-Закрой) в сообщении пилота: (1) проверить изменения субагентом; (2) если «ок» → commit+push конкретных файлов без вопросов (правило Push, Agent Core § Push); (3) `Skill: run-protocol close`, пропустив шаг рефлексии/ретро. Субагент нашёл проблему → стоп, доложить, не заливать. **«СЗ»** (Залей-Закрой) — то же без шага (1). Считается и последним словом после поручения (сначала поручение). Закрытие спросило о рефлексии — сказать пилоту: достаточно ответить «без рефлексии». Полный текст и контекст → `memory/reference/agent-core.md`.
 
-## Prompt Cache Pattern
+## Конец AGENTS.md
 
-Системный промпт multi-turn агента: стабильное — до cache-breakpoint, волатильное (память, время) — после; → `memory/sota-prompt-cache.md`.
+Контрольное слово для Kimi: кедр.
 
 <!-- AGENT-BLOCKS-END -->
