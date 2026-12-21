@@ -31,7 +31,9 @@ workspace or the current folder, run by path or as `python3 path.py` /
 writer. Such a script can still write files (the commit gate,
 session-open-gate.sh, stops the commit) or publish on its own (gh, curl, a
 database client inside it); nothing here sees that. A plain GET to an address
-that acts (a bot's sendMessage URL) is read as well.
+that acts (a bot's sendMessage URL) is read as well, and so is ffprobe on a
+network address. The uuid one-liner imports `uuid`, and Python looks for it in
+the current folder first.
 
 CLI: `write_call.py classify [--wp WP-N]` reads the PreToolUse hook JSON on
 stdin and prints {"kind": ..., "reason": ...}.
@@ -91,9 +93,11 @@ PLAIN_READERS = frozenset(
         "date", "stat", "file", "du", "df", "which", "basename", "dirname", "realpath",
         "readlink", "test", "[", "whoami", "hostname", "uname", "nl", "paste", "fold",
         "rev", "tac", "md5", "shasum", "sha256sum", "cmp", "id", "sleep", "cd", "ps",
-        "pgrep", "tree", "xxd", "type",
+        "pgrep", "tree", "xxd", "type", "uuidgen",
     )
 )
+# A random id for the opening protocol's request numbers: these exact one-liners only.
+UUID_ONE_LINERS = frozenset(("import uuid; print(uuid.uuid4())", "import uuid; print(uuid.uuid4().hex)"))
 # `<prog> <sub> [<sub>] --help` prints help only for these CLIs (their parsers handle
 # --help before running anything); git, gh, npm and railway are left out: aliases,
 # extensions and `run`-style subcommands hand the flag to another program (Fable 18.12).
@@ -128,7 +132,8 @@ RG_EXEC_OPTIONS = ("--pre", "--pre-glob", "--hostname-bin")
 # sort -o, sed -i, an awk program …): an expansion in their arguments can become that
 # option or program. printf is checked by its first argument only (see _simple).
 ARG_CHECKED = frozenset(
-    ("git", "gh", "curl", "find", "sort", "rg", "tree", "xxd", "file", "sed", "awk", "gawk", "uniq"))
+    ("git", "gh", "curl", "find", "sort", "rg", "tree", "xxd", "file", "sed", "awk", "gawk", "uniq",
+     "sqlite3", "ffprobe", "mdls", "base64"))
 # test/[ unary file and string checks: a quoted expansion right after one is only an operand.
 TEST_UNARY = frozenset(("-e", "-f", "-d", "-s", "-r", "-w", "-x", "-L", "-h", "-n", "-z", "-p", "-S", "-b", "-c"))
 
@@ -172,6 +177,8 @@ CURL_VALUE_OPTIONS = frozenset(
 RISKY_ENV_RE = re.compile(
     r"^(?:PATH|HOME|BASH_ENV|ENV|SHELLOPTS|PS4|IFS|LD_\w*|DYLD_\w*|PYTHON\w*|GIT_\w*|PERL5\w*|NODE_OPTIONS"
     r"|XDG_\w*|RIPGREP_CONFIG_PATH|CURL_HOME|WGETRC|GH_\w*|PAGER|MANPAGER|LESS\w*|BROWSER"
+    # FFREPORT=file=x makes ffprobe write a report; SQLITE_* configure the sqlite3 shell.
+    r"|FFREPORT|SQLITE_\w*"
     r"|IWE_(?:ROOT|WORKSPACE|SCRIPTS|SESSIONS_ROOT|GOVERNANCE_REPO|DS_PUBLISH)"
     # zsh ties these arrays to PATH, CDPATH, FPATH, MANPATH, MODULE_PATH.
     r"|path|cdpath|fpath|manpath|module_path"
@@ -392,6 +399,11 @@ def _gh(args):
     return WRITE, "gh " + " ".join(args[:2])
 
 
+def _curl_value_writes(option, value):
+    """--write-out writes a file through %output{file} (curl 8.3+) or a format read from @file."""
+    return option in ("-w", "--write-out") and (value.startswith("@") or "%output{" in value.lower())
+
+
 def _curl(args):
     k = 0
     while k < len(args):
@@ -400,12 +412,116 @@ def _curl(args):
             k += 1
         elif CURL_SAFE_CLUSTER.match(arg) or arg in CURL_SAFE_LONG:
             k += 1
+        elif arg in ("-o", "--output") and args[k + 1 : k + 2] == ["/dev/null"]:
+            # WP-592 F11 (21.12): `-o /dev/null -w '%{http_code}'` prints the status only.
+            k += 2
         elif arg in CURL_VALUE_OPTIONS:
+            if _curl_value_writes(arg, args[k + 1] if k + 1 < len(args) else ""):
+                return WRITE, "curl " + arg + " пишет файл"
             k += 2
         elif arg.split("=", 1)[0] in CURL_VALUE_OPTIONS:
+            if _curl_value_writes(*arg.split("=", 1)):
+                return WRITE, "curl " + arg.split("=", 1)[0] + " пишет файл"
             k += 1
         else:
             return WRITE, "curl " + arg
+    return READ, ""
+
+
+SQLITE_FLAGS = frozenset((
+    "-readonly", "-safe", "-json", "-csv", "-line", "-list", "-column", "-box", "-table", "-markdown",
+    "-html", "-tabs", "-quote", "-ascii", "-header", "-noheader", "-bail", "-batch", "-echo",
+))
+SQLITE_VALUE_OPTIONS = frozenset(("-separator", "-newline", "-nullvalue"))
+SQLITE_QUERY_RE = re.compile(r"\s*(?:select|with)\b", re.I)
+# Statements that change a database (TEMP stays writable under -readonly) and shell
+# functions that write a file, run a program or run SQL given as text.
+SQLITE_WRITERS_RE = re.compile(
+    r"\b(?:insert|update|delete|replace\s+into|create|drop|alter|attach|detach|vacuum|pragma|reindex|analyze"
+    r"|writefile|load_extension|edit|zipfile|sha3_query|eval|fts3_tokenizer)\b",
+    re.I,
+)
+
+
+def _sqlite3(args):
+    """`sqlite3 -readonly DB 'SELECT …'`: one query on a read-only database, no dot command.
+
+    Without a query argument the shell reads commands, dot commands too, from stdin.
+    """
+    positional, readonly, k = [], False, 0
+    while k < len(args):
+        arg = args[k]
+        option = arg[1:] if arg.startswith("--") else arg  # the shell takes --x for -x
+        if option in SQLITE_VALUE_OPTIONS:
+            k += 2
+            continue
+        if option in SQLITE_FLAGS:
+            readonly = readonly or option == "-readonly"
+        elif arg.startswith("-"):
+            return WRITE, "sqlite3 " + arg
+        else:
+            positional.append(arg)
+        k += 1
+    if not readonly:
+        return WRITE, "sqlite3 без -readonly"
+    if len(positional) != 2:
+        return WRITE, "sqlite3: нужны база и один запрос"
+    if not SQLITE_QUERY_RE.match(positional[1]) or SQLITE_WRITERS_RE.search(positional[1]):
+        return WRITE, "sqlite3: запрос не только читает"
+    return READ, ""
+
+
+FFPROBE_FLAGS = frozenset((
+    "-hide_banner", "-show_format", "-show_streams", "-show_packets", "-show_frames", "-show_chapters",
+    "-show_programs", "-show_error", "-show_data", "-show_private_data", "-count_frames", "-count_packets",
+    "-pretty", "-sexagesimal", "-unit", "-prefix", "-byte_binary_prefix", "-bitexact",
+))
+FFPROBE_VALUE_OPTIONS = frozenset((
+    "-v", "-loglevel", "-show_entries", "-select_streams", "-of", "-print_format", "-output_format",
+    "-read_intervals", "-i",
+))
+
+
+def _ffprobe(args):
+    """Options that only print. Not -o or -report (files), not -f (lavfi filters write files)."""
+    k = 0
+    while k < len(args):
+        arg = args[k]
+        if arg in FFPROBE_VALUE_OPTIONS:
+            k += 2
+        elif arg in FFPROBE_FLAGS or not arg.startswith("-"):
+            k += 1
+        else:
+            return WRITE, "ffprobe " + arg
+    return READ, ""
+
+
+def _mdls(args):
+    """mdls prints metadata; -plist writes it to a file unless the file is `-`."""
+    k = 0
+    while k < len(args):
+        arg = args[k]
+        if arg in ("-name", "-nullMarker"):
+            k += 2
+        elif arg == "-plist":
+            if args[k + 1 : k + 2] != ["-"]:
+                return WRITE, "mdls -plist пишет файл"
+            k += 2
+        elif arg == "-raw" or not arg.startswith("-"):
+            k += 1
+        else:
+            return WRITE, "mdls " + arg
+    return READ, ""
+
+
+def _base64(args):
+    """base64 prints to stdout unless -o/--output (macOS) names a file."""
+    for arg in args:
+        name = arg.split("=", 1)[0]
+        if name.startswith("--") and name != "--" and ("--output".startswith(name) or name.startswith("--output")):
+            return WRITE, "base64 --output пишет файл"
+        if not name.startswith("--") and name.startswith("-") and "o" in name[1:]:
+            return WRITE, "base64 -o пишет файл"
     return READ, ""
 
 
@@ -445,13 +561,68 @@ def _sed(args):
     return READ, ""
 
 
+# Checked on the raw program text, string literals included.
+AWK_RUNS_RE = re.compile(r"system\s*\(|getline\s*<|\|\s*getline|\|&|close\s*\(|@\s*(?:load|include)\b")
+AWK_PRINT_TO_RE = re.compile(r"\b(?:print|printf)\b[^;}]*[>|]")
+# After one of these a `/` can only start a regex: no operand stands before it.
+AWK_OPERAND_NEXT = frozenset("{};(,!~&|=+-*%^<>?:")
+
+
+def _awk_literal_end(program, i, close):
+    """Index of the `close` quote or slash ending the literal opened at program[i];
+    None for a line break, a bracket expression in a regex or no end."""
+    j, n = i + 1, len(program)
+    while j < n and program[j] != close:
+        if program[j] == "\n" or (close == "/" and program[j] == "["):
+            return None  # awks disagree on `/` inside [...] in a regex
+        j += 2 if program[j] == "\\" else 1
+    return j if j < n else None
+
+
+def _awk_code(program):
+    """The program with string and regex literals blanked, or None when unsure.
+
+    WP-592 F11 (21.12): `{print $2 "|" $5}` was a write for the `|` inside a string.
+    awk tells a regex `/…/` from a division by its grammar; here a `/` counts as a
+    regex only where no operand can stand before it. Anywhere else (after `)`, a
+    name, a number, `++`) the answer is None and the caller checks the raw text:
+    a misplaced literal would hide a `print > file` written after it.
+    """
+    out, i, n, regex_ok = [], 0, len(program), True
+    while i < n:
+        ch = program[i]
+        if ch in "\"/":
+            if ch == "/" and not regex_ok:
+                return None
+            end = _awk_literal_end(program, i, ch)
+            if end is None:
+                return None
+            out.append(" S " if ch == '"' else " R ")
+            i, regex_ok = end + 1, False
+        elif ch == "#":
+            end = program.find("\n", i)
+            i = n if end < 0 else end
+        elif ch in " \t":
+            out.append(ch)
+            i += 1
+        elif ch in "+-" and program[i + 1 : i + 2] == ch:
+            out.append(ch * 2)
+            i, regex_ok = i + 2, False  # x++ / 2 is a division
+        else:
+            out.append(ch)
+            i, regex_ok = i + 1, ch in AWK_OPERAND_NEXT
+    return "".join(out)
+
+
 def _awk(args):
     for arg in args:
-        if re.match(r"^-[a-zA-Z]*[if]", arg) or arg.startswith(("--include", "--file", "--inplace")):
+        if arg.startswith("-") and arg != "-":
+            # -F and -v only: gawk's -f, -i, -l, -E load programs, -o, -p, -d write files.
+            if arg.startswith(("-F", "-v")) or arg in ("--", "--version"):
+                continue
             return WRITE, "awk " + arg
-        if not arg.startswith("-") and re.search(
-            r"system\s*\(|\b(?:print|printf)\b[^;}]*[>|]|getline\s*<|\|\s*getline|\|&|close\s*\(", arg
-        ):
+        code = _awk_code(arg)
+        if AWK_RUNS_RE.search(arg) or AWK_PRINT_TO_RE.search(arg if code is None else code):
             return WRITE, "awk с записью или запуском"
     return READ, ""
 
@@ -518,6 +689,8 @@ def _script(script, args, cwd):
 
 
 def _interpreter(base, args, cwd):
+    if base.startswith("python") and len(args) == 2 and args[0] == "-c" and args[1] in UUID_ONE_LINERS:
+        return READ, ""
     flags = PYTHON_FLAGS if base.startswith("python") else SHELL_FLAGS
     k = 0
     while k < len(args) and args[k].startswith("-"):
@@ -528,6 +701,13 @@ def _interpreter(base, args, cwd):
         return WRITE, base + " без пути к скрипту"
     script = args[k]
     return _script(script if "/" in script else "./" + script, args[k + 1 :], cwd)
+
+
+# Readers whose arguments decide whether they only read.
+ARGUMENT_CHECKERS = {
+    "git": _git, "gh": _gh, "curl": _curl, "sed": _sed, "awk": _awk, "gawk": _awk,
+    "sqlite3": _sqlite3, "ffprobe": _ffprobe, "mdls": _mdls, "base64": _base64,
+}
 
 
 def _simple(words, cwd):
@@ -579,16 +759,9 @@ def _simple(words, cwd):
         a.startswith("--") and any(_abbrev_of(a.split("=", 1)[0], opt) for opt in RG_EXEC_OPTIONS) for a in args
     ):
         return WRITE, "rg запускает программу"
-    if base == "git":
-        return _git(args)
-    if base == "gh":
-        return _gh(args)
-    if base == "curl":
-        return _curl(args)
-    if base == "sed":
-        return _sed(args)
-    if base in ("awk", "gawk"):
-        return _awk(args)
+    checker = ARGUMENT_CHECKERS.get(base)
+    if checker:
+        return checker(args)
     if base == "find":
         return (WRITE, "find с действием") if set(args) & FIND_WRITE_ACTIONS else (READ, "")
     if base == "sort":

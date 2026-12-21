@@ -10,6 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+from inbox_admission import split_simple_commands  # noqa: E402
 from write_call import BOOKKEEPING, READ, WRITE, classify, classify_bash  # noqa: E402
 
 WRITES = (
@@ -167,7 +168,18 @@ WRITES = (
     "git log ${IWE_SCRIPTS:---output=/tmp/x}",
     "find . ${IWE_WORKSPACE:--delete}",
     "echo ${IWE_SCRIPTS:=--output=/tmp/x}; git log ${IWE_SCRIPTS}",
-    'rg -l x "$HOME/Library/LaunchAgents"',
+    # WP-592 F11 (21.12): $HOME is a folder only alone or before `/`, first and only expansion
+    # of the word (rg -l x "$HOME/Library/LaunchAgents" moved to READS); nothing may re-point it.
+    'rg x "${HOME:+--pre=/tmp/x}"',
+    'echo ${HOME:=--pre=/tmp/x}; rg x "$HOME/y"',
+    'echo ${HOME=--pre=/tmp/x}; rg x "$HOME/y"',
+    'HOME=--pre=/tmp/x; rg x "$HOME/y"',
+    'rg x "$HOME$X"',
+    'rg x x"$HOME/y"',
+    'rg x "$HOME[1]"',
+    'rg x "$HOMEX/y"',
+    'rg x "$HOME"-x',
+    "rg x $HOME:h",
     "railway run bash deploy --help",
     "git submodule foreach make --version",
     "git myalias -h",
@@ -277,6 +289,77 @@ WRITES = (
     "for x in 'a[$(touch F)]'; do true; done",
     "OPTIND='a[$(touch F)]' cd .",
     "",
+    # Fable review 21.12: ANSI-C quotes are not modelled; $'\'' would hide the `;` after it.
+    "cat a $'\\'' ; touch /tmp/x ; echo \\'",
+    "diff <(cat $'\\'' ; touch /tmp/x ; echo \\') b",
+    "echo $\"x\"; touch /tmp/x",
+    # WP-592 F11 (21.12): a process substitution runs its body; every command there is checked.
+    "diff <(rm -f /tmp/x) /tmp/y",
+    "diff <(cat a) <(git commit -m x)",
+    "diff <(cd /tmp && cat a) b",
+    "diff <(if cd /tmp; then cat a; fi) b",
+    "diff <( (cat a) ) b",
+    "diff <(cat $(touch /tmp/x)) b",
+    "diff x<(cat a) b",
+    "diff <(cat a)x b",
+    "cat >(tee /tmp/x) a",
+    "bash <(cat x.sh)",
+    "source <(cat x.sh)",
+    "<(cat a)",
+    "cat < <(cat a)",
+    "xxd <(cat a) <(cat b)",
+    # sqlite3: -readonly, one query that only reads, no dot command, no writing function
+    "sqlite3 db 'SELECT 1'",
+    "sqlite3 -readonly db",
+    "sqlite3 -readonly db '.shell touch /tmp/x'",
+    "sqlite3 -readonly db 'SELECT 1' '.shell touch /tmp/x'",
+    "sqlite3 -readonly -cmd '.shell touch /tmp/x' db 'SELECT 1'",
+    "sqlite3 -readonly -init /tmp/x.sql db 'SELECT 1'",
+    "sqlite3 -readonly db \"SELECT writefile('/tmp/x', 'y')\"",
+    "sqlite3 -readonly db \"SELECT load_extension('/tmp/x')\"",
+    "sqlite3 -readonly db \"SELECT edit('x', 'vi')\"",
+    "sqlite3 -readonly db \"VACUUM INTO '/tmp/copy.db'\"",
+    "sqlite3 -readonly db 'WITH a AS (SELECT 1) INSERT INTO temp.t SELECT * FROM a'",
+    "sqlite3 -readonly db \"SELECT 1; CREATE VIRTUAL TABLE temp.z USING zipfile('/tmp/x.zip')\"",
+    "sqlite3 -readonly db \"SELECT sha3_query('SELECT 1')\"",
+    "sqlite3 -readonly db \"ATTACH '/tmp/x.db' AS x\"",
+    "sqlite3 -readonly \"$DB\" 'SELECT 1'",
+    "SQLITE_HISTORY=/tmp/x sqlite3 -readonly db 'SELECT 1'",
+    # ffprobe: options that only print
+    "ffprobe -o /tmp/x a.m4a",
+    "ffprobe -report a.m4a",
+    "ffprobe -f lavfi -i 'movie=a.m4a,metadata=mode=print:file=/tmp/x'",
+    "FFREPORT=file=/tmp/x ffprobe a.m4a",
+    "ffprobe \"$F\"",
+    # mdls and base64: no output file
+    "mdls -plist /tmp/x.plist a.m4a",
+    "base64 -D -o /tmp/x",
+    "base64 --output=/tmp/x",
+    "base64 --o /tmp/x",
+    "base64 -Do /tmp/x",
+    # curl: output to /dev/null only; --write-out without %output{} or a format file
+    "curl -o /tmp/x https://example.com",
+    "curl -w '%output{/tmp/x}%{http_code}' https://example.com",
+    "curl --write-out=@/tmp/fmt https://example.com",
+    "curl -w @/tmp/fmt https://example.com",
+    "curl -X POST -o /dev/null https://example.com",
+    # awk: -F and -v only; a literal is blanked only where awk surely reads one
+    "awk -f /tmp/prog.awk f",
+    "awk -l rwarray 'BEGIN{writea(\"x\", a)}'",
+    "awk -o/tmp/x '{print}' f",
+    "awk -p '{print}' f",
+    "awk -d '{print}' f",
+    "awk '@load \"rwarray\"; BEGIN{writea(\"x\", a)}'",
+    "awk '@include \"/tmp/x.awk\"'",
+    "awk '{ if (x) /\"/; print > \"f\"; y = \"a\"; z = /\"/ }' f",
+    "awk '{ a++ / 2; print > \"f\"; b = 1 / 3 }' f",
+    "awk '/\"/ { print > \"f\" } /\"/' f",
+    "awk '/[/]\"/ { print > \"f\" } /\"/' f",
+    "awk '{print $1 > \"/tmp/out\"}' f",
+    "awk '{print $1 | \"sh\"}' f",
+    # python: only the uuid one-liners
+    "python3 -c 'import uuid; print(uuid.uuid4()); open(\"/tmp/x\", \"w\")'",
+    "python3 -c 'import os; os.remove(\"/tmp/x\")'",
 )
 READS = (
     "git log",
@@ -361,6 +444,31 @@ READS = (
     "while true; do sleep 1; done",
     "file a.txt",
     "test -f a",
+    # WP-592 F11 (21.12): reads the admission check stopped after #581 (from the logs, shortened)
+    'git -C "$HOME/IWE/DS-my-strategy" cherry fd7f08e 42e0f6c 42e0f6c~1',
+    'rg -l x "$HOME/Library/LaunchAgents"',
+    'ls -ld "$HOME/Documents/Zoom" "${HOME}/Zoom"; rg --files -g "*S1.1*" "$HOME/Documents" $HOME/Movies',
+    "git show fd7f08e:docs/WP-REGISTRY.md | awk -F'|' '$2 ~ /^ (385|245|529) $/ {print $2 \"|\" $5}'",
+    "awk '{print $1, \">\"}' f",
+    "awk -F '|' -v OFS=, '{print $1, $2}' f",
+    "awk '# a \"quote\" in a comment\n{print $1}' f",
+    "diff <(git show a:'current/WeekState W51.md' | sed -n '1,40p') <(git show b:'DayPlan 2026-12-19.md' | sed -n '1,40p')",
+    "diff <(cat a) b && echo same",
+    "gh api --method GET 'repos/o/r/contents/values.yaml' --jq '.content' | base64 -D | rg -ni 'meili'",
+    "base64 --decode f",
+    "curl -sS --max-time 10 -o /dev/null -w '%{http_code}\\n' https://example.com/api",
+    "sqlite3 -readonly ~/.codex/state_5.sqlite 'SELECT id, title FROM threads WHERE title = \"385\" "
+    "AND archived = 0 ORDER BY updated_at DESC LIMIT 3;'",
+    "sqlite3 -readonly -json db 'WITH a AS (SELECT 1 AS x) SELECT x FROM a'",
+    "sqlite3 --readonly db \"SELECT replace(title, 'a', 'b') FROM t\"",
+    "ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 '~/Zoom/a.m4a'",
+    'ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 "$HOME/Zoom/a.m4a"',
+    "mdls -name kMDItemDurationSeconds '~/Documents/Zoom/a.m4a'",
+    "mdls -raw -name kMDItemFSSize -plist - a.m4a",
+    "uuidgen | tr 'A-Z' 'a-z'",
+    "python3 -c 'import uuid; print(uuid.uuid4())'",
+    "python3 -c 'import uuid; print(uuid.uuid4().hex)'",
+    "echo \"price $'5'\"",
 )
 CODE_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 # The protocol's script paths (${IWE_SCRIPTS:-$HOME/IWE/scripts}) must resolve to this copy.
@@ -452,6 +560,20 @@ class ClassifyTools(unittest.TestCase):
 
     def test_unknown_tool_is_a_write(self):
         self.assertEqual(classify("SomethingNew", {})[0], WRITE)
+
+
+class ShellParser(unittest.TestCase):
+    """WP-592 F11 (21.12): the parser forms the classifier relies on."""
+
+    def test_process_substitution_body_comes_before_its_command(self):
+        self.assertEqual(
+            split_simple_commands("ls; diff <(cat a) <(git show b) | head -1"),
+            [["ls"], ["cat", "a"], ["git", "show", "b"], ["diff", "/dev/fd/63", "/dev/fd/63"], ["head", "-1"]],
+        )
+
+    def test_only_a_leading_home_before_a_slash_stops_expanding(self):
+        words = split_simple_commands('x "$HOME/a" ${HOME} $HOME/b "$HOME:h" "$HOME$X" a"$HOME" "${HOME:-/x}"')[0]
+        self.assertEqual([w.expands for w in words[1:]], [False, False, False, True, True, True, True])
 
 
 if __name__ == "__main__":

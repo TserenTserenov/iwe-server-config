@@ -51,9 +51,14 @@ echo "OK: MARKER line leads the skill back to the validated semaphore"
 rm -f "$MARKERS"/kimi-standalone-*.marker
 if run --wp WP-9 >/dev/null 2>"$TEST_ROOT/none.err"; then fail "--wp WP-9 has no semaphore and must fail"; fi
 [ "$(markers)" -eq 0 ] || fail "a refused preflight must not write a marker"
-grep -qF 'bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh" open --wp WP-9' "$TEST_ROOT/none.err" \
-    || fail "refusal hint must use the IWE_SCRIPTS form: $(cat "$TEST_ROOT/none.err")"
-echo "OK: no match fails closed with no marker and an IWE_SCRIPTS hint"
+# The hint is the one form that opens a Kimi session (WP-592 F18): cd into the strategy
+# repository, the id inline as IWE_SESSION_ID and in --kimi-call, the script path from IWE_SCRIPTS.
+want="(cd $TEST_ROOT/${IWE_GOVERNANCE_REPO:-DS-my-strategy} && IWE_SESSION_ID=<request id> bash ${IWE_SCRIPTS:-$TEST_ROOT/scripts}/session-guard.sh open --isolate --wp WP-9 "
+grep -qF -- "$want" "$TEST_ROOT/none.err" \
+    || fail "refusal hint must be the working open form: $(cat "$TEST_ROOT/none.err")"
+grep -qF -- '--agent kimi --kimi-call <request id>)' "$TEST_ROOT/none.err" \
+    || fail "refusal hint must end with --kimi-call <request id>): $(cat "$TEST_ROOT/none.err")"
+echo "OK: no match fails closed with no marker and the working open form as the hint"
 
 # Two semaphores for one WP: refuse to guess; --slug disambiguates.
 make_sem ccc WP-1 slug-c

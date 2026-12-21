@@ -60,10 +60,15 @@ fi
 
 if [ -z "$SEM_FILE" ]; then
   echo "ERROR: Kimi standalone session is NOT OPEN${WANT_WP:+ for $WANT_WP}${WANT_SLUG:+ (slug $WANT_SLUG)}${WANT_ID:+ (id $WANT_ID)}." >&2
-  echo "Another conversation's semaphore does not count: open your own first, as one Shell call" >&2
-  echo "(request id: python3 -c 'import uuid; print(uuid.uuid4().hex)'; WP-592 F6: the change check finds" >&2
-  echo "a Kimi session only by the conversation that --kimi-call proves):" >&2
-  echo "  bash ${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh open --wp ${WANT_WP:-WP-N} --task \"...\" --agent kimi --isolate --kimi-call <request id>" >&2
+  echo "Another conversation's semaphore does not count: open your own first, as two separate Shell calls." >&2
+  echo "1) request id: python3 -c 'import uuid; print(uuid.uuid4().hex)'" >&2
+  echo "2) open, exactly in this form: the same id in both places, absolute paths, no substitutions." >&2
+  echo "   The change check finds a Kimi session only by the conversation that --kimi-call proves, and the" >&2
+  echo "   proof is bound to the folder of the call, so the cd is required (WP-592 F18: the plain form" >&2
+  echo "   'bash .../session-guard.sh open --wp ... --kimi-call ...', no cd and no IWE_SESSION_ID, opened a session in none of 27 attempts)." >&2
+  echo '   Task text: one line, no round brackets, backticks or $(...): the admission check cannot parse the command otherwise and refuses it without a reason.' >&2
+  echo "   The id is single-use: after any failure take a new one for --kimi-call and keep IWE_SESSION_ID if the copy is already created:" >&2
+  echo "  (cd ${IWE_ROOT}/${IWE_GOVERNANCE_REPO:-DS-my-strategy} && IWE_SESSION_ID=<request id> bash ${IWE_SCRIPTS:-$IWE_ROOT/scripts}/session-guard.sh open --isolate --wp ${WANT_WP:-WP-N} --task \"...\" --agent kimi --kimi-call <request id>)" >&2
   exit 1
 fi
 

@@ -70,11 +70,43 @@ IDENTITY_SCRIPTS = ("session-guard.sh", "declare-intent.sh", "day-close-start.sh
 DAY_CLOSE_START_AGENT_RE = re.compile(r"day-close-start\.sh\s+--agent\s+(\S+)")
 # Quotes, backslashes and line continuations the shell drops before the script sees its arguments.
 SHELL_QUOTING_RE = re.compile(r"\\\n|[\"'\\]")
+# Kimi's receipt of --kimi-call is bound to the folder of the call, and the guard moves into the
+# strategy repository before it checks the number: a plain `bash .../session-guard.sh open ...`
+# (no cd, no IWE_SESSION_ID) opened a session in none of 27 attempts (WP-592 F18). The form below, with `cd` into
+# that repository and IWE_SESSION_ID inline (--isolate needs it, Kimi has no native session id), is
+# the one that opened sessions. The admission parser cannot read round brackets or backticks inside
+# `(cd ... && ...)`, so the text of --task must have none (the note below says so).
 OPEN_COMMAND = {
     "codex": 'bash "{root}/scripts/session-guard.sh" open --wp WP-N --agent codex --task "<задача>"',
-    "kimi": 'bash "{root}/scripts/session-guard.sh" open --wp WP-N --agent kimi --task "<задача>" '
-            "--kimi-call <номер запроса>",
+    "kimi": "(cd {governance} && IWE_SESSION_ID=<номер запроса> bash {root}/scripts/session-guard.sh open "
+            '--isolate --wp WP-N --agent kimi --task "<задача>" --kimi-call <тот же номер>)',
 }
+OPEN_NOTE = {
+    "codex": "",
+    "kimi": " Номер запроса подставь буквально в оба места. "
+            "Текст задачи одной строкой без круглых скобок, обратных кавычек и $(...): иначе команда "
+            "отклоняется без объяснения. Номер одноразовый: после любой неудачи возьми новый для "
+            "--kimi-call, а IWE_SESSION_ID оставь прежним, если копия уже создана.",
+}
+
+
+def governance_dir(root):
+    """The strategy repository of this workspace."""
+    return os.path.join(root, os.environ.get("IWE_GOVERNANCE_REPO") or "DS-my-strategy")
+
+
+def no_session_message(agent, root):
+    """The refusal of a write without a session. For Kimi both commands stand at the end, each with
+    nothing glued to it: a command copied together with a full stop or a semicolon is refused."""
+    command = OPEN_COMMAND[agent].format(root=root, governance=governance_dir(root))
+    guard = " Охранник напечатает, нужен ли Ритуал и есть ли новые письма."
+    day_close = (f' Закрытие дня начинается без сессии РП: bash "{root}/scripts/day-close-start.sh" '
+                 f"--agent {agent}, затем служебная отметка по её выводу.")
+    if agent == "kimi":
+        return ("Перед первым изменением открой сессию РП." + OPEN_NOTE[agent] + guard + day_close
+                + " Шаг 1, номер запроса отдельным вызовом: " + REQUEST_ID_COMMAND
+                + " Шаг 2, открытие отдельным вызовом ровно в этой форме: " + command)
+    return "Перед первым изменением открой сессию РП одной командой: " + command + "." + guard + day_close
 
 
 class BudgetExceeded(Exception):
@@ -147,7 +179,7 @@ def stored_ritual(runtime_dir, conversation, wp, now):
 
 def inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked, *, agent):
     """inbox_admission.evaluate on the bound semaphore: {"decision", "basis", "message"}."""
-    gov = os.path.join(root, os.environ.get("IWE_GOVERNANCE_REPO") or "DS-my-strategy")
+    gov = governance_dir(root)
     copy = ia._field(lines, "governance_worktree") or ia._field(lines, "isolated_worktree")
     opts = types.SimpleNamespace(
         wp=wp, session=conversation, transcript=None, gov_repo=gov, root=root,
@@ -209,19 +241,14 @@ def decide(call, agent, root, now):
     started_for = DAY_CLOSE_START_AGENT_RE.findall(SHELL_QUOTING_RE.sub("", command))
     if any(name != agent for name in started_for):
         return refusal("agent_mismatch", f"Закрытие дня начинается под своим именем: --agent {agent}.", wp)
-    if command.strip() == REQUEST_ID_COMMAND:
-        return {"outcome": "allow", "basis": write_call.READ}
+    # REQUEST_ID_COMMAND and the other uuid one-liners are reads in write_call itself.
     call_kind, _ = write_call.classify(tool, tool_input, call.get("cwd") or "", wp)
     if call_kind != write_call.WRITE:
         return {"outcome": "allow", "basis": call_kind}
     if kind in ("protocol", "unbound_protocol"):
         return {"outcome": "allow", "basis": kind}
     if lines is None:
-        return refusal("no_session", "Перед первым изменением открой сессию РП одной командой: "
-                       + OPEN_COMMAND[agent].format(root=root)
-                       + ". Охранник напечатает, нужен ли Ритуал и есть ли новые письма. Закрытие дня "
-                       f"начинается без сессии РП: bash \"{root}/scripts/day-close-start.sh\" --agent {agent}, "
-                       "затем служебная отметка по её выводу.")
+        return refusal("no_session", no_session_message(agent, root))
     verdict = ia._field(lines, "ritual_verdict").split(" ")[0]
     if verdict in ("reminder", "full") and not stored_ritual(runtime_dir, conversation, wp, now):
         record = f"bash \"{root}/scripts/declare-intent.sh\" {wp} --ritual \"<что согласовано>\""

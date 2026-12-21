@@ -275,12 +275,38 @@ def _braced_end(cmd, i):
     return j
 
 
-def _dollar(cmd, i, word):
+def _is_home(cmd, i):
+    """cmd[i] starts `$HOME` or `${HOME}` and nothing else (not $HOMEX, ${HOME:-x})."""
+    return cmd.startswith("${HOME}", i) or (
+        cmd.startswith("$HOME", i) and not re.match(r"[A-Za-z0-9_]", cmd[i + 5 : i + 6]))
+
+
+def _home_prefix(text):
+    """The word is `$HOME`/`${HOME}`, alone or followed by `/`: like `~`, it names a folder.
+
+    WP-592 F11 (21.12): `git -C "$HOME/IWE/x" cherry …` and `rg … "$HOME/Documents"`
+    were writes only for this expansion. Anything right after the name (`:h`, `[1]`,
+    `-x`) is a zsh modifier, subscript or another word and keeps the word expanding.
+    """
+    for head in ("${HOME}", "$HOME"):
+        if text.startswith(head):
+            return text[len(head) : len(head) + 1] in ("", "/")
+    return False
+
+
+def _dollar(cmd, i, word, flags=None):
     nxt = cmd[i + 1 : i + 2]
     if nxt in ("(", "["):
         raise NotAllowed("подстановка команды $(...)")
     if nxt in ZSH_FLAG_START:
         raise NotAllowed("флаги zsh после $ ($~X, $=X, $^X)")
+    if re.match(r"\$\{HOME:?=", cmd[i:]):
+        # Would re-point HOME for the words after it, which _home_prefix trusts.
+        raise NotAllowed("присваивание HOME внутри ${...}")
+    if flags is not None:
+        flags["expansions"] += 1
+        if flags["expansions"] == 1:
+            flags["home_first"] = not word and _is_home(cmd, i)
     if nxt == "{":
         end = _braced_end(cmd, i)
         word.append(cmd[i:end])
@@ -294,7 +320,9 @@ class Word(str):
 
     `expands` is True when the word had a `$` outside single quotes (bare or
     inside double quotes). A `$` inside single quotes is a literal character,
-    e.g. the end-of-line anchor in `rg 'x$'`, and leaves it False.
+    e.g. the end-of-line anchor in `rg 'x$'`, and leaves it False. So does a
+    word whose only expansion is a leading `$HOME`/`${HOME}` alone or before
+    `/` (_home_prefix): it names a folder, as `~` does.
     `quoted` is True when any part of the word was quoted or escaped: such a
     word is never a shell reserved word (`'if'` runs a program named if).
     `after_redirect` is True for every word after a redirection in the same
@@ -323,7 +351,7 @@ def _double_quoted(cmd, i, word, flags=None):
         elif ch == "`":
             raise NotAllowed("подстановка команды `...`")
         elif ch == "$":
-            i = _dollar(cmd, i, word)
+            i = _dollar(cmd, i, word, flags)
             if flags is not None:
                 flags["expands"] = True
         else:
@@ -344,23 +372,82 @@ def _devnull_target(cmd, j):
     raise NotAllowed("вывод в файл (разрешён только /dev/null)")
 
 
+# What the shell passes instead of a process substitution: a path, never an option.
+PROCESS_SUBSTITUTION_PATH = "/dev/fd/63"
+FOLDER_CHANGERS = frozenset(("cd", "pushd", "popd"))
+
+
+def _process_substitution_end(cmd, j):
+    """Index of the `)` that closes a `<(` whose body starts at cmd[j].
+
+    Quotes are skipped as the shell skips them. A parenthesis inside the body
+    (a subshell, `$(...)`, `$((...))`, a case pattern) is not modelled: refused.
+    """
+    n = len(cmd)
+    while j < n:
+        ch = cmd[j]
+        if ch == "\\":
+            j += 2
+        elif ch == "'":
+            end = cmd.find("'", j + 1)
+            if end < 0:
+                raise NotAllowed("незакрытая кавычка")
+            j = end + 1
+        elif ch == '"':
+            j += 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            if j >= n:
+                raise NotAllowed("незакрытая кавычка")
+            j += 1
+        elif ch == "(":
+            raise NotAllowed("скобки внутри подстановки процесса <(...)")
+        elif ch == ")":
+            return j
+        else:
+            j += 1
+    raise NotAllowed("незакрытая подстановка процесса <(...)")
+
+
+def _process_substitution(cmd, i):
+    """cmd[i:i+2] == '<(': (simple commands of its body, index after the `)`).
+
+    WP-592 F11 (21.12): `diff <(git show a:f) <(git show b:f)` was a write only for
+    its form. The body runs before the command it belongs to and is returned to be
+    checked like any other command. A change of folder there is refused, in any
+    position (`if cd x; then …`): the body runs in a subshell, while the callers
+    follow every `cd` as a change of the folder for the commands after it.
+    """
+    end = _process_substitution_end(cmd, i + 2)
+    body = split_simple_commands(cmd[i + 2 : end])
+    if any(_basename(w) in FOLDER_CHANGERS for words in body for w in words):
+        raise NotAllowed("смена папки внутри подстановки процесса <(...)")
+    if end + 1 < len(cmd) and cmd[end + 1] not in SEPARATOR_CHARS:
+        raise NotAllowed("текст сразу после подстановки процесса <(...)")
+    return body, end + 1
+
+
 def split_simple_commands(cmd):
     """Words of every simple command in a shell command line, quotes removed.
 
     Conservative by construction: a construct this parser does not model
-    (subshell, substitution, redirection to a file, heredoc, unclosed quote)
-    raises NotAllowed instead of being guessed. Expansions such as $HOME or
-    ${X:-y} stay literal; they cannot start a new command. Every word is a
+    (subshell, command substitution, redirection to a file, heredoc, unclosed
+    quote) raises NotAllowed instead of being guessed. Expansions such as $HOME
+    or ${X:-y} stay literal; they cannot start a new command. Every word is a
     Word: its `expands` tells a real expansion from a literal `$` in quotes.
+    A process substitution `<(...)` at the start of a word becomes the word
+    PROCESS_SUBSTITUTION_PATH, and the commands of its body come right before
+    the command it belongs to, so every one of them is checked.
     """
-    commands, words, word = [], [], []
+    commands, words, word, substituted = [], [], [], []
     flags = {"in_word": False, "quoted": False, "bare": False, "expands": False, "braces": False,
-             "redirected": False}
+             "redirected": False, "expansions": 0, "home_first": False}
 
     def end_word():
         if flags["in_word"]:
             parsed = Word("".join(word))
-            parsed.expands = flags["expands"]
+            home = flags["expansions"] == 1 and flags["home_first"] and _home_prefix(parsed)
+            parsed.expands = flags["expands"] and not home
             parsed.braces = flags["braces"]
             parsed.quoted = flags["quoted"]
             parsed.fully_quoted = flags["quoted"] and not flags["bare"]
@@ -368,9 +455,12 @@ def split_simple_commands(cmd):
             words.append(parsed)
         del word[:]
         flags["in_word"] = flags["quoted"] = flags["bare"] = flags["expands"] = flags["braces"] = False
+        flags["expansions"], flags["home_first"] = 0, False
 
     def end_command():
         end_word()
+        commands.extend(substituted)  # a process substitution runs before its command
+        del substituted[:]
         if words:
             commands.append(list(words))
         del words[:]
@@ -412,7 +502,11 @@ def split_simple_commands(cmd):
         elif ch == "#":
             raise NotAllowed("комментарий вне кавычек: разделите команды для проверки")
         elif ch == "$":
-            i = _dollar(cmd, i, word)
+            if cmd[i + 1 : i + 2] in ("'", '"'):
+                # $'\'' is one quote character in bash and zsh: read as `$` plus a plain
+                # quote it would hide the separators after it (Fable review 21.12).
+                raise NotAllowed("кавычки $'...' и $\"...\" не разбираются")
+            i = _dollar(cmd, i, word, flags)
             flags["in_word"] = flags["expands"] = flags["bare"] = True
         elif ch in "()":
             raise NotAllowed("подоболочка ( )")
@@ -454,7 +548,12 @@ def split_simple_commands(cmd):
                     j += 1
                 i = _devnull_target(cmd, j)
         elif ch == "<":
-            raise NotAllowed("перенаправление ввода")
+            if cmd[i + 1 : i + 2] != "(" or flags["in_word"]:
+                raise NotAllowed("перенаправление ввода")
+            body, i = _process_substitution(cmd, i)
+            substituted.extend(body)
+            word.append(PROCESS_SUBSTITUTION_PATH)
+            flags["in_word"] = True
         else:
             word.append(ch)
             flags["in_word"] = flags["bare"] = True
