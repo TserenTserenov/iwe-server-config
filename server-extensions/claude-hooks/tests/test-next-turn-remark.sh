@@ -105,17 +105,37 @@ run_clarity told "Проверь и потом ПСЗ." "$(printf 'Провер�
 check "no remark when the pilot asked to close himself" \
   "$([ ! -e "$TMP/told/proj/.claude/state/next-turn-remarks-told" ] && echo yes || echo no)" \
   "$(cat "$TMP/told/proj/.claude/state/next-turn-remarks-told" 2>/dev/null)"
-run_clarity named "Что сделано?" "$(printf 'Правило о словах «заливай» внесено.\n\nДальше: вы: решить, что дальше - поручение «ПСЗ» выполнено и проверено Fable; я предлагаю замер через неделю.')"
+run_clarity named "Что сделано?" "$(printf 'Правило о словах «заливай» внесено.\n\nДальше: вы: решить, что дальше: поручение «ПСЗ» выполнено и проверено Fable; я предлагаю замер через неделю.')"
 check "naming «заливай»/«ПСЗ» in a report is not an ask" \
   "$([ ! -e "$TMP/named/proj/.claude/state/next-turn-remarks-named" ] && echo yes || echo no)" \
   "$(cat "$TMP/named/proj/.claude/state/next-turn-remarks-named" 2>/dev/null)"
-run_clarity report "Что сделано?" "$(printf 'Залил правку, коммит a1b2c3d.\n\nДальше: вы: решить, что дальше - правка опубликована; я предлагаю проверить её на Маке.')"
+run_clarity report "Что сделано?" "$(printf 'Залил правку, коммит a1b2c3d.\n\nДальше: вы: решить, что дальше: правка опубликована; я предлагаю проверить её на Маке.')"
 check "a report about publishing is not an ask" \
   "$([ ! -e "$TMP/report/proj/.claude/state/next-turn-remarks-report" ] && echo yes || echo no)" \
   "$(cat "$TMP/report/proj/.claude/state/next-turn-remarks-report" 2>/dev/null)"
 
 # WP-592 F6: a missing "Дальше:" line becomes a next-turn remark for every agent,
 # through the same wrapper Codex and Kimi use (style-check-text.sh).
+# WP-388 F43 (pilot 21.12.2026): a spaced hyphen standing for a dash gets a remark for the
+# next turn; one em dash in a paragraph is allowed and gets none.
+run_clarity hyph "Что сделано?" "$(printf 'Правка внесена - проверка прошла.\n\nДальше: вы: решить, что дальше: правка внесена; я предлагаю замер.')"
+check "a spaced hyphen for a dash becomes a remark" \
+  "$(grep -q 'дефис с пробелами стоял вместо тире' "$TMP/hyph/proj/.claude/state/next-turn-remarks-hyph" 2>/dev/null && echo yes || echo no)" \
+  "$(cat "$TMP/hyph/proj/.claude/state/next-turn-remarks-hyph" 2>/dev/null)"
+run_clarity onedash "Что сделано?" "$(printf 'Правка внесена — проверка прошла.\n\nДальше: вы: решить, что дальше: правка внесена; я предлагаю замер.')"
+check "one em dash in a paragraph gets no remark" \
+  "$([ ! -e "$TMP/onedash/proj/.claude/state/next-turn-remarks-onedash" ] && echo yes || echo no)" \
+  "$(cat "$TMP/onedash/proj/.claude/state/next-turn-remarks-onedash" 2>/dev/null)"
+
+run_clarity twodash "Что сделано?" "$(printf 'Правка внесена — проверка прошла — всё хорошо.\n\nДальше: вы: решить, что дальше: правка внесена; я предлагаю замер.')"
+check "two em dashes in a paragraph only go to the log, no remark" \
+  "$([ ! -e "$TMP/twodash/proj/.claude/state/next-turn-remarks-twodash" ] && echo yes || echo no)" \
+  "$(cat "$TMP/twodash/proj/.claude/state/next-turn-remarks-twodash" 2>/dev/null)"
+run_clarity quoted "Что сделано?" "$(printf 'Пилот написал «Итог - проверка прошла», я поправил.\n\nДальше: вы: решить, что дальше: правка внесена; я предлагаю замер.')"
+check "a hyphen inside a quote gets no remark" \
+  "$([ ! -e "$TMP/quoted/proj/.claude/state/next-turn-remarks-quoted" ] && echo yes || echo no)" \
+  "$(cat "$TMP/quoted/proj/.claude/state/next-turn-remarks-quoted" 2>/dev/null)"
+
 run_wrapper() {  # $1 id, $2 reply, $3 session id or "", $4 context
   mkdir -p "$TMP/$1/home" "$TMP/$1/proj"
   printf '%s\n' "$2" > "$TMP/$1/reply.txt"
@@ -136,7 +156,7 @@ check "codex reply without «Дальше:» is not sent back" \
 check "codex reply without «Дальше:» keeps the next-turn remark (CLI delivers it)" \
   "$(grep -q 'без строки «Дальше:»' "$TMP/cxmiss/proj/.claude/state/next-turn-remarks-thread-1" 2>/dev/null && echo yes || echo no)" \
   "$(ls "$TMP/cxmiss/proj/.claude/state" 2>/dev/null)"
-run_wrapper cxok "$(printf 'Готово.\n\nДальше: вы: решить, что дальше - проверка выполнена; я предлагаю замер.')" thread-2 direct
+run_wrapper cxok "$(printf 'Готово.\n\nДальше: вы: решить, что дальше: проверка выполнена; я предлагаю замер.')" thread-2 direct
 check "codex reply with «Дальше:» is not sent back" \
   "$([ "$(jq -r '.decision // "none"' "$TMP/cxok/out.json" 2>/dev/null)" != block ] && echo yes || echo no)" \
   "$(cat "$TMP/cxok/out.json")"
@@ -246,11 +266,11 @@ run_clarity nowho "Что сделано?" "$(printf 'Правка внесен�
 check "a line that starts with neither «вы» nor «я» becomes a remark" \
   "$(grep -q 'не сказала, чей ход' "$TMP/nowho/proj/.claude/state/next-turn-remarks-nowho" 2>/dev/null && echo yes || echo no)" \
   "$(cat "$TMP/nowho/proj/.claude/state/next-turn-remarks-nowho" 2>/dev/null)"
-run_clarity vyplace "Что дальше?" "$(printf 'Сессия закрыта.\n\nДальше: вы, в новой беседе на РП-5: сказать первой фразой «РП-5 Ф2» - сессия РП-5 закрыта.')"
+run_clarity vyplace "Что дальше?" "$(printf 'Сессия закрыта.\n\nДальше: вы, в новой беседе на РП-5: сказать первой фразой «РП-5 Ф2»; сессия РП-5 закрыта.')"
 check "«вы, <место>: …» is a valid start" \
   "$(grep -q 'не сказала, чей ход' "$TMP/vyplace/proj/.claude/state/next-turn-remarks-vyplace" 2>/dev/null && echo no || echo yes)" \
   "$(cat "$TMP/vyplace/proj/.claude/state/next-turn-remarks-vyplace" 2>/dev/null)"
-run_clarity bold "Что дальше?" "$(printf 'Готово.\n\nДальше: **вы**: решить, что дальше - правка внесена; я предлагаю замер.')"
+run_clarity bold "Что дальше?" "$(printf 'Готово.\n\nДальше: **вы**: решить, что дальше: правка внесена; я предлагаю замер.')"
 check "«**вы**» with emphasis is a valid start" \
   "$(grep -q 'не сказала, чей ход' "$TMP/bold/proj/.claude/state/next-turn-remarks-bold" 2>/dev/null && echo no || echo yes)" \
   "$(cat "$TMP/bold/proj/.claude/state/next-turn-remarks-bold" 2>/dev/null)"
@@ -274,5 +294,15 @@ write_transcript "$TMP/seventh.jsonl" "Что сделано?" "$(printf 'Гот
 check "the detector prints the line without «вы»/«я» as its seventh line" \
   "$([ "$(STYLE_CONTEXT=direct python3 "$HOOKS/a12-next-block.py" "$TMP/seventh.jsonl" | sed -n '7p')" = "правка внесена." ] && echo yes || echo no)" \
   "$(STYLE_CONTEXT=direct python3 "$HOOKS/a12-next-block.py" "$TMP/seventh.jsonl")"
+# WP-388 F43: Codex and Kimi wrappers keep the hyphen remark for the next turn; a peer reply gets none.
+run_wrapper cxhyph "$(printf 'Готово - всё работает.\n\nДальше: вы: решить, что дальше: правка внесена; я предлагаю замер.')" thread-3 direct
+check "wrapper: a spaced hyphen for a dash is kept as a remark" \
+  "$(grep -q 'дефис с пробелами стоял вместо тире' "$TMP/cxhyph/proj/.claude/state/next-turn-remarks-thread-3" 2>/dev/null && echo yes || echo no)" \
+  "$(ls "$TMP/cxhyph/proj/.claude/state" 2>/dev/null)"
+run_wrapper cxpeer "$(printf 'Готово - всё работает.\n\nДальше: вы: решить, что дальше: правка внесена; я предлагаю замер.')" thread-4 peer
+check "wrapper: a peer reply gets no hyphen remark" \
+  "$([ ! -e "$TMP/cxpeer/proj/.claude/state/next-turn-remarks-thread-4" ] && echo yes || echo no)" \
+  "$(cat "$TMP/cxpeer/proj/.claude/state/next-turn-remarks-thread-4" 2>/dev/null)"
+
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]
