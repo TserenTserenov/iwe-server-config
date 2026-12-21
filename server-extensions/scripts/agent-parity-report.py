@@ -23,10 +23,15 @@ parity criteria agreed there, the same way for every agent (Claude included):
    counted from their own calls only: a forked subagent log replays the parent's
    history, which is left out.
 
+4. «Long choice» episodes of rule AR.345 (WP-592 И-42, pilot 21.12.2026: a week of recording
+   before any live hint): the pilot disputed an agent recommendation in two consecutive messages.
+   Counted over the conversation logs of all three agents by scripts/long_choice_count.py; an
+   observation for manual marking, not a mechanism.
+
 Logs from several machines: pass each folder holding copies of these files with
 --source (repeatable). Default: this machine's ~/.claude/logs and ~/IWE/.iwe-runtime.
-For usage, pass a folder holding copies of `.codex/sessions` and
-`.kimi-code/sessions` with --agent-home (repeatable). Default: this machine's home.
+For usage and long choice, pass a folder holding copies of `.codex/sessions`,
+`.kimi-code/sessions` and `.claude/projects` with --agent-home (repeatable). Default: this machine's home.
 """
 from __future__ import annotations
 
@@ -37,6 +42,9 @@ import os
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import long_choice_count  # noqa: E402  (sibling module, the folder is not a package)
 
 STYLE_CHECKS = "style-checks-total.log"
 STYLE_VIOLATIONS = "style-violations.log"
@@ -435,6 +443,12 @@ def report(sources, days, agent_homes):
             reasons = ", ".join(f"{reason_name(r)} {n}" for r, n in a["reasons"].most_common())
             out.append(f"   {'':12} причины: {reasons}")
     out += usage_section(agent_homes, since_utc)
+    out.append("")
+    try:
+        out += long_choice_count.section_lines(agent_homes, since_utc)
+    except Exception as exc:  # noqa: BLE001 - any failure of the optional section is printed, never hidden
+        # One unreadable log must not cost the whole parity report its first three sections.
+        out.append(f"4. Затяжной выбор: раздел не собран ({type(exc).__name__}: {exc})")
     return "\n".join(out)
 
 
@@ -444,7 +458,7 @@ def main(argv):
     parser.add_argument("--source", action="append",
                         help="folder with copies of the logs (repeatable); default: this machine")
     parser.add_argument("--agent-home", action="append",
-                        help="folder holding .codex/sessions and .kimi-code/sessions (repeatable); default: this machine's home")
+                        help="folder holding .codex/sessions, .kimi-code/sessions and .claude/projects (repeatable); default: this machine's home")
     opts = parser.parse_args(argv)
     home = os.path.expanduser("~")
     sources = opts.source or [os.path.join(home, ".claude", "logs"), os.path.join(home, "IWE", ".iwe-runtime")]
