@@ -104,6 +104,20 @@ class AgentAdmissionTest(unittest.TestCase):
         lines = self.inbox_mock.call_args.args[5]
         self.assertIn("harness_session_id: " + CODEX_ID, lines)
 
+    def test_codex_uses_witness_without_transcript_and_rechecks_deferral(self):
+        self.codex_wp("none")
+        self.inbox.stop()
+        with mock.patch.object(aa.ia, "evaluate", side_effect=[
+            {"decision": "allow", "basis": "deferred_by_pilot"},
+            {"decision": "deny", "basis": "urgent_arrival"},
+        ]) as evaluate:
+            self.assertEqual(self.check("codex", write_call(CODEX_ID))["outcome"], "allow")
+            self.assertEqual(self.check("codex", write_call(CODEX_ID))["basis"], "inbox_urgent_arrival")
+        options = evaluate.call_args.args[0]
+        self.assertTrue(options.codex_witness)
+        self.assertIsNone(options.transcript)
+        self.assertEqual(options.session, CODEX_ID)
+
     def test_reminder_without_record_would_deny(self):
         self.codex_wp("reminder")
         result = self.check("codex", write_call(CODEX_ID))
@@ -305,12 +319,69 @@ class AgentAdmissionTest(unittest.TestCase):
 
     def test_slow_inbox_read_stops_at_budget(self):
         self.codex_wp("none")
-        self.inbox_mock.side_effect = lambda *args: time.sleep(5)
+        self.inbox_mock.side_effect = lambda *args, **kwargs: time.sleep(5)
         with mock.patch.dict(aa.BUDGET_SEC, {"observe": 1}):
             started = time.monotonic()
             result = self.check("codex", write_call(CODEX_ID))
         self.assertLess(time.monotonic() - started, 3)
         self.assertEqual((result["outcome"], result["basis"]), ("check_failed", "BudgetExceeded"))
+
+
+class CodexInboxDeferralTest(unittest.TestCase):
+    quote = "Разбор ящика РП-522 отложить"
+    declared_at = "2026-12-21T10:19:00Z"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.runtime = directory.name
+        os.mkdir(os.path.join(self.runtime, "intent-declarations"))
+        os.mkdir(os.path.join(self.runtime, "pilot-witness"))
+
+    def declare(self, fingerprint):
+        path = os.path.join(self.runtime, "intent-declarations", CODEX_ID + ".json")
+        record = {
+            "session_id": CODEX_ID,
+            "inbox_deferral": {
+                "session_id": CODEX_ID, "wp": "WP-522", "fingerprint": fingerprint,
+                "quote": self.quote, "recorded_at": self.declared_at,
+            },
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+
+    def prompt(self, text, timestamp, session=CODEX_ID):
+        path = os.path.join(self.runtime, "pilot-witness", CODEX_ID + ".jsonl")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"session_id": session, "ts": timestamp, "text": text}) + "\n")
+
+    def admits(self, fingerprint):
+        return aa.ia.deferral_status(
+            self.runtime, CODEX_ID, "WP-522", lambda: {fingerprint}, None, codex_witness=True,
+        )[0]
+
+    def test_recorded_deferral_survives_later_prompt_for_same_snapshot(self):
+        self.prompt(self.quote, "2026-12-21T10:18:00Z")
+        self.declare("original")
+        self.prompt("Продолжайте", "2026-12-21T10:21:00Z")
+        self.assertTrue(self.admits("original"))
+        self.assertTrue(self.admits("original"))
+        self.assertFalse(self.admits("new"))
+        self.declare("new")
+        self.assertFalse(self.admits("new"))
+
+    def test_declaration_alone_future_prompt_or_different_conversation_never_admits(self):
+        self.declare("original")
+        self.assertFalse(self.admits("original"))
+        self.prompt(self.quote, "2026-12-21T10:18:00Z", session=KIMI_ID)
+        self.prompt(self.quote, "2026-12-21T10:20:00Z")
+        self.assertFalse(self.admits("original"))
+
+    def test_prompt_preceding_another_instruction_at_declaration_does_not_admit(self):
+        self.prompt(self.quote, "2026-12-21T10:17:00Z")
+        self.prompt("Разберите письма", "2026-12-21T10:18:00Z")
+        self.declare("original")
+        self.assertFalse(self.admits("original"))
 
 
 if __name__ == "__main__":

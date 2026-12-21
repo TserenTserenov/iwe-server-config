@@ -1016,7 +1016,7 @@ def locally_accounted(copy, num, entries, parser):
     )
 
 
-def deferral_status(runtime_dir, session, wp, fingerprints, transcript):
+def deferral_status(runtime_dir, session, wp, fingerprints, transcript, *, codex_witness=False):
     """(admitted, note): the deferral record of this conversation for this WP.
 
     fingerprints: callable -> the inbox fingerprints that still cover every
@@ -1044,9 +1044,15 @@ def deferral_status(runtime_dir, session, wp, fingerprints, transcript):
             "после неё на сервер пришли новые записи, она больше не действует."
         )
     quote = deferral.get("quote")
-    if not isinstance(quote, str) or not quote_in_transcript(
-        runtime_dir, session, transcript, quote, wp, fingerprint
-    ):
+    verified = False
+    if isinstance(quote, str):
+        if codex_witness:
+            verified = quote_in_codex_witness(
+                runtime_dir, session, wp, fingerprint, quote, deferral.get("recorded_at"),
+            )
+        elif transcript is not None:
+            verified = quote_in_transcript(runtime_dir, session, transcript, quote, wp, fingerprint)
+    if not verified:
         return False, (
             "Отсрочка разбора записана, но её цитата «{}» не найдена в сообщениях "
             "пилота этой беседы: нужны его собственные слова дословно; {}.".format(
@@ -1086,6 +1092,54 @@ def read_json_object(path):
         return {}
 
 
+def quote_in_codex_witness(runtime_dir, session, wp, fingerprint, quote, recorded_at):
+    """Use the pilot prompt current when the deferral was recorded, without reading the chat."""
+    if not deferral_phrase(quote, wp) or not is_witness_timestamp(recorded_at):
+        return False
+    path = os.path.join(runtime_dir, "pilot-witness", session + ".jsonl")
+    latest = None
+    try:
+        with open(path, "rb") as stream:
+            for position, raw in enumerate(stream):
+                record = _parse_line(raw)
+                if not isinstance(record, dict) or record.get("session_id") != session:
+                    continue
+                timestamp = record.get("ts")
+                if is_witness_timestamp(timestamp) and timestamp <= recorded_at:
+                    if latest is None or timestamp >= latest[0]:
+                        latest = (timestamp, position, record)
+    except OSError:
+        return False
+    if latest is None:
+        return False
+    text = latest[2].get("text")
+    if not isinstance(text, str) or not matching_deferral_line(text, quote, wp):
+        return False
+    witness = hashlib.sha256(json.dumps(("codex", session, latest), sort_keys=True).encode()).hexdigest()
+    return reserve_deferral_witness(runtime_dir, witness, {"wp": wp, "fingerprint": fingerprint})
+
+
+def is_witness_timestamp(value):
+    return isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value) is not None
+
+
+def matching_deferral_line(text, quote, wp):
+    return any(deferral_phrase(line, wp) and quote_found(quote, [line]) for line in text.splitlines())
+
+
+def reserve_deferral_witness(runtime_dir, witness, expected):
+    used_path = cache_path(runtime_dir, "deferral-used-" + witness)
+    try:
+        os.makedirs(os.path.dirname(used_path), exist_ok=True)
+        with open(used_path, "x", encoding="utf-8") as stream:
+            json.dump(expected, stream)
+    except FileExistsError:
+        return read_json_object(used_path) == expected
+    except OSError:
+        return False
+    return True
+
+
 def quote_in_transcript(runtime_dir, session, transcript, quote, wp, fingerprint):
     """Bind one explicit human decision to one inbox snapshot, never to a later one."""
     if not deferral_phrase(quote, wp):
@@ -1116,23 +1170,12 @@ def quote_in_transcript(runtime_dir, session, transcript, quote, wp, fingerprint
     if latest is None:
         return False
     text = rs.message_text(latest[1])
-    if not any(
-        deferral_phrase(line, wp) and quote_found(quote, [line])
-        for line in text.splitlines()
-    ):
+    if not matching_deferral_line(text, quote, wp):
         return False
     witness = hashlib.sha256(
         json.dumps((session, transcript, latest), sort_keys=True).encode()
     ).hexdigest()
-    used_path = cache_path(runtime_dir, "deferral-used-" + witness)
-    try:
-        os.makedirs(os.path.dirname(used_path), exist_ok=True)
-        with open(used_path, "x", encoding="utf-8") as stream:
-            json.dump(expected, stream)
-    except FileExistsError:
-        if read_json_object(used_path) != expected:
-            return False
-    except OSError:
+    if not reserve_deferral_witness(runtime_dir, witness, expected):
         return False
     write_cache(grant_path, json.dumps({**expected, "witness": witness}))
     return True
@@ -1401,13 +1444,14 @@ def evaluate(opts, num):
     for copy in copies:
         if locally_accounted(copy, num, blocking, parser):
             return {"decision": "allow", "basis": "marked_in_session_copy", "notice": notice}
-    if opts.transcript is None:  # no conversation record to quote a deferral from
+    codex_witness = getattr(opts, "codex_witness", False)
+    if opts.transcript is None and not codex_witness:
         admitted, note = False, ""
     else:
         admitted, note = deferral_status(
             opts.runtime_dir, opts.session, opts.wp,
             lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking),
-            opts.transcript,
+            opts.transcript, codex_witness=codex_witness,
         )
     if admitted:
         return {"decision": "allow", "basis": "deferred_by_pilot", "notice": notice}

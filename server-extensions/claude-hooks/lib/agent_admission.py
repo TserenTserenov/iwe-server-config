@@ -16,7 +16,7 @@ the agent's own open session semaphore instead and never reads a transcript:
      conversation and WP (declare-intent.sh --ritual, not older than 72 h);
      the record is the agent's word, the same limit as for Claude;
   5. the inbox -> inbox_admission.evaluate on this very semaphore and its copy;
-     no deferral and no notices about ordinary mail in this version.
+     Codex can substantiate a deferral from its trusted pilot prompt record.
 
 The conversation id comes only from the hook input (Codex: thread id, matched to
 harness_session_id; Kimi: session_id, matched to kimi_conversation_id, which a
@@ -145,7 +145,7 @@ def stored_ritual(runtime_dir, conversation, wp, now):
     return agreed <= now and now - agreed <= RITUAL_MAX_AGE
 
 
-def inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked):
+def inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked, *, agent):
     """inbox_admission.evaluate on the bound semaphore: {"decision", "basis", "message"}."""
     gov = os.path.join(root, os.environ.get("IWE_GOVERNANCE_REPO") or "DS-my-strategy")
     copy = ia._field(lines, "governance_worktree") or ia._field(lines, "isolated_worktree")
@@ -154,11 +154,12 @@ def inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, bloc
         runtime_dir=runtime_dir, sessions_dir=sessions_dir, blocked=blocked,
         inbox_script=os.path.join(root, "scripts", "wp-inbox.sh"),
         semaphore_lines=lines, copies=[copy] if copy else [],
+        codex_witness=agent == "codex",
     )
     return ia.evaluate(opts, wp[3:])
 
 
-def recent_inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked):
+def recent_inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked, *, agent):
     """inbox_verdict, reusing for a minute an answer that did not refuse."""
     path = os.path.join(runtime_dir, f"agent-admission-inbox-{conversation}-{wp}.json")
     try:
@@ -175,11 +176,13 @@ def recent_inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, line
         ia.write_cache(path, json.dumps({"at": time.time(), "failed": failed}))
 
     try:
-        verdict = inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked)
+        verdict = inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, blocked, agent=agent)
     except Exception as exc:
         keep(type(exc).__name__)
         raise
-    if verdict.get("decision") == "allow":
+    # A deferral authorizes a particular mailbox snapshot. Check for urgent
+    # arrivals on every write while that deferral is the basis for admission.
+    if verdict.get("decision") == "allow" and verdict.get("basis") != "deferred_by_pilot":
         keep("")
     return verdict
 
@@ -230,7 +233,9 @@ def decide(call, agent, root, now):
         return refusal("ritual_" + verdict, f"Ритуал по {wp}: при открытии охранник решил «{verdict}». "
                        f"Покажи пилоту Ритуал и после его согласия запиши: {record}.", wp)
     try:
-        inbox = recent_inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, f"изменение ({tool})")
+        inbox = recent_inbox_verdict(
+            root, runtime_dir, sessions_dir, conversation, wp, lines, f"изменение ({tool})", agent=agent,
+        )
     except Exception as exc:  # logged with its WP; never a stop
         return {"outcome": "check_failed", "basis": type(exc).__name__, "wp": wp}
     if inbox.get("decision") != "allow":
