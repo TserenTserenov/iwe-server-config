@@ -216,6 +216,49 @@ expect_msg "frozen workspace root: hint no longer offers publish-only (WP-561 F6
 expect_msg "frozen governance repo: hint keeps the DS-my-strategy route" "$OTHER" "git add a.md" "IWE_FROZEN_CANONICAL_PATH=$OTHER" \
   "cd DS-my-strategy &&" "--close-path quick-close"
 
+# WP-592 F18 (21.12.2026): the hints above give Kimi a command that opens no session for it (no
+# --kimi-call, a relative script path, the agent left as a placeholder). Kimi gets the form that does,
+# with the command as the last words of the text; every other agent keeps the hint it had.
+# msg_of $1=cwd $2=command $3...=env assignments → the block message
+msg_of() {
+  local cwd="$1" cmd="$2"; shift 2
+  { jq -n --arg c "$cmd" --arg d "$cwd" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
+      | env "$@" bash "$HOOK" >/dev/null; } 2>&1
+}
+has() { # $1=desc $2=message $3=fixed substring it must have
+  if printf '%s' "$2" | grep -qF -- "$3"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $1 (no «$3» in: $2)"; fi
+}
+lacks() { # $1=desc $2=message $3=fixed substring it must not have
+  if printf '%s' "$2" | grep -qF -- "$3"; then FAIL=$((FAIL + 1)); echo "FAIL: $1 («$3» is in: $2)"; else PASS=$((PASS + 1)); fi
+}
+KIMI_CMD_STRATEGY="(cd $ROOT/DS-my-strategy && IWE_SESSION_ID=<номер запроса> bash $ROOT/scripts/session-guard.sh open --isolate --wp WP-N --agent kimi --task \"<задача>\" --kimi-call <тот же номер>)"
+for frozen in root strategy; do
+  if [ "$frozen" = root ]; then
+    KIMI_MSG=$(msg_of "$ROOT" "git add scripts/x.sh" IWE_AGENT=kimi)
+  else
+    KIMI_MSG=$(msg_of "$OTHER" "git add a.md" IWE_AGENT=kimi IWE_FROZEN_CANONICAL_PATH="$OTHER")
+  fi
+  has "kimi, frozen $frozen: the request number command" "$KIMI_MSG" "python3 -c 'import uuid; print(uuid.uuid4().hex)'"
+  has "kimi, frozen $frozen: the working open form" "$KIMI_MSG" "$KIMI_CMD_STRATEGY"
+  has "kimi, frozen $frozen: the command is the last text, nothing after it" "$KIMI_MSG" "--kimi-call <тот же номер>)"
+  case "$KIMI_MSG" in *"--kimi-call <тот же номер>)") PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "FAIL: kimi, frozen $frozen: text goes on after the command: $KIMI_MSG" ;; esac
+  has "kimi, frozen $frozen: round brackets in the task are named" "$KIMI_MSG" "без круглых скобок"
+  has "kimi, frozen $frozen: the number is single-use" "$KIMI_MSG" "номер одноразовый"
+  has "kimi, frozen $frozen: fallback for an old guard" "$KIMI_MSG" "неизвестный флаг: --kimi-call"
+  lacks "kimi, frozen $frozen: no placeholder agent" "$KIMI_MSG" "<агент>"
+  lacks "kimi, frozen $frozen: no relative script path" "$KIMI_MSG" "bash ../scripts"
+done
+has "kimi, frozen root: staging goes to a separate copy of the root" "$(msg_of "$ROOT" "git add scripts/x.sh" IWE_AGENT=kimi)" \
+  "git -C $ROOT worktree add $ROOT/.worktrees/<имя> -b <ветка> origin/main"
+lacks "kimi, frozen strategy: no root-copy advice" "$(msg_of "$OTHER" "git add a.md" IWE_AGENT=kimi IWE_FROZEN_CANONICAL_PATH="$OTHER")" "worktree add"
+has "kimi: the strategy folder comes from the setting" \
+  "$(msg_of "$ROOT" "git add scripts/x.sh" IWE_AGENT=kimi IWE_GOVERNANCE_REPO=DS-strategy)" "(cd $ROOT/DS-strategy && IWE_SESSION_ID="
+for agent in claude-code codex; do
+  lacks "$agent, frozen root: no Kimi flags" "$(msg_of "$ROOT" "git add scripts/x.sh" IWE_AGENT=$agent)" "--kimi-call"
+  has "$agent, frozen root: the hint it had" "$(msg_of "$ROOT" "git add scripts/x.sh" IWE_AGENT=$agent)" "Открой изолированную копию КОРНЯ"
+  has "$agent, frozen strategy: the hint it had" "$(msg_of "$OTHER" "git add a.md" IWE_AGENT=$agent IWE_FROZEN_CANONICAL_PATH="$OTHER")" "cd DS-my-strategy && bash ../scripts/session-guard.sh open --isolate --wp WP-N"
+done
+
 git -C "$OTHER" worktree remove --force "$MC_WT" 2>/dev/null
 git -C "$OTHER" worktree remove --force "$NESTED_MC_WT" 2>/dev/null
 git -C "$ROOT" worktree remove --force "$WT" 2>/dev/null

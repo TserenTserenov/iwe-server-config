@@ -377,7 +377,30 @@ cat >&2 <<EOF
 локально можно, коммитить и пушить нельзя (WP-7 Ф274). Чтобы закоммитить,
 откройте сессию на РП, к которому относится работа:
 
+EOF
+# WP-592 F18 (21.12.2026): the plain command below opens no session for Kimi: the admission check
+# knows a Kimi session only by --kimi-call, the receipt of that flag is bound to the folder of the
+# call (the guard moves into the strategy repository before it checks it) and --isolate needs
+# IWE_SESSION_ID. The form below is the one that opens a session (the admission refusal prints
+# the same one, .claude/hooks/lib/agent_admission.py); every other agent keeps the plain command.
+if [ "$AGENT" = kimi ]; then
+  cat >&2 <<EOF
+Откройте её сами, пилоту команду не показывайте: два отдельных вызова Shell подряд.
+Шаг 1, номер запроса:
+  python3 -c 'import uuid; print(uuid.uuid4().hex)'
+Шаг 2, открытие ровно в этой форме (номер из шага 1 подставьте в оба места; текст задачи одной
+строкой без круглых скобок, обратных кавычек и \$(...)):
+  (cd ${IWE_ROOT}/${IWE_GOVERNANCE_REPO:-DS-my-strategy} && IWE_SESSION_ID=<номер запроса> bash ${IWE_ROOT}/scripts/session-guard.sh open --isolate --wp WP-N --agent kimi --task "<задача>" --kimi-call <тот же номер>)
+Номер одноразовый: после неудачи возьмите новый для --kimi-call, а IWE_SESSION_ID оставьте
+прежним, если копия уже создана. Ответ «неизвестный флаг: --kimi-call» значит, что охранник
+старой версии: повторите команду без этого флага.
+EOF
+else
+  cat >&2 <<EOF
   bash "\${IWE_SCRIPTS:-\$HOME/IWE/scripts}/session-guard.sh" open --wp WP-N --task "..." --agent ${AGENT}
+EOF
+fi
+cat >&2 <<EOF
 
 WP-N — РП, который уже обсуждался в этой сессии, или новый РП по фильтру
 входа (S-47). Зонтичный РП техдолга — только для работы, которая и есть

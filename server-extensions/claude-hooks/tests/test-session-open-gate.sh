@@ -501,5 +501,43 @@ expect "# inside a word after ssh (comment for a parser, not for bash): blocked"
 expect "options after the host (ProxyCommand): blocked" 2 "ssh tsekh-1 -o ProxyCommand=\"sh -c 'true; git commit -m x'\" true"
 expect "anything after the quoted remote command: blocked" 2 "ssh tsekh-1 'true' ; git commit -m x"
 
+# WP-592 F18 (21.12.2026): the text of the refusal. The plain `session-guard.sh open ...` opens no
+# session for Kimi (the admission check knows a Kimi session only by --kimi-call, the receipt of that
+# flag is bound to the folder of the call, --isolate needs IWE_SESSION_ID), so Kimi gets the working
+# form; every other agent keeps the plain command.
+rm -f "$SESSION_DIR"/kimi-* "$SESSION_DIR"/claude-code-*
+refusal_text() { # $1 = agent, rest = env assignments → stderr of the hook on `git commit -m x`
+  local agent="$1"; shift
+  { printf '{"tool_name":"Bash","tool_input":{"command":"git commit -m x"},"session_id":"%s"}' "$SID" \
+      | env "$@" CLAUDE_CODE_SESSION_ID= IWE_AGENT="$agent" IWE_ROOT="$TMP_ROOT" bash "$HOOK" >/dev/null; } 2>&1
+}
+expect_text() { # $1 = описание, $2 = текст, $3 = подстрока (фиксированная строка)
+  if printf '%s\n' "$2" | grep -qF -- "$3"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $1 (нет «$3»)"; fi
+}
+expect_no_text() { # $1 = описание, $2 = текст, $3 = подстрока, которой быть не должно
+  if printf '%s\n' "$2" | grep -qF -- "$3"; then FAIL=$((FAIL+1)); echo "FAIL: $1 (есть «$3»)"; else PASS=$((PASS+1)); fi
+}
+KIMI_TEXT=$(refusal_text kimi NOOP=1)
+expect_text "kimi refusal: the request number command" "$KIMI_TEXT" "python3 -c 'import uuid; print(uuid.uuid4().hex)'"
+expect_text "kimi refusal: cd into the strategy folder, session id inline" "$KIMI_TEXT" \
+  "  (cd $TMP_ROOT/DS-my-strategy && IWE_SESSION_ID=<номер запроса> bash $TMP_ROOT/scripts/session-guard.sh open --isolate --wp WP-N --agent kimi --task \"<задача>\" --kimi-call <тот же номер>)"
+expect_text "kimi refusal: round brackets in the task are named" "$KIMI_TEXT" "без круглых скобок"
+expect_text "kimi refusal: the number is single-use" "$KIMI_TEXT" "Номер одноразовый"
+expect_text "kimi refusal: fallback for an old guard" "$KIMI_TEXT" "неизвестный флаг: --kimi-call"
+expect_no_text "kimi refusal: no plain command with a variable path" "$KIMI_TEXT" 'IWE_SCRIPTS'
+expect_no_text "kimi refusal: no \$HOME in a command" "$KIMI_TEXT" '$HOME'
+expect_text "kimi refusal: the common part stays" "$KIMI_TEXT" "WP-N — РП, который уже обсуждался"
+KIMI_OTHER_TEXT=$(refusal_text kimi IWE_GOVERNANCE_REPO=DS-strategy)
+expect_text "kimi refusal: strategy folder from the setting" "$KIMI_OTHER_TEXT" "(cd $TMP_ROOT/DS-strategy && IWE_SESSION_ID="
+CLAUDE_TEXT=$(refusal_text claude-code NOOP=1)
+expect_text "claude refusal: plain command stays" "$CLAUDE_TEXT" \
+  '  bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh" open --wp WP-N --task "..." --agent claude-code'
+expect_no_text "claude refusal: no Kimi flags" "$CLAUDE_TEXT" '--kimi-call'
+expect_text "claude refusal: the common part stays" "$CLAUDE_TEXT" "WP-N — РП, который уже обсуждался"
+CODEX_TEXT=$(refusal_text codex NOOP=1)
+expect_text "codex refusal: plain command stays" "$CODEX_TEXT" \
+  '  bash "${IWE_SCRIPTS:-$HOME/IWE/scripts}/session-guard.sh" open --wp WP-N --task "..." --agent codex'
+expect_no_text "codex refusal: no Kimi flags" "$CODEX_TEXT" '--kimi-call'
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

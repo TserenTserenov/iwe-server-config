@@ -15,6 +15,7 @@ Run: python3 .claude/hooks/tests/test_kimi_open_instructions.py
 """
 import datetime as dt
 import itertools
+import json
 import os
 import re
 import subprocess
@@ -168,6 +169,28 @@ class Installation(unittest.TestCase):
                    .replace("WP-N", "WP-170").replace("<задача>", "t"))
         return template, command
 
+    def hook_refusal(self, hook, payload, **env):
+        """The text of a guard (a bash hook of the checkout) that blocks Kimi's call."""
+        run = subprocess.run(["bash", str(ROOT / ".claude" / "hooks" / hook)], input=json.dumps(payload),
+                             env=dict(os.environ, IWE_AGENT="kimi", CLAUDE_CODE_SESSION_ID="", **env),
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        return run.stderr
+
+    def accept_printed_command(self, text):
+        """The open command a guard prints works: placeholders filled, the checkout turned into the temporary
+        installation, then the real admission check and the receipt."""
+        found = re.findall(r"\(cd [^\n]*?--kimi-call <тот же номер>\)", text)
+        self.assertTrue(found, f"the refusal prints no open command: {text}")
+        request = self.new_request()
+        command = (found[-1].replace(str(ROOT), str(self.root)).replace("<номер запроса>", request)
+                   .replace("<тот же номер>", request).replace("WP-N", "WP-170").replace("<задача>", "t"))
+        self.assertRegex(command, self.working_shape)
+        self.accepted_end_to_end(command, request)
+        # nothing is glued to the command: a copy with a full stop or a word after it is refused
+        tail = text[text.rindex(found[-1]) + len(found[-1]):]
+        self.assertTrue(tail == "" or tail.startswith("\n"), f"text glued to the command: {tail!r}")
+
     def preflight_refusal(self):
         env = dict(os.environ, IWE_SCRIPTS=str(self.root / "scripts"))
         run = subprocess.run(["bash", str(ROOT / "scripts" / "kimi-standalone-preflight.sh"), "--wp", "WP-170"],
@@ -311,6 +334,24 @@ class HintsTest(Installation):
         command = hint.replace("<request id>", request).replace('"..."', '"t"')
         self.assertRegex(command, self.working_shape)
         self.accepted_end_to_end(command, request)
+
+    def test_the_commit_gate_hint_is_the_working_form(self):
+        stderr = self.hook_refusal(
+            "session-open-gate.sh",
+            {"tool_name": "Shell", "tool_input": {"command": "git commit -m x"}, "session_id": KIMI_ID},
+            IWE_ROOT=str(self.root))
+        self.assertIn(aa.REQUEST_ID_COMMAND, stderr)
+        self.accept_printed_command(stderr)
+
+    def test_the_frozen_staging_hint_is_the_working_form(self):
+        repo = self.root / self.governance
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        stderr = self.hook_refusal(
+            "destructive-guard.sh",
+            {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git add a.md"}},
+            IWE_FROZEN_CANONICAL_PATH=str(repo))
+        self.assertIn(aa.REQUEST_ID_COMMAND, stderr)
+        self.accept_printed_command(stderr)
 
     def test_round_brackets_in_the_task_are_refused_and_the_hints_say_so(self):
         refused = self.decide(self.open_command(task="Продолжение РП-245 (пир-сессия)"))

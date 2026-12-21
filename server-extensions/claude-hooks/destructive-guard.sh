@@ -1925,6 +1925,19 @@ if printf '%s' "$CMD_EXEC" | grep -q 'git' \
         else
           FROZEN_HINT="Открой изолированную копию ((cd DS-my-strategy && bash ../scripts/session-guard.sh open --isolate --wp WP-N …)) и стейдж там; для чужого репозитория — git -C <путь> add."
         fi
+        # WP-592 F18 (21.12.2026): both hints above give Kimi a command that opens no session for it
+        # (no --kimi-call, a relative script path, the agent left as a placeholder). The admission check
+        # knows a Kimi session only by --kimi-call, the receipt of that flag is bound to the folder of
+        # the call and --isolate needs IWE_SESSION_ID: the form below is the one that opens a session.
+        # The command stays the last words of the text, nothing glued to it. Files of the root are
+        # staged in a separate copy of the root made with `git worktree add` (the guard's own advice).
+        if [ "${IWE_AGENT:-}" = kimi ]; then
+          KIMI_ROOT_COPY=""
+          if [ "$FROZEN_CHECKOUT" = "$WORKSPACE_ROOT" ]; then
+            KIMI_ROOT_COPY="Файлы корня стейдж в отдельной копии корня: git -C ${WORKSPACE_ROOT} worktree add ${WORKSPACE_ROOT}/.worktrees/<имя> -b <ветка> origin/main, затем git -C <путь копии> add …; сессия РП при этом должна быть открыта. "
+          fi
+          FROZEN_HINT="Сессию РП открой сам, пилоту команду не показывай. ${KIMI_ROOT_COPY}Номер запроса подставь в оба места; текст задачи одной строкой без круглых скобок, обратных кавычек и \$(...); номер одноразовый: после неудачи возьми новый для --kimi-call, а IWE_SESSION_ID оставь прежним; ответ «неизвестный флаг: --kimi-call» значит охранник старой версии, повтори без этого флага. Шаг 1, номер запроса отдельным вызовом: python3 -c 'import uuid; print(uuid.uuid4().hex)' Шаг 2, открытие отдельным вызовом ровно в этой форме: (cd ${WORKSPACE_ROOT}/${IWE_GOVERNANCE_REPO:-DS-my-strategy} && IWE_SESSION_ID=<номер запроса> bash ${WORKSPACE_ROOT}/scripts/session-guard.sh open --isolate --wp WP-N --agent kimi --task \"<задача>\" --kimi-call <тот же номер>)"
+        fi
         block "git add / git restore --staged в замороженном каноне ($FROZEN_CHECKOUT) запрещён: индекс общий, чужой коммит заберёт твои файлы. $FROZEN_HINT"
         ;;
       *)
