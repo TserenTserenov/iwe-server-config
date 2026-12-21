@@ -23,7 +23,7 @@ parity criteria agreed there, the same way for every agent (Claude included):
    counted from their own calls only: a forked subagent log replays the parent's
    history, which is left out.
 
-4. «Long choice» episodes of rule AR.345 (WP-592 И-42, pilot 21.12.2026: a week of recording
+4. «Long choice» episodes of rule AR.351 (WP-592 И-42, pilot 21.12.2026: a week of recording
    before any live hint): the pilot disputed an agent recommendation in two consecutive messages.
    Counted over the conversation logs of all three agents by scripts/long_choice_count.py; an
    observation for manual marking, not a mechanism.

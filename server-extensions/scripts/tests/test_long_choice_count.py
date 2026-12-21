@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Long-choice count (AR.345, WP-592 И-42) on synthetic conversations of Claude, Codex and Kimi.
+"""Long-choice count (AR.351, WP-592 И-42) on synthetic conversations of Claude, Codex and Kimi.
 
 The log shapes follow the real files of 21.12.2026: Claude transcripts (entrypoint, queued_command
 attachments, compact summaries, AskUserQuestion results), Codex rollouts (first session_meta decides,
