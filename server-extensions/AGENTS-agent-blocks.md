@@ -54,11 +54,11 @@
 
 Общий порог тишины 180 секунд задаёт Agent Core. Для Kimi: `run_in_background=true` — без `TaskOutput(block=true)`; whisper — только через `scripts/kimi-whisper-safe.sh`.
 
-**Standalone-сессия:** в новой беседе открой её сам, пилоту команду не показывай. Номер запроса отдельным вызовом: `python3 -c 'import uuid; print(uuid.uuid4().hex)'`. Открытие вторым вызовом строго так: `(cd /Users/<имя>/IWE/DS-my-strategy && IWE_SESSION_ID=<номер> bash /Users/<имя>/IWE/scripts/session-guard.sh open --isolate --wp WP-N --task "…" --agent kimi --kimi-call <номер>)`; текст задачи одной строкой без круглых скобок и обратных кавычек. Общая команда ядра у Kimi не срабатывает; проверка, повторы, пир-режим, Ритуал → навык `session-open`. Закрытие текстом (`session-guard.sh close --agent kimi`, ORZ + agent_status idle); `declare-intent.sh` с `--kimi-call` и новым номером.
+**Standalone-сессия:** в новой беседе открой её сам, пилоту команду не показывай. Номер запроса отдельным вызовом: `python3 -c 'import uuid; print(uuid.uuid4().hex)'`. Открытие вторым вызовом строго так: `(cd /Users/<имя>/IWE/DS-my-strategy && IWE_SESSION_ID=<номер> bash /Users/<имя>/IWE/scripts/session-guard.sh open --isolate --wp WP-N --task "…" --agent kimi --kimi-call <номер>)` (на Linux `/home/<имя>/IWE`); текст задачи одной строкой без круглых скобок и обратных кавычек. Общая команда ядра у Kimi не срабатывает; проверка, повторы, пир-режим, Ритуал → навык `session-open`. Закрытие текстом (`session-guard.sh close --agent kimi`, ORZ + agent_status idle); `declare-intent.sh` с `--kimi-call` и новым номером.
 
 **Новая задача после служебного протокола** (РП-561 Ф51): служебный семафор покрывает только протокол; для новой задачи открой обычную сессию (форма выше) до первого коммита, до этого: чтение, inventory и обратимые локальные проверки (`memory/protocol-open.md` п. 2d).
 
-Полный текст (таблица типов операций, watchdog, whisper-gate, абрупт-завершение) → `memory/reference/kimi-session-protocol.md`.
+Полный текст → `memory/reference/kimi-session-protocol.md`.
 
 ## Self-check после peer-сессии
 
