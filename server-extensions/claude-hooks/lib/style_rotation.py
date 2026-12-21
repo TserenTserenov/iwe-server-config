@@ -46,8 +46,9 @@ PRIORITY_PERIOD = 3
 DEFAULT_PERIOD = 12
 # A line that starts a new rule or section: heading, "N. **...", "**Label:**", "- **A1 ...".
 RULE_START = re.compile(r"^(#{1,4} |\d+\. \*\*|\*\*|- \*\*)")
-# Priority is decided by the rule's own title, not by mentions inside examples.
-PRIORITY_LABEL = re.compile(r"^(«Дальше:»|Онтологическая чистота)")
+# Priority is decided by the rule's own title, not by mentions inside examples. The pack
+# titled rule 6 «Строка «Дальше:» …» for a while (21.12.2026), so both forms count.
+PRIORITY_LABEL = re.compile(r"^((?:Строка )?«Дальше:»|Онтологическая чистота)")
 LABEL = re.compile(r"^(?:#{1,4} |\d+\. |- )?\**([^*\n]{1,60})")
 
 

@@ -18,7 +18,7 @@ can tell "no signal" from "detector found nothing to say" by line count:
                                (added 24.11.2026, pilot permission, journal mode).
   A12_NEXT_NO_WHO              the line does not start with "вы" or "я": rule 6 has
                                two forms only, whose move it is (pilot 12.12.2026;
-                               done work is "вы: решить, что дальше - … выполнено").
+                               done work is "вы: решить, что дальше: … выполнено").
 
 The former A12_NEXT_NO_PILOT_ADDRESSEE signal was removed in РП-605 Ф6
 (23.10.2026). Since 12.12.2026 every line starts with «вы» or «я»

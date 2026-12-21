@@ -100,7 +100,7 @@ def generate_next_block(
     if verdict in {"completed", "text_only"}:
         if state["scope"] != "complete" or open_conditions:
             raise ValueError("whole request is not proven complete")
-        return "Дальше: вы: решить, что дальше - объём поручения выполнен, доступных действий не осталось."
+        return "Дальше: вы: решить, что дальше: объём поручения выполнен, доступных действий не осталось."
 
     if state["scope"] != "open":
         raise ValueError("unfinished outcome conflicts with complete scope")
@@ -137,8 +137,8 @@ def generate_next_block(
             raise ValueError("concrete external dependency required")
         detail = _description(dependency.get("description"))
         if verdict == "waiting":
-            return f"Дальше: вы: ответить - поручение ждёт {detail}; после этого я продолжу его."
-        return f"Дальше: вы: снять блокер - нужно {detail}; после этого я продолжу поручение."
+            return f"Дальше: вы: ответить (поручение ждёт {detail}), после этого я продолжу его."
+        return f"Дальше: вы: снять блокер (нужно {detail}), после этого я продолжу поручение."
 
     raise ValueError("review does not authorize a final next block")
 

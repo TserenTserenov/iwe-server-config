@@ -80,13 +80,13 @@ class SplitRules(unittest.TestCase):
             "Documents: Each section in `<details><summary><b>Title</b></summary>`.",
             "A4. Pre-flight: will the pilot decide from this phrase?",
             "A1 (path as subject): ❌ «file.md now has five rules.»; ✅ «Added five rules (file.md).»",
-            "Term table For newcomers: Instead - Write; commit - save; push - send "
+            "Term table For newcomers: Instead: Write; commit: save; push: send "
             "If they use the term themselves, use it.",
         ])
 
     def test_meta_fence_and_mapping_table_are_not_rules(self):
         joined = " ".join(self.rules)
-        for absent in ("Для кого", "Not a rule", "R1 - A4"):
+        for absent in ("Для кого", "Not a rule", "R1: A4"):
             self.assertNotIn(absent, joined)
 
 

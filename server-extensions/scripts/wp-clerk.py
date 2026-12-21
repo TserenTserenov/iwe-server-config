@@ -46,7 +46,7 @@ REQUIRED = ("version", "wp", "session", "baseline", "phases", "journal", "next_s
             "carried", "items", "learned", "budget_add")
 REQUIRED_SINCE_V2 = ("pilot_line",)
 PILOT_LINE_PREFIX = "Дальше:"
-# Rule 6 of the pilot style pack: done work is «вы: решить, что дальше - …»; it asks no choice.
+# Rule 6 of the pilot style pack: done work is «вы: решить, что дальше: …»; it asks no choice.
 DONE_WORK_RE = re.compile(r"^вы\s*:\s*решить,\s*что\s+дальше\b", re.IGNORECASE)
 PILOT_MOVE_RE = re.compile(r"^вы\b", re.IGNORECASE)
 OUTCOMES = {"open", "wait", "pilot", "done", "dropped"}

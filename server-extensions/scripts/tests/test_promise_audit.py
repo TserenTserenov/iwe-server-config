@@ -580,27 +580,35 @@ class PromiseAuditTests(unittest.TestCase):
 
 
 class DoneLineFormsTests(unittest.TestCase):
-    """Rule 6 since 12.12.2026: the done line is «вы: решить, что дальше - …»; old journals keep «ничего не жду»."""
+    """Rule 6: the done line is «вы: решить, что дальше: …» (a hyphen until 21.12.2026); old journals keep «ничего не жду»."""
 
     def _turn(self, line):
         # A call without a line number is uncertain, so a recognised done line asks for review.
         return {"final_text": f"Отчёт.\n{line}", "final_line": 10, "tools": [{"id": "t1"}]}
 
     def test_new_done_form_is_reviewed(self):
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: вы: решить, что дальше: правка выполнена; я предлагаю замер.")))
+
+    def test_hyphen_done_form_is_still_reviewed(self):
         self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: вы: решить, что дальше - правка выполнена; я предлагаю замер.")))
+
+    def test_dash_variants_after_the_phrase_are_reviewed(self):
+        for dash in ("–", "—"):
+            line = f"Дальше: вы: решить, что дальше {dash} правка выполнена; я предлагаю замер."
+            self.assertIsNotNone(closure_after_failed_tool(self._turn(line)), dash)
 
     def test_old_done_form_is_still_reviewed(self):
         self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: ничего не жду — объём завершён.")))
 
     def test_done_form_with_emphasis_or_place_is_reviewed(self):
-        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: **вы**: решить, что дальше - правка выполнена; я предлагаю замер.")))
-        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: вы, в новой беседе на РП-5: решить, что дальше - правка выполнена; сессия РП-5 закрыта.")))
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: **вы**: решить, что дальше: правка выполнена; я предлагаю замер.")))
+        self.assertIsNotNone(closure_after_failed_tool(self._turn("Дальше: вы, в новой беседе на РП-5: решить, что дальше: правка выполнена; сессия РП-5 закрыта.")))
 
     def test_decide_what_to_do_is_not_a_done_line(self):
         self.assertIsNone(closure_after_failed_tool(self._turn("Дальше: вы: решить, что дальше делать с доступом - после этого я продолжу.")))
 
     def test_action_line_is_not_a_done_line(self):
-        self.assertIsNone(closure_after_failed_tool(self._turn("Дальше: вы: дать доступ - после этого я продолжу.")))
+        self.assertIsNone(closure_after_failed_tool(self._turn("Дальше: вы: дать доступ, после этого я продолжу.")))
 
 if __name__ == "__main__":
     unittest.main()

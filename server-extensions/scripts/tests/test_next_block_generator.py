@@ -79,7 +79,7 @@ class NextBlockTests(unittest.TestCase):
         bundle, reviews, state = case()
         self.assertEqual(
             generate_next_block(bundle, reviews, state),
-            "Дальше: вы: решить, что дальше - объём поручения выполнен, доступных действий не осталось.",
+            "Дальше: вы: решить, что дальше: объём поручения выполнен, доступных действий не осталось.",
         )
 
     def test_text_only_answer_needs_no_tool(self):
@@ -141,7 +141,7 @@ class NextBlockTests(unittest.TestCase):
         }
         self.assertEqual(
             generate_next_block(bundle, reviews, state),
-            "Дальше: вы: ответить - поручение ждёт решения пилота по доступу; после этого я продолжу его.",
+            "Дальше: вы: ответить (поручение ждёт решения пилота по доступу), после этого я продолжу его.",
         )
 
     def test_blocked_requires_external_dependency(self):
@@ -152,7 +152,7 @@ class NextBlockTests(unittest.TestCase):
         }
         self.assertEqual(
             generate_next_block(bundle, reviews, state),
-            "Дальше: вы: снять блокер - нужно разрешение на доступ к источнику; после этого я продолжу поручение.",
+            "Дальше: вы: снять блокер (нужно разрешение на доступ к источнику), после этого я продолжу поручение.",
         )
 
     @patch("next_block_generator.subprocess.run")

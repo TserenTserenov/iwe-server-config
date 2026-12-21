@@ -39,7 +39,7 @@ PACK_FILE = "PACK-digital-platform/pack/digital-platform/02-domain-entities/comm
 PACK_CLAUSES = {
     "6.1 one line per turn": "**6.1 Одна строка на ход.**",
     "6.2 whose move": "**6.2 Два варианта: «вы» или «я».**",
-    "6.3 place": "**6.3 Где - только если не этот чат.**",
+    "6.3 place": "**6.3 Где: только если не этот чат.**",
     "6.5 closed session": "**6.5 Закрытая сессия.**",
 }
 # Phrases that prove the hook delivered the rule and the ontology rule.

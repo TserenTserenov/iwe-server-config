@@ -18,6 +18,9 @@ from platform_limits import HOOK_CONTEXT_HARD_CAP, PLATFORM_HOOK_CONTEXT_CHAR_LI
 PACK_DISPATCHER = os.path.expanduser(
     "~/IWE/PACK-rhetoric/pack/language-style/registry/dispatcher.py"
 )
+SNAPSHOT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "styles", "s0-core.md"
+)
 
 
 def synthetic_style():
@@ -86,6 +89,22 @@ class PartsTest(unittest.TestCase):
         if text is None:
             self.skipTest("PACK-rhetoric dispatcher not available")
         self.check_text(text)
+
+    def test_real_snapshot_keeps_rules_6_and_8_frequent(self):
+        # Rule titles come from the pack. On 21.12.2026 the title «Строка «Дальше:» …» moved
+        # rule 6 from every 3rd to every 12th turn unnoticed; the snapshot in this repository
+        # is the real text, so a renamed title fails here.
+        with open(SNAPSHOT, encoding="utf-8") as snapshot:
+            parts, periods = self.check_text(snapshot.read())
+        for marker in ("**6.1 Одна строка на ход.**", "Онтологическая чистота: не смешивать роды"):
+            found = [period for part, period in zip(parts, periods) if marker in part]
+            self.assertTrue(found, marker)
+            self.assertEqual(set(found), {sr.PRIORITY_PERIOD}, marker)
+
+    def test_next_rule_title_with_and_without_noun_is_priority(self):
+        for title in ("«Дальше:» называет, чей ход", "Строка «Дальше:» называет, чей ход"):
+            _, periods = sr.make_parts_with_periods(f"6. **{title}.** текст\n")
+            self.assertEqual(periods, [sr.PRIORITY_PERIOD], title)
 
 
 class ScheduleTest(unittest.TestCase):

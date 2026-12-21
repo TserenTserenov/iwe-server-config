@@ -54,7 +54,8 @@ def clean(text: str) -> str:
 
 def table_row(line: str) -> str:
     cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-    return " - ".join(cell for cell in cells if cell)
+    # A colon, not a spaced hyphen: base style rule 5 forbids a hyphen standing for a dash.
+    return ": ".join(cell for cell in cells if cell)
 
 
 def join_lines(lines: list) -> str:
