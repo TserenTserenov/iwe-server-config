@@ -371,6 +371,18 @@ wp: WP-7
         self.assertIn("close_publish_proof=manual-abandon-attestation/v1",
                       result.stdout + result.stderr)
 
+    def test_attestation_cleanup_allows_rewritten_source_history(self) -> None:
+        self.prepare_standard()
+        git(self.repo, "reset", "--hard", "origin/main")
+        command = (
+            "source <(sed -n '/^_manual_abandon_cleanup_has_publish_proof()/,/^}/p' \"$1\"); "
+            "source <(sed -n '/^_range_commits_have_publish_proof()/,/^}/p' \"$1\"); "
+            "_manual_abandon_cleanup_has_publish_proof \"$2\" \"$3\""
+        )
+        result = subprocess.run(["bash", "-c", command, "bash", str(GUARD), str(self.repo),
+                                 self.source], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class EmptyPreparedReleaseTest(RecoveryFixture):
     """WP-484 F363 (case WP-616, 11.12): a PREPARED close with no source commits.

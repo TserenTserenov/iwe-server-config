@@ -9293,7 +9293,7 @@ _manual_abandon_cleanup_has_publish_proof() {  # <worktree> <attested source hea
   [ -n "$source_head" ] || return 1
   [ -z "$(git -C "$worktree" status --porcelain=v1 --untracked-files=all 2>/dev/null)" ] \
     || return 1
-  git -C "$worktree" merge-base --is-ancestor "$source_head" HEAD 2>/dev/null \
+  git -C "$worktree" cat-file -e "$source_head^{commit}" 2>/dev/null \
     || return 1
   timeout 10 git -C "$worktree" fetch --quiet origin \
     '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null \
