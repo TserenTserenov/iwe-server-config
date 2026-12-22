@@ -268,10 +268,11 @@ iwe_repo_dirs() {
 REINDEX_STATE_DIR="${IWE_REINDEX_STATE_DIR:-$WORKSPACE_DIR/.iwe-runtime/reindex-state}"
 
 # WP-581 (2026-12-15): clones kept only to be indexed: the English template iwesys/IWE and
-# the English edition of the ecosystem pack, aisystant/PACK-ecosystem.
+# the English editions of the ecosystem and personal packs, aisystant/PACK-ecosystem and
+# aisystant/PACK-personal (the Russian PACK-personal-index is no longer a knowledge source).
 # Nobody works in them, so nothing else pulls them: Day Close fast-forwards each one before the
 # reindex looks for changes. Space-separated paths; override with IWE_INDEX_ONLY_CLONES.
-INDEX_ONLY_CLONES="${IWE_INDEX_ONLY_CLONES:-$WORKSPACE_DIR/IWE-index $WORKSPACE_DIR/PACK-ecosystem-index}"
+INDEX_ONLY_CLONES="${IWE_INDEX_ONLY_CLONES:-$WORKSPACE_DIR/IWE-index $WORKSPACE_DIR/PACK-ecosystem-index $WORKSPACE_DIR/PACK-personal-en-index}"
 
 refresh_index_only_clones() {
   local clone
