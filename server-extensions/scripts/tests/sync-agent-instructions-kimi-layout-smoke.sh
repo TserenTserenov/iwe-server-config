@@ -4,6 +4,7 @@
 set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/sync-agent-instructions.sh"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
@@ -35,6 +36,8 @@ Bootstrap body: `awk '/^<!-- AGENT-BLOCKS-START -->$/{f=1;next} f' AGENTS.md`, l
 ## Tail section
 
 Tail body.
+
+Контрольное слово для Kimi: тест.
 <!-- AGENT-SPECIFIC-END -->
 EOF
 }
@@ -69,10 +72,23 @@ cmp -s "$R/first" "$R/AGENTS.md" || fail "second build differs from the first"
 run "$R" --check >/dev/null 2>&1 || fail "check right after the build reports drift"
 
 # 2. The tail command Kimi is told to run returns the tail ending with the end marker.
-out=$(awk '/^<!-- AGENT-BLOCKS-START -->$/{f=1;next} f{print;n++} END{exit !n}' "$R/AGENTS.md") || fail "tail command failed"
+# The command is the one in AGENTS-agent-blocks.md, not a copy that could drift from it.
+TAIL_AWK='/^<!-- AGENT-BLOCKS-START -->$/{f=1;next} f&&!/^Контрольное/{print;n++} END{exit !n}'
+grep -qF "awk '$TAIL_AWK'" "$REPO/AGENTS-agent-blocks.md" || fail "tail command differs from AGENTS-agent-blocks.md"
+out=$(awk "$TAIL_AWK" "$R/AGENTS.md") || fail "tail command failed"
 printf '%s\n' "$out" | grep -q '^## Tail section$' || fail "tail lacks the agent section"
 printf '%s\n' "$out" | grep -q 'Bootstrap body' && fail "tail repeats the bootstrap"
 [ "$(printf '%s\n' "$out" | tail -1)" = '<!-- AGENT-BLOCKS-END -->' ] || fail "tail does not end with the end marker"
+# Kimi learns the control word only from a file it sees whole: a word printed here would
+# survive a compaction in the summary and skip the tail on the repeat (WP-592 F19).
+printf '%s\n' "$out" | grep -q '^Контрольное' && fail "tail prints the control word line"
+
+# 2c. The same command on the real AGENTS.md: the tail ends with the end marker and
+# leaves out the control word line the file does have.
+grep -q '^Контрольное слово для Kimi: ' "$REPO/AGENTS.md" || fail "real AGENTS.md: no control word line"
+real=$(awk "$TAIL_AWK" "$REPO/AGENTS.md") || fail "real AGENTS.md: tail command failed"
+[ "$(printf '%s\n' "$real" | tail -1)" = '<!-- AGENT-BLOCKS-END -->' ] || fail "real AGENTS.md: tail does not end with the end marker"
+printf '%s\n' "$real" | grep -q '^Контрольное' && fail "real AGENTS.md: tail prints the control word line"
 
 # 2b. Check and dry-run leave nothing behind in the root.
 run "$R" --check >/dev/null 2>&1; run "$R" >/dev/null 2>&1
@@ -120,13 +136,29 @@ grep -q 'Tail section' "$I/err" || fail "long first agent section: error does no
 
 # 5c. Kimi CLI puts a source note ("<!-- From: <path> -->") before the file and counts it
 # against the budget: a tail marker ending in the bytes the note takes is refused (WP-592 F19).
+tail_marker_end() {
+  python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); m=b"\n<!-- AGENT-BLOCKS-START -->\n"; print(d.index(m)+len(m))' "$1"
+}
 N="$TMP/note"; make_root "$N" 100
 run "$N" --force >/dev/null 2>&1
-end=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); m=b"\n<!-- AGENT-BLOCKS-START -->\n"; print(d.index(m)+len(m))' "$N/AGENTS.md")
+end=$(tail_marker_end "$N/AGENTS.md")
 make_root "$N" $((100 + 32768 - 10 - end))
 run "$N" --force >/dev/null 2>"$N/err"; rc=$?
 [ "$rc" = 4 ] || fail "source note: tail marker 10 bytes under 32768, exit $rc, expected 4"
 grep -q 'AGENT-BLOCKS-START' "$N/err" || fail "source note: error does not name the tail marker"
+
+# 5d. The edge: the tail marker may end on the last byte kept for Kimi (the budget less the
+# note for this path and the 128-byte reserve for longer paths), not one byte later.
+E="$TMP/edge"; make_root "$E" 100
+run "$E" --force >/dev/null 2>&1
+end=$(tail_marker_end "$E/AGENTS.md")
+edge=$(python3 -c 'import os, sys; print(32768 - len(f"<!-- From: {os.path.abspath(sys.argv[1])} -->\n".encode()) - 128)' "$E/AGENTS.md")
+make_root "$E" $((100 + edge - end))
+run "$E" --force >/dev/null 2>"$E/err" || fail "edge: tail marker ending on byte $edge refused: $(cat "$E/err")"
+[ "$(tail_marker_end "$E/AGENTS.md")" = "$edge" ] || fail "edge: tail marker does not end on byte $edge"
+make_root "$E" $((100 + edge - end + 1))
+run "$E" --force >/dev/null 2>"$E/err"; rc=$?
+[ "$rc" = 4 ] || fail "edge: tail marker one byte past byte $edge, exit $rc, expected 4"
 
 # 6. A large file within coverage only warns and names the cut section.
 L="$TMP/large"; make_root "$L" 30000

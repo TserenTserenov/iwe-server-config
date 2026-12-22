@@ -16,7 +16,8 @@
 # it tells Kimi to load the InfoCore and to read the cut tail from the
 # AGENT-BLOCKS-START marker on. The build fails (exit 4, AGENTS.md untouched) when
 # the bootstrap or that marker would end past the 32 KiB budget, less the source note
-# Kimi puts before the file and counts against it; a larger file only
+# Kimi puts before the file and counts against it and a reserve for the longer notes
+# of other hosts and worktrees (PATH_RESERVE below); a larger file only
 # warns on stderr and names the sections Kimi does not see.
 #
 # Источники (в $IWE_ROOT, default $HOME/IWE):
@@ -161,7 +162,11 @@ data = open(sys.argv[1], "rb").read()
 # Kimi CLI 1.43 puts "<!-- From: <path> -->" before the file and counts it against the
 # budget (WP-592 F19); the note grows with the path, about 50 bytes for ~/IWE/AGENTS.md.
 note = f"<!-- From: {os.path.abspath(sys.argv[3])} -->\n".encode()
-budget = int(sys.argv[2]) - len(note)
+visible = int(sys.argv[2]) - len(note)
+# The note is measured for this build's path only; an isolated worktree path is about
+# 60 bytes longer, so the coverage checks keep PATH_RESERVE bytes free for longer paths.
+PATH_RESERVE = 128
+budget = visible - PATH_RESERVE
 
 # Whole lines with their end offsets: the bootstrap quotes the markers inside its
 # awk command, so a substring search would find the quote, not the marker line.
@@ -179,7 +184,8 @@ for marker in ("<!-- KIMI-BOOTSTRAP-END -->", "<!-- AGENT-BLOCKS-START -->"):
     if len(ends) != 1:
         problems.append(f"строка-метка {marker} встречается {len(ends)} раз, нужна одна")
     elif ends[0] > budget:
-        problems.append(f"метка {marker} кончается на байте {ends[0]}, Kimi видит только {budget}")
+        problems.append(f"метка {marker} кончается на байте {ends[0]}, допустимо до {budget} "
+                        f"(Kimi здесь видит {visible}, {PATH_RESERVE} Б — запас под длинные пути)")
 # The first agent section after the tail marker is the identity block; the bootstrap
 # asks the agent whether it is Kimi, so that block must stay fully visible.
 tail_start = marker_ends("<!-- AGENT-BLOCKS-START -->")
@@ -188,20 +194,21 @@ if len(tail_start) == 1:
     heads = [i for i, (text, _) in enumerate(later) if text.startswith(b"## ")]
     if len(heads) >= 2 and later[heads[1] - 1][1] > budget:
         name = later[heads[0]][0].decode()
-        problems.append(f"первый агентский раздел «{name}» кончается за байтом {budget}")
+        problems.append(f"первый агентский раздел «{name}» кончается за байтом {budget} "
+                        f"(Kimi здесь видит {visible}, {PATH_RESERVE} Б — запас под длинные пути)")
 if problems:
     for p in problems:
         print(f"[ERROR] разрыв покрытия Kimi: {p}", file=sys.stderr)
     sys.exit(4)
-if len(data) > budget:
+if len(data) > visible:
     headings, offset = [], 0
     for line in data.splitlines(keepends=True):
         if line.startswith(b"## "):
             headings.append((offset, line.decode().strip()))
         offset += len(line)
-    cut = [h for o, h in headings if o <= budget][-1:]
-    hidden = [h for o, h in headings if o > budget]
-    print(f"[WARN] AGENTS.md {len(data)} Б больше бюджета Kimi {budget} Б; Kimi дочитывает хвост по разделу «Сначала для Kimi».",
+    cut = [h for o, h in headings if o <= visible][-1:]
+    hidden = [h for o, h in headings if o > visible]
+    print(f"[WARN] AGENTS.md {len(data)} Б больше бюджета Kimi {visible} Б; Kimi дочитывает хвост по разделу «Сначала для Kimi».",
           file=sys.stderr)
     print(f"       обрезан внутри: {cut[0] if cut else '-'}; не видны целиком: {len(hidden)} разделов", file=sys.stderr)
 PY

@@ -34,6 +34,9 @@ BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 STYLE_RULES = ("A12", "A14")
 STYLE_CLAUSES = 2
 MAX_SENTENCE = 320
+# The last section only names the Kimi control word (WP-592 F19): a marker for Kimi's
+# read-the-tail check, not a rule.
+SKIP_SECTIONS = ("Конец AGENTS.md",)
 
 
 def sections(text):
@@ -105,6 +108,8 @@ def style_rule(body, rule):
 def build(agents_text, source_label):
     blocking, beyond = [], []
     for start, heading, body in sections(agents_text):
+        if heading in SKIP_SECTIONS:
+            continue
         pointer = f"Полный текст — раздел «{heading}»."
         if heading.startswith("Response Style"):
             blocking += [f"- {line} {pointer}" for line in (style_rule(body, r) for r in STYLE_RULES) if line]

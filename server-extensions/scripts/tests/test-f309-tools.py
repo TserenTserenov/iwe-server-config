@@ -33,6 +33,14 @@ class DigestTest(unittest.TestCase):
         self.assertIn("**A12 (", out)
         self.assertIn("**A14 (", out)
 
+    def test_control_word_section_is_left_out(self):
+        # The last section only names the Kimi control word (WP-592 F19): a marker, not a rule.
+        self.assertIn("## Конец AGENTS.md", (ROOT / "AGENTS.md").read_text(encoding="utf-8"))
+        code, out = run("blocking-rules-digest.py", "--agents", str(ROOT / "AGENTS.md"), "--print")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Конец AGENTS.md", out)
+        self.assertNotIn("Контрольное слово", out)
+
     def test_check_detects_stale_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "AGENTS.md"

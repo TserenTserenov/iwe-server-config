@@ -9300,7 +9300,11 @@ _manual_abandon_cleanup_has_publish_proof() {  # <worktree> <attested source hea
     || return 1
   remote=$(git -C "$worktree" rev-parse --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) \
     || return 1
-  _range_commits_have_publish_proof "$worktree" "$remote" "$source_head" HEAD
+  if git -C "$worktree" merge-base --is-ancestor "$source_head" HEAD 2>/dev/null; then
+    _range_commits_have_publish_proof "$worktree" "$remote" "$source_head" HEAD
+  else
+    _range_commits_have_publish_proof "$worktree" "$remote" "$remote" HEAD
+  fi
 }
 
 _commit_claim_supersession_has_publish_proof() {  # <repo> <source> <remote OID> <semaphore> <repo name>

@@ -31,6 +31,7 @@ modified: 2026-09-21T09:44:06.077Z
 | # | Практика | Триггер | Правило |
 |---|----------|---------|---------|
 | 4 | **Quantum-Like Modeling Lens** (DP.SOTA.020 / FPF C.26*) | Probe-coupled state change, order effects, incompatibility, false composition, cross-context evidence transfer | Сначала исчерпать классический набор. QL-lite активируется только с 5 предохранителями (DP.METHOD.050 §4): responsible / сбой представления / слабый вывод / действие / критерий выхода. Линза = representational, не physical quantum. |
+| 5 | **Prompt Cache: PREFIX/BODY/TAIL** (WP-375) | Новый headless-агент, cron-задача или agent-runner с вызовом LLM | Неизменное — в начало подсказки, изменчивое — в конец: [sota-prompt-cache.md](sota-prompt-cache.md) |
 
 ## Полная таблица: Platform SOTA (Pack DP)
 
