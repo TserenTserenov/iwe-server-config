@@ -29,11 +29,12 @@ extract_fn() {  # <name>: prints the function body up to its closing brace in co
 }
 FIXTURE="$TEST_ROOT/fn.sh"
 : > "$FIXTURE"
-for fn in repo_main_ref reindex_state_file repo_needs_reindex repo_mark_reindexed mark_reindexed_all iwe_repo_dirs refresh_index_only_clones; do
+for fn in repo_main_ref reindex_state_file repo_needs_reindex repo_mark_reindexed mark_reindexed_all iwe_repo_dirs index_only_clone_url refresh_index_only_clones; do
   extract_fn "$fn" >> "$FIXTURE"
   grep -q "^${fn}() {" "$FIXTURE" || { echo "FAIL: setup -- ${fn}() not found in day-close.sh"; exit 1; }
 done
 warn() { echo "WARN: $*" >&2; }
+log() { echo "LOG: $*"; }
 export REINDEX_STATE_DIR="$TEST_ROOT/state"
 export WORKSPACE_DIR="$TEST_ROOT/work"
 INDEX_ONLY_CLONES=""
@@ -124,7 +125,14 @@ refresh_index_only_clones 2>/dev/null
 check "refresh fast-forwards the index-only clone to origin" \
   "$(git -C "$TEST_ROOT/upstream-en" rev-parse HEAD)" "$(git -C "$TEST_ROOT/work/IWE-index" rev-parse HEAD)"
 check "pulled translation published today: needed" "yes" "$(needs "$TEST_ROOT/work/IWE-index")"
-check "a configured clone that does not exist is reported" "1" "$(refresh_index_only_clones 2>&1 | grep -c "WARN:.*missing-clone")"
+check "a missing clone without a URL is reported" "1" "$(refresh_index_only_clones 2>&1 | grep -c "WARN:.*missing-clone")"
+INDEX_ONLY_CLONE_URLS="new-clone=$TEST_ROOT/origin/IWE-index.git broken-clone=$TEST_ROOT/origin/absent.git"
+INDEX_ONLY_CLONES="$TEST_ROOT/work/new-clone $TEST_ROOT/work/broken-clone"
+CLONE_OUT=$(refresh_index_only_clones 2>&1)
+check "a missing clone with a URL is cloned from it" \
+  "$(git -C "$TEST_ROOT/upstream-en" rev-parse HEAD)" "$(git -C "$TEST_ROOT/work/new-clone" rev-parse HEAD 2>/dev/null)"
+check "a clone that cannot be fetched is reported, not created" "1 no" \
+  "$(echo "$CLONE_OUT" | grep -c "WARN:.*broken-clone") $([ -e "$TEST_ROOT/work/broken-clone" ] && echo yes || echo no)"
 check "do_reindex refreshes the clones before the scan" "1" "$(grep -c '^  refresh_index_only_clones$' "$SCRIPT")"
 check "do_reindex walks the index-only clones" "1" "$(grep -c 'DS-IT-systems/\* \$INDEX_ONLY_CLONES)' "$SCRIPT")"
 # One checkout feeding two sources: every matching line of the map is queued.

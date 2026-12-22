@@ -271,14 +271,32 @@ REINDEX_STATE_DIR="${IWE_REINDEX_STATE_DIR:-$WORKSPACE_DIR/.iwe-runtime/reindex-
 # the English editions of the ecosystem and personal packs, aisystant/PACK-ecosystem and
 # aisystant/PACK-personal (the Russian PACK-personal-index is no longer a knowledge source).
 # Nobody works in them, so nothing else pulls them: Day Close fast-forwards each one before the
-# reindex looks for changes. Space-separated paths; override with IWE_INDEX_ONLY_CLONES.
+# reindex looks for changes, and clones a missing one from INDEX_ONLY_CLONE_URLS, so a new
+# clone reaches every host with this script. Space-separated paths; override with
+# IWE_INDEX_ONLY_CLONES. URLs are "<folder name>=<url>" pairs; override with
+# IWE_INDEX_ONLY_CLONE_URLS.
 INDEX_ONLY_CLONES="${IWE_INDEX_ONLY_CLONES:-$WORKSPACE_DIR/IWE-index $WORKSPACE_DIR/PACK-ecosystem-index $WORKSPACE_DIR/PACK-personal-en-index}"
+INDEX_ONLY_CLONE_URLS="${IWE_INDEX_ONLY_CLONE_URLS:-IWE-index=https://github.com/iwesys/IWE.git PACK-ecosystem-index=https://github.com/aisystant/PACK-ecosystem.git PACK-personal-en-index=https://github.com/aisystant/PACK-personal.git}"
+
+index_only_clone_url() {  # <clone path> -> prints its URL, nothing when none is configured
+  local pair name="${1##*/}"
+  for pair in $INDEX_ONLY_CLONE_URLS; do
+    [ "${pair%%=*}" = "$name" ] && { echo "${pair#*=}"; return 0; }
+  done
+}
 
 refresh_index_only_clones() {
-  local clone
+  local clone url
   for clone in $INDEX_ONLY_CLONES; do
     if [ ! -d "$clone/.git" ]; then
-      warn "  нет копии ${clone#"$WORKSPACE_DIR"/} — её источник не индексируется; создай её через git clone"
+      url=$(index_only_clone_url "$clone")
+      if [ -z "$url" ] || [ -e "$clone" ]; then
+        warn "  нет копии ${clone#"$WORKSPACE_DIR"/} — её источник не индексируется; создай её через git clone"
+      elif git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 clone -q "$url" "$clone" 2>/dev/null; then
+        log "  скачана копия ${clone#"$WORKSPACE_DIR"/} для индекса"
+      else
+        warn "  не удалось скачать копию ${clone#"$WORKSPACE_DIR"/} — её источник не индексируется"
+      fi
       continue
     fi
     # No `timeout` binary on stock macOS: git itself aborts a stalled transfer after 30 s.
