@@ -35,7 +35,7 @@
 
 | Кто | Доступ | SSH-ключ |
 |-----|--------|----------|
-| Tseren Tserenov | root + tseren | `tserenov1972@gmail.com` — в 1Password `tseren-knowledge` |
+| Tseren Tserenov | root + tseren | `основная почта владельца` — в 1Password `tseren-knowledge` |
 | Андрей Смирнов | root (добавить ключ) | **Запросить в TG** → добавить в `values.nix → teamSshKeys.root` → deploy |
 
 **Как добавить ключ Андрея:**

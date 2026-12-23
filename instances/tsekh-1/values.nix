@@ -70,7 +70,7 @@
 
   sshKeys = {
     root = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4q8Z+S8CK16KKRRTyr8X6/OP3WFtew+2pud2tUO9DX tserenov1972@gmail.com"
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4q8Z+S8CK16KKRRTyr8X6/OP3WFtew+2pud2tUO9DX tseren-admin-key"
       # Deploy key для GitHub Actions CD (приватный ключ — в SSH_PRIVATE_KEY secret).
       # Используется для git pull + nixos-rebuild + post-deploy health checks + rollback.
       # Deploy key since 11.12.2026 (WP-544 Ф28): private part only in the GitHub environment
@@ -78,7 +78,7 @@
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPAp3/DQCEifuMcc7ddWKYn9QdbvUwFjlVzmNaIxdSk iwe-server-config-deploy-2026-12@github-actions"
     ];
     tseren = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4q8Z+S8CK16KKRRTyr8X6/OP3WFtew+2pud2tUO9DX tserenov1972@gmail.com"
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4q8Z+S8CK16KKRRTyr8X6/OP3WFtew+2pud2tUO9DX tseren-admin-key"
     ];
   };
 
