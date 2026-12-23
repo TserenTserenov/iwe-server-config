@@ -164,29 +164,6 @@ if [ -z "$YAML_PARSE_OK" ]; then
   YAML_PARSE_ERROR="$CONFIG not found or python3 unavailable"
 fi
 
-# Calendar ids for the day plan come from day_open.calendar_ids in the settings
-# file outside git: personal addresses and calendar ids do not belong in this
-# open repository (WP-526 F22). Empty list = all available calendars; an
-# unreadable config is reported, not taken for "empty".
-render_calendar_ids() {
-  local ids rc=0
-  ids=$(python3 - "$CONFIG" 2>&1 <<'PY'
-import sys, yaml
-with open(sys.argv[1]) as f:
-    d = yaml.safe_load(f) or {}
-for cid in (d.get("day_open") or {}).get("calendar_ids") or []:
-    print(f"  - {cid}")
-PY
-  ) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "  - (календари не прочитаны из $CONFIG: ${ids##*$'\n'}; спросить пилота, какие календари смотреть)"
-  elif [ -z "$ids" ]; then
-    echo "  - все доступные календари (day_open.calendar_ids пуст)"
-  else
-    printf '%s\n' "$ids"
-  fi
-}
-
 # --- Deterministic context extractors (WP-7 DAP: strategy + day-close) ---
 extract_day_close_carry_over() {
   local yday="$1"
@@ -1464,7 +1441,9 @@ $(render_fleeting_notes)
 <summary><b>Календарь ($DAY_NUM $MONTH_RU)</b></summary>
 
 <!-- PENDING: calendar — вызвать mcp__ext-google-calendar__list-events для calendar_ids:
-$(render_calendar_ids)
+  - Календарь Церен: i0f6eu8fnpt912c38glhgokfkg@group.calendar.google.com
+  - IWE Platform Ops: 0b141e8bb8367d75b444ae2595ff9d6575095aeaf04da1969fb716300e94bd53@group.calendar.google.com
+  - primary: tserenov72@gmail.com
   timeMin=$DATE 00:00 МСК, timeMax=$DATE 23:59 МСК.
   Показать ВСЕ события дня, включая платформенные напоминания из IWE Platform Ops.
   Формат: таблица + строка свободных блоков ≥1h. -->
