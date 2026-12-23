@@ -23,6 +23,19 @@ Usage:
       exit codes: 0 accepted · 1 refused (refusals printed) · 2 usage or unreadable input.
   wp-clerk.py observe-close --sem SEM --orz ORZ.md --iwe-root DIR --gov-repo NAME --log FILE.jsonl
       called by session-guard.sh close; the note is <ORZ>.handoff.json; always exits 0.
+  wp-clerk.py close-check --sem SEM --orz ORZ.md --iwe-root DIR --gov-repo NAME [--log FILE.jsonl]
+                          [--run-id ID] [--transcript FILE] [--witness FILE ...]
+      the quick-close step clerk-check (WP-561 Ф115, project 23.12, П1/П4): prints one JSON
+      object with transfer_status accepted|refused|not_applicable|check_error; only transfer
+      refusals (cases, numbering, missing note) refuse, mail and phase refusals are
+      observations.  Always exits 0: a defect is transfer_status check_error.
+  wp-clerk.py skeleton --phases ФN [ФM ...] --sem SEM --iwe-root DIR --gov-repo NAME
+      prints a note skeleton (П3): every own Д-N of the card at session open, the mail
+      entries this session recorded a decision on.  Without --phases: usage error.
+  wp-clerk.py fingerprint --note NOTE.json
+      prints the line «Отпечаток итога: <12 hex>» of the note's summary_block (П4), which the
+      agent puts under the block it shows the pilot before the close word; exit 2 when the
+      block is missing or malformed.
 """
 from __future__ import annotations
 
@@ -34,6 +47,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -69,15 +83,25 @@ STRUCK_RE = re.compile(r"~~[^~]*~~")
 LIST_LINE_RE = re.compile(r"^\s*[-*]\s")
 
 
+# Kind of a refusal (project 23.12, П1): only a transfer refusal holds the close step;
+# a refusal about mail or phases is reported as an observation.
+TRANSFER, MAIL, PHASE = "transfer", "mail", "phase"
+
+
 class Verdict:
     """Collects refusals (block acceptance) and notes (do not)."""
 
     def __init__(self) -> None:
         self.refusals: list[str] = []
+        self.kinds: list[str] = []
         self.notes: list[str] = []
 
-    def refuse(self, text: str) -> None:
+    def refuse(self, text: str, kind: str = TRANSFER) -> None:
         self.refusals.append(text)
+        self.kinds.append(kind)
+
+    def of_kind(self, *kinds: str) -> list[str]:
+        return [text for text, kind in zip(self.refusals, self.kinds) if kind in kinds]
 
     def note(self, text: str) -> None:
         self.notes.append(text)
@@ -254,7 +278,7 @@ def session_phases(note: dict, card_phases: CardPhases, v: Verdict) -> list[str]
     phases = value or []
     for phase in phases:
         if phase not in card_phases:
-            v.refuse(card_phases.absent(phase))
+            v.refuse(card_phases.absent(phase), PHASE)
     return phases
 
 
@@ -286,13 +310,24 @@ def check_item(item: dict, where: str, card_phases: CardPhases, mail_ids: set[st
     if "due" in item and not is_iso_date(item["due"]):
         v.refuse(f"{label}: срок due «{item['due']}» не дата ГГГГ-ММ-ДД")
     if "phase" in item and (not isinstance(item["phase"], str) or item["phase"] not in card_phases):
-        v.refuse(f"{label}: {card_phases.absent(item['phase'])}")
+        v.refuse(f"{label}: {card_phases.absent(item['phase'])}", PHASE)
     if "mail" in item and mail_ids is not None and (not isinstance(item["mail"], str) or item["mail"] not in mail_ids):
-        v.refuse(f"{label}: письма {item['mail']} нет в ящике РП")
+        v.refuse(f"{label}: письма {item['mail']} нет в ящике РП", MAIL)
     return item_id
 
 
-def check_items(note, baseline, card_phases, phases, mail_ids, v) -> tuple[list[dict], list[dict]]:
+def check_items(note, baseline, card_phases, phases, mail_ids, v,
+                baseline_unavailable: bool = False) -> tuple[list[dict], list[dict]]:
+    if "carried" in note and note["carried"] is None:
+        # П3: null says "the case list at session open could not be read", which differs
+        # from an empty list; it is legal only when the card at open is really unavailable.
+        if baseline_unavailable:
+            v.note("carried: null — карточка на открытии недоступна, полнота переноса не проверялась")
+            note = {**note, "carried": []}
+        else:
+            v.refuse("carried: null допустим только когда карточка на открытии недоступна; "
+                     "перечисли все свои дела Д-N (заготовка: wp-clerk.py skeleton)")
+            note = {**note, "carried": []}
     carried = object_list(note, "carried", v)
     items = object_list(note, "items", v)
     carried_ids = [i for i in (check_item(x, "carried", card_phases, mail_ids, v) for x in carried) if i]
@@ -322,9 +357,9 @@ def check_phase_actions(note, card_phases, phases, v) -> None:
     for change in object_list(note, "phase_changes", v):
         phase, fields = change.get("phase"), change.get("set")
         if not isinstance(phase, str) or phase not in phases:
-            v.refuse(f"phase_changes: фаза {phase!r} не из фаз сессии {phases}")
+            v.refuse(f"phase_changes: фаза {phase!r} не из фаз сессии {phases}", PHASE)
         elif not isinstance(fields, dict):
-            v.refuse(f"phase_changes {phase}: set должен быть объектом")
+            v.refuse(f"phase_changes {phase}: set должен быть объектом", PHASE)
         else:
             changes[phase] = fields
     for phase in phases:
@@ -336,32 +371,32 @@ def check_phase_actions(note, card_phases, phases, v) -> None:
             continue
         kind = phase_status.classify(status)
         if kind == "unknown":
-            v.refuse(f"фаза {phase}: статус «{status}» неизвестен")
+            v.refuse(f"фаза {phase}: статус «{status}» неизвестен", PHASE)
         elif kind in ("open", "parked") and not (text_value(fields.get("next_action")) or text_value(fields.get("deferred_until"))):
             v.refuse(f"фаза {phase} остаётся {'открытой' if kind == 'open' else 'отложенной'} ({status}) "
-                     "без следующего действия (next_action) или условия «отложено до» (deferred_until)")
+                     "без следующего действия (next_action) или условия «отложено до» (deferred_until)", PHASE)
 
 
 def check_mail_and_deadlines(note, card_phases, mail_ids, v) -> None:
     for entry in object_list(note, "mail", v):
         mail_id = entry.get("id")
         if not isinstance(mail_id, str) or not MAIL_ID_RE.match(mail_id):
-            v.refuse(f"mail: номер письма «{mail_id}» не вида И-N")
+            v.refuse(f"mail: номер письма «{mail_id}» не вида И-N", MAIL)
         elif mail_ids is not None and mail_id not in mail_ids:
-            v.refuse(f"mail {mail_id}: такого письма нет в ящике РП")
+            v.refuse(f"mail {mail_id}: такого письма нет в ящике РП", MAIL)
         elif not text_value(entry.get("place")):
-            v.refuse(f"mail {mail_id}: не сказано, куда положен итог письма (place)")
+            v.refuse(f"mail {mail_id}: не сказано, куда положен итог письма (place)", MAIL)
     for op in object_list(note, "deadlines", v):
         if not isinstance(op.get("op"), str) or op.get("op") not in DEADLINE_OPS:
-            v.refuse(f"deadlines: действие «{op.get('op')}» не из {sorted(DEADLINE_OPS)}")
+            v.refuse(f"deadlines: действие «{op.get('op')}» не из {sorted(DEADLINE_OPS)}", PHASE)
         if ("date" in op or op.get("op") in ("add", "move")) and not is_iso_date(op.get("date")):
-            v.refuse(f"deadlines: дата «{op.get('date')}» не ГГГГ-ММ-ДД")
+            v.refuse(f"deadlines: дата «{op.get('date')}» не ГГГГ-ММ-ДД", PHASE)
         if "phase" in op and (not isinstance(op["phase"], str) or op["phase"] not in card_phases):
-            v.refuse(f"deadlines: {card_phases.absent(op['phase'])}")
+            v.refuse(f"deadlines: {card_phases.absent(op['phase'])}", PHASE)
 
 
 def check_note(note: dict, card_text: str, baseline_bytes: bytes | None,
-               inbox_text: str | None) -> tuple[Verdict, list[str]]:
+               inbox_text: str | None, baseline_unavailable: bool = False) -> tuple[Verdict, list[str]]:
     v = Verdict()
     card_phases = CardPhases(card_text)
     mail_ids = set(INBOX_ENTRY_RE.findall(inbox_text)) if inbox_text is not None else None
@@ -387,7 +422,8 @@ def check_note(note: dict, card_text: str, baseline_bytes: bytes | None,
             if not baseline:
                 v.note("в «Осталось» нет дел вида Д-N (старый формат): полнота переноса не проверялась")
 
-    carried, items = check_items(note, baseline, card_phases, phases, mail_ids, v)
+    carried, items = check_items(note, baseline, card_phases, phases, mail_ids, v, baseline_unavailable)
+    check_summary_block(note, v)
     check_phase_actions(note, card_phases, phases, v)
     check_mail_and_deadlines(note, card_phases, mail_ids, v)
     return v, would_write(note, carried, items) if not v.refusals else []
@@ -396,10 +432,10 @@ def check_note(note: dict, card_text: str, baseline_bytes: bytes | None,
 def would_write(note: dict, carried: list[dict], items: list[dict]) -> list[str]:
     """Plain-language list of the card changes the clerk would make (observation output)."""
     plan = []
-    to_archive = [x["id"] for x in carried if x.get("outcome") in {"done", "dropped"}]
+    to_archive = [x.get("id") for x in carried if x.get("outcome") in {"done", "dropped"}]
     if to_archive:
         plan.append("в архив: " + ", ".join(to_archive))
-    staying = [x["id"] for x in carried + items if x.get("outcome") in {"open", "wait", "pilot"}]
+    staying = [x.get("id") for x in carried + items if x.get("outcome") in {"open", "wait", "pilot"}]
     if staying:
         plan.append("в «Осталось»: " + ", ".join(staying) + " (новым нN — постоянные номера Д-N)")
     plan.append(f"«Следующий шаг»: {note['next_step']}")
@@ -411,6 +447,175 @@ def would_write(note: dict, carried: list[dict], items: list[dict]) -> list[str]
         plan.append(f"срок {op['op']}: {op.get('date', '')} {op.get('phase', '')} {op.get('action', '')}".rstrip())
     plan.append(f"журнал: {note['journal']}; часы +{note['budget_add']}")
     return plan
+
+# --- «Итог и перенос» and the pilot's confirmation (project 23.12, П4) -------------------
+
+SUMMARY_KEYS = ("done", "carried", "dropped")
+FINGERPRINT_LABEL = "Отпечаток итога:"
+FINGERPRINT_SHOWN = 12
+# A reply confirms only when every word of it is one of these (after case folding, ё→е and
+# dropping a final «.» or «!»): «да, закрывай» confirms, «да, но поправь» and «не закрывай»
+# do not; a question mark never confirms.  Pilot close words ПСЗ/СЗ are on the list.
+AFFIRMATIVE_WORDS = frozenset({
+    "псз", "сз", "да", "ок", "окей", "ok", "okay", "согласен", "согласна", "согласую",
+    "подтверждаю", "принято", "верно", "хорошо", "давай", "закрывай", "заливай", "все", "сессию",
+})
+MAX_AFFIRMATIVE_WORDS = 5
+WORD_PUNCTUATION = ".!,;:—–-«»\"'()*_`"
+# Machine messages delivered as prompts are never the pilot's reply; the same list is
+# skipped by the witness recorder and session-reflection-append.sh.
+MACHINE_PREFIXES = ("[SYSTEM NOTIFICATION", "<task-notification", "<agent-message from=")
+
+
+def summary_problems(block: object) -> list[str]:
+    """Why the «Итог и перенос» block is malformed, [] when it is well-formed."""
+    if not isinstance(block, dict):
+        return ["summary_block: нужен объект {done, carried, dropped}"]
+    problems = [f"summary_block: нет поля {key}" for key in SUMMARY_KEYS if key not in block]
+    for key in ("done", "carried"):
+        value = block.get(key, [])
+        if not isinstance(value, list) or not all(text_value(x) for x in value):
+            problems.append(f"summary_block.{key}: нужен список непустых строк")
+    dropped = block.get("dropped", [])
+    if not isinstance(dropped, list) or not all(
+            isinstance(x, dict) and text_value(x.get("text")) and text_value(x.get("reason")) for x in dropped):
+        problems.append("summary_block.dropped: нужен список {text, reason}")
+    return problems
+
+
+def summary_fingerprint(block: dict) -> str:
+    """sha256 of the block in canonical JSON: key order does not matter, any text change does."""
+    canonical = json.dumps(block, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def check_summary_block(note: dict, v: Verdict) -> None:
+    """The block is optional in this slice and never refuses: without it nothing can be confirmed."""
+    if "summary_block" not in note:
+        v.note("в записке нет блока «Итог и перенос» (summary_block): подтвердить итог нечем")
+        return
+    for problem in summary_problems(note["summary_block"]):
+        v.note(problem)
+
+
+def is_affirmative(text: object) -> bool:
+    if not isinstance(text, str):
+        return False
+    folded = unicodedata.normalize("NFC", text).strip().lower().replace("ё", "е")
+    if not folded or "?" in folded:
+        return False
+    words = [w.strip(WORD_PUNCTUATION) for w in folded.split()]
+    words = [w for w in words if w]
+    return 0 < len(words) <= MAX_AFFIRMATIVE_WORDS and all(w in AFFIRMATIVE_WORDS for w in words)
+
+
+def parse_time(value: object) -> dt.datetime | None:
+    """An ISO time as aware UTC; a time without a zone is UTC (both recorders write UTC)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        stamp = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.timezone.utc)
+
+
+def read_witness(paths: list[str]) -> list[tuple[dt.datetime, str]] | None:
+    """Pilot replies (time, text) from the witness files; None when no file could be read."""
+    replies, readable = [], False
+    for path in paths:
+        try:
+            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        readable = True
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            stamp, text = parse_time(record.get("ts")), record.get("text")
+            if stamp is None or not isinstance(text, str):
+                continue
+            if text.lstrip().startswith(MACHINE_PREFIXES):
+                continue
+            replies.append((stamp, text))
+    return sorted(replies, key=lambda r: r[0]) if readable else None
+
+
+def read_agent_messages(transcript: str | None) -> list[tuple[dt.datetime, str]] | None:
+    """The agent's messages (time, text) from a Claude Code transcript; None when unreadable."""
+    if not transcript or not Path(transcript).is_file():
+        return None
+    hooks_lib = Path(__file__).resolve().parent.parent / ".claude" / "hooks" / "lib"
+    sys.path.insert(0, str(hooks_lib))
+    try:
+        import ritual_signature as rs  # shared transcript reader of the hooks
+        messages = []
+        for record in rs.read_transcript(transcript):
+            if rs.role_of(record) != "assistant":
+                continue
+            stamp, text = parse_time(record.get("timestamp")), rs.message_text(record)
+            if stamp is not None and text:
+                messages.append((stamp, text))
+        return messages
+    except Exception:  # an unreadable transcript only means "no witness of the showing"
+        return None
+
+
+# Agents bold labels and quote hashes: «**Отпечаток итога:** `abc…`» counts as the plain line.
+SHOWN_RE = re.compile(re.escape(FINGERPRINT_LABEL) + r"[*_\s]*`?([0-9a-f]{" + str(FINGERPRINT_SHOWN) + r"})`?")
+
+
+def pilot_confirmation(block: object, agent_messages, replies) -> dict:
+    """Did the pilot confirm this exact block after it was shown?  Computed, never taken from the note.
+
+    The showing is proven only by the transcript: an agent message carrying
+    «Отпечаток итога: <first 12 of the fingerprint>»; the latest such line counts.  The
+    confirmation is the pilot's first reply strictly after that message, and it must be
+    affirmative.  A later showing of a different fingerprint means the block changed.
+    """
+    result = {"pilot_confirmed": False, "shown_at": None, "reply_at": None, "fingerprint": None}
+    if not isinstance(block, dict) or summary_problems(block):
+        return {**result, "reason": "no_block"}
+    fingerprint = summary_fingerprint(block)
+    result["fingerprint"] = fingerprint
+    if agent_messages is None:
+        return {**result, "reason": "no_witness"}
+    shown = [(stamp, m.group(1)) for stamp, text in agent_messages for m in SHOWN_RE.finditer(text)]
+    if not shown:
+        return {**result, "reason": "not_shown"}
+    shown.sort(key=lambda s: s[0])
+    shown_at, shown_print = shown[-1]
+    if shown_print != fingerprint[:FINGERPRINT_SHOWN]:
+        return {**result, "reason": "block_changed", "shown_at": shown_at.isoformat()}
+    # The same block shown again (e.g. in the close report) keeps its first showing of the
+    # trailing run: a reply between the two showings already answered this block.
+    for stamp, printed in reversed(shown):
+        if printed != shown_print:
+            break
+        shown_at = stamp
+    result["shown_at"] = shown_at.isoformat()
+    if replies is None:
+        return {**result, "reason": "no_witness"}
+    # Every showing of the trailing run gets its own first reply: «question → the same block
+    # shown again → yes» confirms, and so does «yes → the block repeated in the close report».
+    run = [stamp for stamp, printed in shown if stamp >= shown_at]
+    answered = None
+    for stamp in run:
+        first = next(((at, text) for at, text in replies if at > stamp), None)
+        if first is None:
+            continue
+        if is_affirmative(first[1]):
+            return {**result, "pilot_confirmed": True, "reason": "confirmed",
+                    "shown_at": stamp.isoformat(), "reply_at": first[0].isoformat()}
+        answered = first
+    if answered is None:
+        return {**result, "reason": "no_reply_after_show"}
+    return {**result, "reason": "not_affirmative", "reply_at": answered[0].isoformat()}
+
 
 
 # --- command line ----------------------------------------------------------------------
@@ -429,7 +634,7 @@ def read_text(path: str, what: str, *, strict: bool = True) -> str:
 
 
 def load_inputs(note_path: str, card_path: str, baseline_bytes: bytes | None,
-                inbox_path: str | None) -> tuple[dict, Verdict, list[str]]:
+                inbox_path: str | None, baseline_unavailable: bool = False) -> tuple[dict, Verdict, list[str]]:
     """Read the note and the card, run the checks; any unreadable input raises UsageError."""
     try:
         note = json.loads(read_text(note_path, "записку"))
@@ -439,7 +644,7 @@ def load_inputs(note_path: str, card_path: str, baseline_bytes: bytes | None,
         raise UsageError("записка должна быть объектом JSON")
     card_text = read_text(card_path, "карточку")
     inbox_text = read_text(inbox_path, "ящик") if inbox_path else None
-    verdict, plan = check_note(note, card_text, baseline_bytes, inbox_text)
+    verdict, plan = check_note(note, card_text, baseline_bytes, inbox_text, baseline_unavailable)
     return note, verdict, plan
 
 
@@ -582,6 +787,165 @@ def run_observe_close(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- close step clerk-check and the note skeleton (project 23.12, П1 and П3) -------------
+
+NO_WP_VALUES = ("", "none", "null", "-")
+
+
+def session_repo(sem: dict, args: argparse.Namespace) -> Path:
+    candidates = [sem.get("isolated_worktree"), sem.get("governance_worktree")]
+    return next((Path(c) for c in candidates if c and Path(c).is_dir()), Path(args.iwe_root) / args.gov_repo)
+
+
+def baseline_for(sem_path: str, sem: dict, repo: Path) -> bytes | None:
+    """The card at session open, only by baseline_card_oid (П3), never the current card or origin.
+
+    A copy beside the semaphore (`<semaphore>.baseline-card`) is used only when its git id
+    equals the recorded one; a substituted copy is ignored, then the git object is tried.
+    """
+    oid = sem.get("baseline_card_oid")
+    if not oid:
+        return None
+    copy = Path(sem_path + ".baseline-card")
+    try:
+        data = copy.read_bytes() if copy.is_file() else None
+    except OSError:
+        data = None
+    if data is not None and git_blob_oid(data) == oid:
+        return data
+    return baseline_from_git(repo, oid)
+
+
+def close_check(args: argparse.Namespace) -> dict:
+    sem = read_semaphore(args.sem)
+    wp = sem.get("wp", "").strip()
+    base = {"mode": "close-check", "run_id": args.run_id, "wp": wp, "session": sem.get("session_id", ""),
+            "agent": sem.get("agent"), "refusals": [], "observations": [], "error": None}
+    if wp.lower() in NO_WP_VALUES:
+        return {**base, "transfer_status": "not_applicable", "outcome": "no_wp"}
+    if not WP_RE.match(wp):
+        return {**base, "transfer_status": "check_error", "outcome": "error",
+                "error": f"РП в отметке сессии «{wp}» не вида WP-N"}
+    orz = Path(args.orz)
+    if orz.suffix != ".md" or not orz.is_file():
+        return {**base, "transfer_status": "check_error", "outcome": "error",
+                "error": f"файла итогов сессии нет или он не .md: {orz}"}
+    note_path = orz.with_suffix(".handoff.json")
+    repo = session_repo(sem, args)
+    card = repo / "inbox" / wp / f"{wp}.md"
+    base = {**base, "note": str(note_path)}
+    if not card.is_file():
+        return {**base, "transfer_status": "check_error", "outcome": "error", "error": f"карточки РП нет: {card}"}
+    if not note_path.is_file():
+        return {**base, "transfer_status": "refused", "outcome": "note_missing",
+                "refusals": [f"передаточной записки нет: положи её по пути {note_path}"]}
+    baseline = baseline_for(args.sem, sem, repo)
+    inbox = card.parent / "INBOX.md"
+    try:
+        parsed = json.loads(note_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        parsed = error
+    if not isinstance(parsed, dict):
+        why = f"{type(parsed).__name__}: {parsed}" if isinstance(parsed, Exception) else "не объект JSON"
+        return {**base, "transfer_status": "refused", "outcome": "refused",
+                "refusals": [f"передаточная записка не читается ({why}): исправь файл {note_path}"]}
+    note, verdict, plan = load_inputs(str(note_path), str(card), baseline,
+                                      str(inbox) if inbox.is_file() else None,
+                                      baseline_unavailable=baseline is None)
+    observations = verdict.of_kind(MAIL, PHASE) + verdict.notes
+    if baseline is None:
+        observations.insert(0, "baseline_unavailable: карточка на открытии не найдена по отпечатку из отметки сессии")
+    transfer = verdict.of_kind(TRANSFER)
+    confirmation = pilot_confirmation(note.get("summary_block"), read_agent_messages(args.transcript),
+                                      read_witness(args.witness or []))
+    status = "refused" if transfer else "accepted"
+    return {**base, "transfer_status": status, "outcome": status, "refusals": transfer,
+            "observations": observations, "would_write": plan if not transfer else [],
+            "note_session": note.get("session"),
+            "note_sha256": hashlib.sha256(note_path.read_bytes()).hexdigest(),
+            "summary_block": note.get("summary_block"), **confirmation}
+
+
+def run_close_check(args: argparse.Namespace) -> int:
+    """One JSON object on stdout; any defect becomes transfer_status check_error, exit code 0."""
+    try:
+        record = close_check(args)
+    except Exception as error:  # the close step must get an answer, never a traceback
+        record = {"mode": "close-check", "run_id": args.run_id, "transfer_status": "check_error",
+                  "outcome": "error", "refusals": [], "observations": [],
+                  "error": f"{type(error).__name__}: {error}"}
+    if args.log and not already_logged(args.log, record):
+        try:
+            append_log(args.log, record)
+        except OSError as error:
+            record["observations"] = [*record.get("observations", []), f"журнал наблюдения не записан: {error}"]
+    print(json.dumps(record, ensure_ascii=False))
+    return 0
+
+
+def session_mail(inbox_text: str, session: str) -> list[str]:
+    """Inbox entries this session recorded a decision on (`session=<id>`, wp-inbox-decision.py record)."""
+    ids = []
+    marker = re.compile(r"\bsession=" + re.escape(session) + r"\b")
+    entries = list(INBOX_ENTRY_RE.finditer(inbox_text))
+    for index, entry in enumerate(entries):
+        end = entries[index + 1].start() if index + 1 < len(entries) else len(inbox_text)
+        if session and marker.search(inbox_text[entry.start():end]):
+            ids.append(entry.group(1))
+    return ids
+
+
+def skeleton(args: argparse.Namespace) -> dict:
+    sem = read_semaphore(args.sem)
+    wp, session = sem.get("wp", "").strip(), sem.get("session_id", "")
+    if not WP_RE.match(wp):
+        raise UsageError(f"в отметке сессии нет РП вида WP-N (wp: «{wp}»)")
+    repo = session_repo(sem, args)
+    baseline = baseline_for(args.sem, sem, repo)
+    note = {"version": NOTE_VERSION, "wp": wp, "session": session, "baseline": sem.get("baseline_card_oid", ""),
+            "phases": args.phases, "journal": "?", "next_step": "?", "pilot_line": "Дальше: ?"}
+    if baseline is None:
+        # Not an empty list: «could not read the cases» must not look like «nothing to carry».
+        note["carried"] = None
+        note["baseline_error"] = "unavailable"
+    else:
+        own = {i: ph for i, ph in card_items(baseline.decode("utf-8", "replace")).items()
+               if ph is None or ph in args.phases}
+        note["carried"] = [{"id": i, "outcome": "?", **({"phase": ph} if ph else {})}
+                           for i, ph in sorted(own.items(), key=lambda kv: int(kv[0][2:]))]
+    inbox = repo / "inbox" / wp / "INBOX.md"
+    inbox_text = inbox.read_text(encoding="utf-8", errors="replace") if inbox.is_file() else ""
+    note["mail"] = [{"id": i, "place": "?"} for i in session_mail(inbox_text, session)]
+    note.update({"items": [], "learned": "нет", "budget_add": "?",
+                 "summary_block": {"done": [], "carried": [], "dropped": []}})
+    return note
+
+
+def run_fingerprint(args: argparse.Namespace) -> int:
+    try:
+        note = json.loads(read_text(args.note, "записку"))
+    except (UsageError, json.JSONDecodeError) as error:
+        print(f"wp-clerk: {error}", file=sys.stderr)
+        return 2
+    block = note.get("summary_block") if isinstance(note, dict) else None
+    problems = summary_problems(block)
+    if problems:
+        print("wp-clerk: " + "; ".join(problems), file=sys.stderr)
+        return 2
+    print(f"{FINGERPRINT_LABEL} {summary_fingerprint(block)[:FINGERPRINT_SHOWN]}")
+    return 0
+
+
+def run_skeleton(args: argparse.Namespace) -> int:
+    try:
+        note = skeleton(args)
+    except (UsageError, OSError) as error:
+        print(f"wp-clerk: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(note, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="wp-clerk.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -597,8 +961,23 @@ def main(argv: list[str]) -> int:
     observe.add_argument("--iwe-root", required=True)
     observe.add_argument("--gov-repo", required=True)
     observe.add_argument("--log", required=True)
+    gate = sub.add_parser("close-check", help="шаг закрытия clerk-check: JSON с transfer_status, всегда код 0")
+    for name in ("--sem", "--orz", "--iwe-root", "--gov-repo"):
+        gate.add_argument(name, required=True)
+    gate.add_argument("--log")
+    gate.add_argument("--run-id")
+    gate.add_argument("--transcript", help="стенограмма Claude Code: свидетель показа блока «Итог и перенос»")
+    gate.add_argument("--witness", action="append", help="запись реплик пилота (можно несколько файлов)")
+    skel = sub.add_parser("skeleton", help="заготовка записки: свои дела Д-N на открытии и письма сессии")
+    skel.add_argument("--phases", nargs="+", required=True)
+    for name in ("--sem", "--iwe-root", "--gov-repo"):
+        skel.add_argument(name, required=True)
+    printer = sub.add_parser("fingerprint", help="строка «Отпечаток итога» блока summary_block записки")
+    printer.add_argument("--note", required=True)
     args = parser.parse_args(argv)
-    return run_check(args) if args.command == "check" else run_observe_close(args)
+    runners = {"check": run_check, "observe-close": run_observe_close,
+               "close-check": run_close_check, "skeleton": run_skeleton, "fingerprint": run_fingerprint}
+    return runners[args.command](args)
 
 
 if __name__ == "__main__":

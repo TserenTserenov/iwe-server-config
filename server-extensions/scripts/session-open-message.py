@@ -35,6 +35,7 @@ the arguments are wrong.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -405,6 +406,61 @@ def read_note(journal_path):
     return note if isinstance(note, dict) else None
 
 
+# Why clerk-check found no confirmation of the «Итог и перенос» block (project 23.12, П4).
+UNCONFIRMED_REASONS = {
+    "no_block": "блока итога в записке нет",
+    "no_witness": "показ или ответ пилота не записан",
+    "not_shown": "блок не показан пилоту",
+    "block_changed": "блок изменён после показа",
+    "no_reply_after_show": "после показа пилот не ответил",
+    "not_affirmative": "ответ пилота после показа не согласие",
+    "check_error": "проверка записки в закрытии не выполнена",
+}
+
+
+def summary_fingerprint(block):
+    """Same canonical form as wp-clerk.py summary_fingerprint."""
+    canonical = json.dumps(block, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def confirmation_lines(sessions_dir, latest):
+    """«Closed without confirmation» lines for the previous session, shown first (WP-561 F115, П4).
+
+    The verdict comes from `<journal>.clerk.json`, written by the close step clerk-check from
+    the transcript and the pilot's replies.  A confirmed block that no longer matches the
+    committed note's summary_block (the block changed after the check) counts as unconfirmed;
+    other edits of the note (a corrected «Дальше» line) keep the confirmation.  No verdict
+    file: a close before this step existed, nothing is said.
+    """
+    if latest is None:
+        return []
+    journal = os.path.join(sessions_dir, latest)
+    try:
+        with open(journal[: -len(".md")] + ".clerk.json", encoding="utf-8") as f:
+            verdict = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(verdict, dict):
+        return []
+    note = read_note(journal)
+    block = note.get("summary_block") if note else None
+    current = summary_fingerprint(block) if isinstance(block, dict) else None
+    if verdict.get("pilot_confirmed") is True and current is not None and current == verdict.get("fingerprint"):
+        return []
+    reason = ("блок итога изменён после проверки" if verdict.get("pilot_confirmed") is True
+              else UNCONFIRMED_REASONS.get(verdict.get("reason"), "подтверждения нет"))
+    lines = [f"- ⚠ прошлая сессия закрыта без подтверждения итога ({reason}); покажи итог пилоту:"]
+    block = verdict.get("summary_block") if isinstance(verdict.get("summary_block"), dict) else {}
+    for label, key in (("сделано", "done"), ("переносится", "carried")):
+        for item in as_list(block.get(key))[:HANDOFF_LINE_LIMIT]:
+            lines.append(f"  - {label}: {clip(text_of(item))}")
+    for item in as_list(block.get("dropped"))[:HANDOFF_LINE_LIMIT]:
+        if isinstance(item, dict):
+            lines.append(f"  - снято: {clip(text_of(item.get('text')))} — {clip(text_of(item.get('reason')))}")
+    return lines
+
+
 def pilot_key(text):
     return " ".join(text.lower().split())
 
@@ -505,7 +561,10 @@ def handoff_lines(opts):
             lines.append(f"- последняя сессия {empty[0]} итога не записала (журнал пустой)")
         # The «Дальше» line the pilot last saw opens the handoff (WP-561 F116, 21.12):
         # below the card's next step it sat second, after up to seven lines.
-        lines += pilot_handoff_lines(opts.sessions_dir, opts.wp, opts.journal, found[0] if found else None)
+        latest = found[0] if found else None
+        # An unconfirmed summary goes first (project 23.12, П4): the pilot has not agreed to it yet.
+        lines[1:1] = confirmation_lines(opts.sessions_dir, latest)
+        lines += pilot_handoff_lines(opts.sessions_dir, opts.wp, opts.journal, latest)
     card = git_show(opts.gov, f"origin/main:inbox/{opts.wp}/{opts.wp}.md") or ""
     has_label, next_step = card_next_step(card)
     if next_step:

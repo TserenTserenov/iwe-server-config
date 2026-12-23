@@ -544,5 +544,305 @@ class ObserveClose(unittest.TestCase):
         self.assertEqual(record["outcome"], "accepted", record)
         self.assertIn("карточка на открытии не найдена по отпечатку из отметки сессии", record["notes"])
 
+
+
+def load_clerk():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("wp_clerk", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BLOCK = {"done": ["форма записки описана"], "carried": ["Д-43 живая проверка"],
+         "dropped": [{"text": "письмо в РП-484", "reason": "ушло в И-96"}]}
+
+
+class CloseCheck(ObserveClose):
+    """Project 23.12, П1/П3/П4: the quick-close step clerk-check."""
+
+    def run_gate(self, sem, *extra):
+        result = subprocess.run([sys.executable, str(SCRIPT), "close-check", "--sem", str(sem), "--orz", str(self.orz),
+                                 "--iwe-root", str(self.tmp), "--gov-repo", "missing", "--log", str(self.log),
+                                 "--run-id", "RUN-1", *extra], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_complete_note_is_accepted_with_note_fingerprint(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "accepted", record)
+        note_bytes = self.orz.with_suffix(".handoff.json").read_bytes()
+        self.assertEqual(record["note_sha256"], hashlib.sha256(note_bytes).hexdigest())
+        self.assertIsNone(record["error"])
+        self.assertEqual(json.loads(self.log.read_text().splitlines()[-1])["mode"], "close-check")
+
+    def test_missing_note_refuses_and_names_the_expected_path(self):
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "refused")
+        self.assertIn(str(self.orz.with_suffix(".handoff.json")), record["refusals"][0])
+
+    def test_session_without_wp_is_not_applicable(self):
+        for value in ("", "none"):
+            with self.subTest(wp=value):
+                self.assertEqual(self.run_gate(self.semaphore(wp=value))["transfer_status"], "not_applicable")
+
+    def test_malformed_wp_or_missing_session_file_is_check_error(self):
+        self.assertEqual(self.run_gate(self.semaphore(wp="РП561"))["transfer_status"], "check_error")
+        self.orz.unlink()
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "check_error")
+        self.assertIn("файла итогов", record["error"])
+
+    def test_unparsable_note_is_a_refusal_to_correct(self):
+        for text in ("{не json", "[1, 2]"):
+            with self.subTest(text=text):
+                self.orz.with_suffix(".handoff.json").write_text(text)
+                record = self.run_gate(self.semaphore())
+                self.assertEqual(record["transfer_status"], "refused")
+                self.assertIn("не читается", record["refusals"][0])
+
+    def test_unreadable_semaphore_is_check_error_not_a_crash(self):
+        record = self.run_gate(self.tmp / "absent.open")
+        self.assertEqual(record["transfer_status"], "check_error")
+        self.assertTrue(record["error"])
+
+    def test_mail_and_phase_refusals_are_observations_only(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "mail": [{"id": "И-99", "place": "Ф110"}],
+                         "phases": ["Ф115", "Ф999"]})
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "accepted", record)
+        text = " ".join(record["observations"])
+        self.assertIn("И-99", text)
+        self.assertIn("Ф999", text)
+
+    def test_transfer_refusal_wins_and_mail_stays_an_observation(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "carried": [], "mail": [{"id": "И-99", "place": "Ф110"}]})
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "refused")
+        self.assertTrue(any("Д-41" in line for line in record["refusals"]))
+        self.assertFalse(any("И-99" in line for line in record["refusals"]))
+        self.assertTrue(any("И-99" in line for line in record["observations"]))
+
+    def test_unknown_baseline_is_an_observation_and_allows_null_carried(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "carried": None})
+        record = self.run_gate(self.semaphore(baseline_card_oid="0" * 40))
+        self.assertEqual(record["transfer_status"], "accepted", record)
+        self.assertTrue(record["observations"][0].startswith("baseline_unavailable"))
+
+    def test_null_carried_with_available_baseline_refuses(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "carried": None})
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "refused")
+        self.assertTrue(any("carried: null" in line for line in record["refusals"]))
+
+    def test_baseline_comes_from_oid_not_from_the_moved_current_card(self):
+        # Д-44 appeared after the session opened: it is not demanded, and cannot be "carried".
+        card = self.repo / "inbox" / "WP-561" / "WP-561.md"
+        card.write_text(CARD.replace("## Журнал", "- Д-44 · Ф115 · новое после открытия · агент · 2026-12-20\n\n## Журнал"))
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        self.assertEqual(self.run_gate(self.semaphore())["transfer_status"], "accepted")
+        carried = GOOD_NOTE["carried"] + [{"id": "Д-44", "outcome": "done", "evidence": "x"}]
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "carried": carried})
+        record = self.run_gate(self.semaphore())
+        self.assertEqual(record["transfer_status"], "refused")
+        self.assertTrue(any("Д-44" in line for line in record["refusals"]))
+
+    def test_substituted_copy_beside_semaphore_is_ignored(self):
+        sem = self.semaphore()
+        Path(str(sem) + ".baseline-card").write_text(CARD.replace("Д-42", "Д-77"))
+        self.write_note({**GOOD_NOTE, "baseline": self.oid})
+        self.assertEqual(self.run_gate(sem)["transfer_status"], "accepted")
+
+    def test_matching_copy_beside_semaphore_is_used_without_git_object(self):
+        sem = self.semaphore(isolated_worktree=str(self.tmp / "nogit"))
+        (self.tmp / "nogit" / "inbox" / "WP-561").mkdir(parents=True)
+        (self.tmp / "nogit" / "inbox" / "WP-561" / "WP-561.md").write_text(CARD)
+        Path(str(sem) + ".baseline-card").write_text(CARD)
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "carried": []})
+        record = self.run_gate(sem)
+        self.assertEqual(record["transfer_status"], "refused")  # completeness checked against the copy
+        self.assertFalse(any(o.startswith("baseline_unavailable") for o in record["observations"]))
+
+    def write_transcript(self, *messages):
+        path = self.tmp / "transcript.jsonl"
+        path.write_text("".join(json.dumps({"type": "assistant", "timestamp": ts,
+                                            "message": {"content": [{"type": "text", "text": text}]}}) + "\n"
+                                for ts, text in messages))
+        return path
+
+    def write_witness(self, *replies, name="witness.jsonl"):
+        path = self.tmp / name
+        path.write_text("".join(json.dumps({"ts": ts, "text": text}, ensure_ascii=False) + "\n" for ts, text in replies))
+        return path
+
+    def test_confirmation_is_computed_from_transcript_and_witness(self):
+        clerk = load_clerk()
+        short = clerk.summary_fingerprint(BLOCK)[:12]
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "summary_block": BLOCK, "pilot_confirmed": False})
+        transcript = self.write_transcript(("2026-12-23T10:00:00.000Z", f"Итог и перенос …\nОтпечаток итога: {short}"))
+        before = self.write_witness(("2026-12-23T09:59:00Z", "ПСЗ"), name="active.jsonl")
+        after = self.write_witness(("2026-12-23T10:01:00Z", "да, закрывай"), name="consumed.jsonl")
+        record = self.run_gate(self.semaphore(), "--transcript", str(transcript), "--witness", str(before),
+                               "--witness", str(after))
+        self.assertTrue(record["pilot_confirmed"], record)
+        self.assertEqual(record["reason"], "confirmed")
+
+    def test_note_claim_of_confirmation_is_ignored_without_witness(self):
+        self.write_note({**GOOD_NOTE, "baseline": self.oid, "summary_block": BLOCK, "pilot_confirmed": True})
+        record = self.run_gate(self.semaphore())
+        self.assertFalse(record["pilot_confirmed"])
+        self.assertEqual(record["reason"], "no_witness")
+
+
+class Confirmation(unittest.TestCase):
+    """П4: the pilot confirms the shown block, computed from machine records only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.clerk = load_clerk()
+
+    def at(self, text):
+        return self.clerk.parse_time(text)
+
+    def shown(self, block, when="2026-12-23T10:00:00Z"):
+        return [(self.at(when), "Отпечаток итога: " + self.clerk.summary_fingerprint(block)[:12])]
+
+    def test_fingerprint_ignores_key_order_and_sees_any_text_change(self):
+        reordered = {"dropped": BLOCK["dropped"], "carried": BLOCK["carried"], "done": BLOCK["done"]}
+        self.assertEqual(self.clerk.summary_fingerprint(BLOCK), self.clerk.summary_fingerprint(reordered))
+        for key in ("done", "carried"):
+            changed = {**BLOCK, key: BLOCK[key] + ["ещё"]}
+            self.assertNotEqual(self.clerk.summary_fingerprint(BLOCK), self.clerk.summary_fingerprint(changed))
+        reason = {**BLOCK, "dropped": [{"text": "письмо в РП-484", "reason": "другая"}]}
+        self.assertNotEqual(self.clerk.summary_fingerprint(BLOCK), self.clerk.summary_fingerprint(reason))
+
+    def test_fingerprint_command_prints_the_line_the_check_looks_for(self):
+        path = Path(tempfile.mkdtemp()) / "note.json"
+        path.write_text(json.dumps({"summary_block": BLOCK}, ensure_ascii=False))
+        result = subprocess.run([sys.executable, str(SCRIPT), "fingerprint", "--note", str(path)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = result.stdout.strip()
+        self.assertEqual(line, "Отпечаток итога: " + self.clerk.summary_fingerprint(BLOCK)[:12])
+        replies = [(self.at("2026-12-23T10:01:00Z"), "да")]
+        self.assertTrue(self.clerk.pilot_confirmation(BLOCK, [(self.at("2026-12-23T10:00:00Z"), line)],
+                                                      replies)["pilot_confirmed"])
+        path.write_text(json.dumps({"summary_block": {"done": []}}))
+        broken = subprocess.run([sys.executable, str(SCRIPT), "fingerprint", "--note", str(path)],
+                                capture_output=True, text=True)
+        self.assertEqual(broken.returncode, 2)
+
+    def test_affirmative_replies(self):
+        for text in ("ПСЗ", "сз.", "Да, закрывай!", "ок", "всё", "Согласен", "Да. Закрывай.", "да — закрывай",
+                     "закрывай сессию", "да, все верно, давай, закрывай"):
+            with self.subTest(text=text):
+                self.assertTrue(self.clerk.is_affirmative(text))
+        for text in ("не закрывай", "да, но поправь Д-43", "закрывай?", "нет", "", "сделай ещё РП-484",
+                     "да нет", "всё не так", "верно?", "да\nно поправь"):
+            with self.subTest(text=text):
+                self.assertFalse(self.clerk.is_affirmative(text))
+
+    def confirm(self, replies, messages=None, block=BLOCK):
+        replies = [(self.at(ts), text) for ts, text in replies] if replies is not None else None
+        return self.clerk.pilot_confirmation(block, self.shown(BLOCK) if messages is None else messages, replies)
+
+    def test_reply_only_before_the_showing_does_not_confirm(self):
+        result = self.confirm([("2026-12-23T09:00:00Z", "ПСЗ")])
+        self.assertEqual((result["pilot_confirmed"], result["reason"]), (False, "no_reply_after_show"))
+
+    def test_first_reply_after_the_showing_decides(self):
+        self.assertTrue(self.confirm([("2026-12-23T10:05:00Z", "СЗ")])["pilot_confirmed"])
+        result = self.confirm([("2026-12-23T10:05:00Z", "нет, поправь"), ("2026-12-23T10:06:00Z", "да")])
+        self.assertEqual((result["pilot_confirmed"], result["reason"]), (False, "not_affirmative"))
+
+    def test_reply_at_the_same_second_as_the_showing_does_not_count(self):
+        result = self.confirm([("2026-12-23T10:00:00Z", "да")])
+        self.assertEqual(result["reason"], "no_reply_after_show")
+
+    def test_machine_messages_are_not_replies(self):
+        path = Path(tempfile.mkdtemp()) / "w.jsonl"
+        path.write_text(json.dumps({"ts": "2026-12-23T10:01:00Z", "text": "<task-notification>done"}) + "\n"
+                        + json.dumps({"ts": "2026-12-23T10:02:00Z", "text": "да"}, ensure_ascii=False) + "\n")
+        replies = self.clerk.read_witness([str(path)])
+        self.assertEqual([t for _, t in replies], ["да"])
+
+    def test_block_changed_after_the_showing(self):
+        changed = {**BLOCK, "done": ["другое"]}
+        result = self.confirm([("2026-12-23T10:05:00Z", "да")], block=changed)
+        self.assertEqual((result["pilot_confirmed"], result["reason"]), (False, "block_changed"))
+
+    def test_markdown_around_the_fingerprint_line_still_counts(self):
+        short = self.clerk.summary_fingerprint(BLOCK)[:12]
+        for text in (f"**Отпечаток итога:** {short}", f"Отпечаток итога: `{short}`", f"_Отпечаток итога:_ `{short}`"):
+            with self.subTest(text=text):
+                messages = [(self.at("2026-12-23T10:00:00Z"), text)]
+                self.assertTrue(self.confirm([("2026-12-23T10:05:00Z", "да")], messages=messages)["pilot_confirmed"])
+
+    def test_showing_the_same_block_again_keeps_the_confirmation(self):
+        messages = self.shown(BLOCK, "2026-12-23T10:00:00Z") + self.shown(BLOCK, "2026-12-23T10:10:00Z")
+        result = self.confirm([("2026-12-23T10:05:00Z", "закрывай")], messages=messages)
+        self.assertEqual((result["pilot_confirmed"], result["shown_at"]), (True, "2026-12-23T10:00:00+00:00"))
+
+    def test_question_then_the_same_block_again_then_yes_confirms(self):
+        messages = self.shown(BLOCK, "2026-12-23T10:00:00Z") + self.shown(BLOCK, "2026-12-23T10:10:00Z")
+        replies = [("2026-12-23T10:05:00Z", "а что с письмами?"), ("2026-12-23T10:12:00Z", "да")]
+        result = self.confirm(replies, messages=messages)
+        self.assertEqual((result["pilot_confirmed"], result["shown_at"]), (True, "2026-12-23T10:10:00+00:00"))
+
+    def test_latest_showing_counts(self):
+        changed = {**BLOCK, "done": ["другое"]}
+        messages = self.shown(BLOCK, "2026-12-23T10:00:00Z") + self.shown(changed, "2026-12-23T10:10:00Z")
+        result = self.confirm([("2026-12-23T10:05:00Z", "да")], messages=messages)
+        self.assertEqual(result["reason"], "block_changed")
+
+    def test_no_transcript_or_no_witness_means_no_witness(self):
+        self.assertEqual(self.clerk.pilot_confirmation(BLOCK, None, [])["reason"], "no_witness")
+        self.assertEqual(self.confirm(None)["reason"], "no_witness")
+
+    def test_not_shown_and_malformed_block(self):
+        self.assertEqual(self.confirm([("2026-12-23T10:05:00Z", "да")], messages=[])["reason"], "not_shown")
+        self.assertEqual(self.clerk.pilot_confirmation({"done": []}, [], [])["reason"], "no_block")
+
+
+class Skeleton(ObserveClose):
+    """П3: the note skeleton from the card at session open."""
+
+    def run_skeleton(self, sem, *phases):
+        args = [sys.executable, str(SCRIPT), "skeleton", "--sem", str(sem), "--iwe-root", str(self.tmp),
+                "--gov-repo", "missing"]
+        if phases:
+            args += ["--phases", *phases]
+        return subprocess.run(args, capture_output=True, text=True)
+
+    def test_without_phases_is_a_usage_error(self):
+        result = self.run_skeleton(self.semaphore())
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--phases", result.stderr)
+
+    def test_carried_lists_own_cases_of_the_card_at_open(self):
+        card = self.repo / "inbox" / "WP-561" / "WP-561.md"
+        card.write_text(CARD.replace("## Журнал", "- Д-44 · Ф115 · новое после открытия · агент · 2026-12-20\n\n## Журнал"))
+        result = self.run_skeleton(self.semaphore(), "Ф115")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        note = json.loads(result.stdout)
+        self.assertEqual([x["id"] for x in note["carried"]], ["Д-41", "Д-42"])
+        self.assertTrue(all(x["outcome"] == "?" for x in note["carried"]))
+        self.assertEqual(note["items"], [])
+        self.assertEqual(note["baseline"], self.oid)
+
+    def test_unavailable_baseline_gives_null_carried(self):
+        note = json.loads(self.run_skeleton(self.semaphore(baseline_card_oid="0" * 40), "Ф115").stdout)
+        self.assertIsNone(note["carried"])
+        self.assertEqual(note["baseline_error"], "unavailable")
+
+    def test_mail_is_only_what_this_session_recorded(self):
+        inbox = self.repo / "inbox" / "WP-561" / "INBOX.md"
+        inbox.write_text(INBOX + "\n## И-58 · 2026-12-23 · из WP-484 · учтено\nУчтено: session=s1; Ф110\n"
+                         "\n## И-59 · 2026-12-23 · из WP-484 · учтено\nУчтено: session=s10; Ф110\n")
+        note = json.loads(self.run_skeleton(self.semaphore(), "Ф115").stdout)
+        self.assertEqual(note["mail"], [{"id": "И-58", "place": "?"}])
+
+
 if __name__ == "__main__":
     unittest.main()

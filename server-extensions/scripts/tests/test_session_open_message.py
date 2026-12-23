@@ -527,5 +527,71 @@ class MacOnlyWarning(unittest.TestCase):
         self.assertFalse([line for line in self.lines("darwin") if line.startswith("- ⚠")])
 
 
+
+class UnconfirmedSummary(PilotHandoff):
+    """Project 23.12, П4: a summary closed without the pilot's confirmation is shown first."""
+
+    BLOCK = {"done": ["форма записки"], "carried": ["Д-43 живая проверка"],
+             "dropped": [{"text": "письмо", "reason": "ушло в И-96"}]}
+
+    def verdict(self, **fields):
+        found = som.previous_journal(self.root, "WP-561", "")
+        base = os.path.join(self.root, found[0])[: -len(".md")]
+        with open(base + ".clerk.json", "w", encoding="utf-8") as f:
+            json.dump({"fingerprint": som.summary_fingerprint(self.BLOCK), "summary_block": self.BLOCK, **fields},
+                      f, ensure_ascii=False)
+        return found[0]
+
+    def note_with_block(self, **extra):
+        self.note(0, "a", {"pilot_line": "Дальше: вы: решить", "summary_block": self.BLOCK, **extra})
+
+    def test_unconfirmed_summary_lines_name_the_reason_and_the_block(self):
+        self.note(0, "a", {"pilot_line": "Дальше: вы: решить"})
+        latest = self.verdict(pilot_confirmed=False, reason="no_reply_after_show")
+        lines = som.confirmation_lines(self.root, latest)
+        self.assertEqual(lines[0], "- ⚠ прошлая сессия закрыта без подтверждения итога "
+                                   "(после показа пилот не ответил); покажи итог пилоту:")
+        self.assertIn("  - переносится: Д-43 живая проверка", lines)
+        self.assertIn("  - снято: письмо — ушло в И-96", lines)
+
+    def test_confirmed_matching_note_says_nothing(self):
+        self.note_with_block()
+        latest = self.verdict(pilot_confirmed=True, reason="confirmed")
+        self.assertEqual(som.confirmation_lines(self.root, latest), [])
+
+    def test_other_note_edits_keep_the_confirmation(self):
+        self.note_with_block()
+        latest = self.verdict(pilot_confirmed=True, reason="confirmed")
+        self.note_with_block(pilot_line="Дальше: вы: исправленная строка")
+        self.assertEqual(som.confirmation_lines(self.root, latest), [])
+
+    def test_check_error_is_named(self):
+        self.note_with_block()
+        latest = self.verdict(pilot_confirmed=False, reason="check_error")
+        self.assertIn("проверка записки в закрытии не выполнена", som.confirmation_lines(self.root, latest)[0])
+
+    def test_block_changed_after_the_check_counts_as_unconfirmed(self):
+        self.note_with_block()
+        latest = self.verdict(pilot_confirmed=True, reason="confirmed")
+        self.note(0, "a", {"pilot_line": "Дальше: вы: решить", "summary_block": {**self.BLOCK, "done": ["другое"]}})
+        self.assertIn("блок итога изменён после проверки", som.confirmation_lines(self.root, latest)[0])
+
+    def test_close_before_the_step_existed_says_nothing(self):
+        self.note(0, "a", {"pilot_line": "Дальше: вы: решить"})
+        found = som.previous_journal(self.root, "WP-561", "")
+        self.assertEqual(som.confirmation_lines(self.root, found[0]), [])
+
+    def test_unconfirmed_line_opens_the_handoff_block(self):
+        self.note(0, "a", {"pilot_line": "Дальше: вы: решить"})
+        self.verdict(pilot_confirmed=False, reason="not_shown")
+        opts = mock.Mock(sessions_dir=self.root, wp="WP-561", journal="", gov=self.root)
+        with mock.patch.object(som, "git_show", return_value=""):
+            lines = som.handoff_lines(opts)
+        self.assertIn("без подтверждения итога (блок не показан пилоту)", lines[1])
+        pilot_line = lines.index("- прошлая сессия закончилась строкой: Дальше: вы: решить")
+        self.assertEqual(lines[2:pilot_line], ["  - сделано: форма записки", "  - переносится: Д-43 живая проверка",
+                                               "  - снято: письмо — ушло в И-96"])
+
+
 if __name__ == "__main__":
     unittest.main()
