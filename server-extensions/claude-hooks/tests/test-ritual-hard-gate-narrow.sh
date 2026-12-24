@@ -432,5 +432,109 @@ PY2
 check "F103: Ritual shown for WP-484 does not cover WP-485 (full): denies" deny \
   "$(decision_of "$(run_hook_input "$Z" "$Z/t.jsonl" sess-z Bash "$COMMIT")")"
 
+# === WP-561 I-70: the mark of a live conversation was set aside by the sweep ===
+# write_lost_turn <path> <pilot text> <mark file name>...: the guard's opening
+# line in a tool result for each name, then the pilot's latest message.
+write_lost_turn() {
+  python3 - "$@" <<'PY2'
+import json, sys
+path, text, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+rows = [{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t",
+         "content": f"Session OPEN: /r/.iwe-runtime/sessions/{n} (WP: x)\nmore"}]}} for n in names]
+rows.append({"type": "user", "message": {"role": "user", "content": text}})
+with open(path, "w", encoding="utf-8") as f:
+    for row in rows:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+PY2
+}
+plant_mark() {  # plant_mark <project> <file name> <session> <wp>
+  mkdir -p "$1/.iwe-runtime/sessions"
+  printf -- 'agent: claude-code\nwp: %s\nopened_at: 2026-12-22T17:10:25Z\nharness_session_id: %s\ngovernance_worktree: /r/old-copy\n' \
+    "$4" "$3" > "$1/.iwe-runtime/sessions/$2"
+}
+reason_of() { printf '%s' "$1" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty'; }
+has() { case "$1" in *"$2"*) echo yes ;; *) echo no ;; esac; }
+
+for suffix in orphaned-dead-interactive orphaned-pilot-healed; do
+  L="$TMP_DIR/lost-$suffix"; mkdir -p "$L/.claude/state"
+  write_lost_turn "$L/t.jsonl" "что сделано по РП427?" claude-code-aaa.open
+  plant_mark "$L" "claude-code-aaa.open.$suffix" sess-l WP-621
+  check "I-70 $suffix: reading passes" allow \
+    "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti 'git -C /r fetch -q origin main && git -C /r log -3')")")"
+  OUT=$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")
+  check "I-70 $suffix: write denied" deny "$(decision_of "$OUT")"
+  check "I-70 $suffix: names the lost WP, not the mentioned one" "yes no" \
+    "$(has "$(reason_of "$OUT")" "--wp WP-621 ") $(has "$(reason_of "$OUT")" "WP-427")"
+  check "I-70 $suffix: names the old copy" yes "$(has "$(reason_of "$OUT")" "/r/old-copy")"
+done
+REOPEN=$(reason_of "$OUT" | grep -o 'bash "[^"]*session-guard.sh" open [^<]*--task ')
+check "I-70: the printed reopen command passes the gate" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti "${REOPEN}x")")")"
+check "I-70: a Ritual marker does not stand in for the lost session" deny \
+  "$(: > "$L/.claude/state/ritual-confirmed-sess-l"; decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+OUT=$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti 'W=/r; git -C $W fetch -q origin main')")
+check "I-70: a variable in git says why and how to read" "yes yes" \
+  "$(has "$(reason_of "$OUT")" "git с подстановкой") $(has "$(reason_of "$OUT")" "напиши путь прямо")"
+
+L="$TMP_DIR/lost-foreign"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "спасибо" claude-code-aaa.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive another-conversation WP-621
+check "I-70: a mark of another conversation: not lost" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+L="$TMP_DIR/lost-prose"; mkdir -p "$L/.claude/state"
+write_transcript "$L/t.jsonl" "что пишет Session OPEN: /r/claude-code-aaa.open ?"
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive sess-l WP-621
+check "I-70: a mark quoted in prose: not lost" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+
+# a foreign opening line read later from a log does not hide the loss
+L="$TMP_DIR/lost-quoted"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "что по РП427?" claude-code-aaa.open claude-code-zzz.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive sess-l WP-621
+plant_mark "$L" claude-code-zzz.open.closed another-conversation WP-5
+OUT=$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")
+check "I-70: a foreign mark in a tool result is skipped" yes "$(has "$(reason_of "$OUT")" "--wp WP-621 ")"
+
+# own later session closed normally
+L="$TMP_DIR/lost-own-closed"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "спасибо" claude-code-aaa.open claude-code-bbb.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive sess-l WP-621
+plant_mark "$L" claude-code-bbb.open.closed sess-l WP-7
+check "I-70: own later closed mark: not lost" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+
+# the second quarantine of the same name carries an epoch
+L="$TMP_DIR/lost-epoch"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "дальше" claude-code-aaa.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive-1797296434 sess-l WP-621
+check "I-70: repeat quarantine suffix: denied" deny \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+
+# day close opened after the loss: a housekeeping mark without wp
+L="$TMP_DIR/lost-housekeeping"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "закрывай день" claude-code-aaa.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive sess-l WP-621
+jq -nc '{type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: "h",
+  content: "Housekeeping OPEN: /r/.iwe-runtime/sessions/claude-code-hk.open (day-close)"}]}}' >> "$L/t.jsonl"
+printf 'agent: claude-code\nharness_session_id: sess-l\nhousekeeping: day-close\nopened_at: 2026-12-23T10:00:00Z\n' \
+  > "$L/.iwe-runtime/sessions/claude-code-hk.open"
+check "I-70: a live housekeeping session clears the lost state" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+
+# a sentinel instead of a WP number binds nothing
+L="$TMP_DIR/lost-sentinel"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "дальше" claude-code-aaa.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive sess-l day-close
+check "I-70: sentinel WP is not a lost session" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+
+# an open session of the conversation wins over its older lost one
+L="$TMP_DIR/lost-open"; mkdir -p "$L/.claude/state"
+write_lost_turn "$L/t.jsonl" "дальше" claude-code-aaa.open
+plant_mark "$L" claude-code-aaa.open.orphaned-dead-interactive sess-l WP-621
+plant_session "$L" sess-l WP-7 none
+check "I-70: a reopened session wins over the lost mark" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

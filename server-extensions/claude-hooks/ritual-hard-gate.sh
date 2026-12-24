@@ -117,15 +117,31 @@ stored_ritual() {
 # WP-561 F92 (pilot decision 04.12.2026): a conversation that changes nothing
 # needs no Ritual. Reads and the opening bookkeeping (session mark, intent
 # record, inbox triage incl. the bound WP's card and INBOX.md) pass. A failed
-# classification leaves KIND empty and counts as a write.
+# classification leaves KIND empty and counts as a write. WRITE_NOTE tells the
+# agent why its call was taken for a write (WP-561 I-70: a `git -C "$W" fetch`
+# was refused with no reason, so it could not know to spell the path out).
+WRITE_NOTE=""
 is_write() {
-  local kind
-  kind=$(printf '%s' "$INPUT" \
-    | python3 "$LIB_DIR/write_call.py" classify --wp "$NAMED_WP" 2>/dev/null \
-    | jq -r '.kind // empty' 2>/dev/null)
-  case "$kind" in read | bookkeeping) return 1 ;; esac
+  local verdict reason
+  verdict=$(printf '%s' "$INPUT" \
+    | python3 "$LIB_DIR/write_call.py" classify --wp "$NAMED_WP" 2>/dev/null)
+  case "$(printf '%s' "$verdict" | jq -r '.kind // empty' 2>/dev/null)" in read | bookkeeping) return 1 ;; esac
+  reason=$(printf '%s' "$verdict" | jq -r '.reason // empty | .[0:200]' 2>/dev/null)
+  [ -z "$reason" ] || WRITE_NOTE=" Вызов сочтён изменением: ${reason}."
+  case "$reason" in *подстановк*) WRITE_NOTE="${WRITE_NOTE} Если это чтение, напиши путь прямо, без переменных." ;; esac
   return 0
 }
+
+# WP-561 I-70: the conversation had a session and its mark was set aside. A
+# Ritual shown earlier does not stand in for the session. The slug is new on
+# purpose: the guard derives the copy from conversation+WP+slug and refuses to
+# re-enter a copy that has no mark.
+if [ "$SOURCE" = "lost_session" ]; then
+  is_write || exit 0
+  gate_log lost_session "wp=$NAMED_WP denied"
+  OLD_COPY=$(printf '%s' "$BIND" | jq -r '.worktree // empty' 2>/dev/null)
+  deny "Отметка сессии этой беседы по ${NAMED_WP} потеряна: уборка сняла её как брошенную. Номер РП из сообщения пилота переходом не считается. Открой сессию заново: bash \"${OPENING_SCRIPTS}/session-guard.sh\" open --wp ${NAMED_WP} --agent claude-code --slug ${NAMED_WP}-reopen-$(date +%s)-${RANDOM} --task \"<задача>\".${OLD_COPY:+ В прежней копии могли остаться несохранённые правки: ${OLD_COPY}.}${WRITE_NOTE}"
+fi
 
 if [ "$SOURCE" = "session" ]; then
   case "$VERDICT" in
@@ -150,7 +166,7 @@ if [ "$SOURCE" = "session" ]; then
     full) WANTED="полный Ритуал (новый РП): роль, работа, РП, ставка, класс, метод, оценка, модель — и согласие пилота" ;;
     *) WANTED="короткое напоминание записанного в карточке (пауза больше 3 дней или дата прошлой сессии неизвестна): роль, РП, класс, метод, ставка, оценка — и подтверждение пилота" ;;
   esac
-  deny "Ритуал по ${NAMED_WP}: при открытии сессии охранник решил, что нужен ${WANTED}. Покажи его текстом сейчас (строки «> **Роль Claude:**», «> **РП:** ${NAMED_WP} …», «> **Целевой переход состояния:**» и строка «Сессия» из вывода охранника), вместе с разбором почты и сверкой карточки, до вызова инструмента ${TOOL_NAME}. После согласия пилота запиши его: bash \"${OPENING_SCRIPTS}/declare-intent.sh\" ${NAMED_WP} --ritual \"<что согласовано>\" (действует 72 часа)."
+  deny "Ритуал по ${NAMED_WP}: при открытии сессии охранник решил, что нужен ${WANTED}. Покажи его текстом сейчас (строки «> **Роль Claude:**», «> **РП:** ${NAMED_WP} …», «> **Целевой переход состояния:**» и строка «Сессия» из вывода охранника), вместе с разбором почты и сверкой карточки, до вызова инструмента ${TOOL_NAME}. После согласия пилота запиши его: bash \"${OPENING_SCRIPTS}/declare-intent.sh\" ${NAMED_WP} --ritual \"<что согласовано>\" (действует 72 часа).${WRITE_NOTE}"
 fi
 
 # No session of this conversation yet, the pilot named the WP: the first
@@ -167,4 +183,4 @@ fi
 [ "$ALREADY_SHOWN" = "error" ] && exit 0
 stored_ritual && exit 0
 is_write || exit 0
-deny "Перед первым изменением по ${NAMED_WP} открой сессию одной командой из любой папки: bash \"${OPENING_SCRIPTS}/session-guard.sh\" open --wp ${NAMED_WP} --agent claude-code --task \"<задача>\". Охранник напечатает итог открытия: новые письма почты, дату прошлой сессии и нужен ли Ритуал. Затем разбери почту, сверь карточку и покажи пилоту одним сообщением."
+deny "Перед первым изменением по ${NAMED_WP} открой сессию одной командой из любой папки: bash \"${OPENING_SCRIPTS}/session-guard.sh\" open --wp ${NAMED_WP} --agent claude-code --task \"<задача>\". Охранник напечатает итог открытия: новые письма почты, дату прошлой сессии и нужен ли Ритуал. Затем разбери почту, сверь карточку и покажи пилоту одним сообщением.${WRITE_NOTE}"

@@ -1038,6 +1038,64 @@ def last_pilot_wp(transcript):
     return f"WP-{int(match.group(1))}" if match else ""
 
 
+# A mark session-guard.sh set aside while nobody had closed it (sweep or `heal`);
+# a repeat quarantine of the same name gets "-<epoch>" after the suffix.
+LOST_MARK_SUFFIXES = (".orphaned-dead-interactive", ".orphaned-pilot-healed")
+OPENED_MARK_RE = re.compile(
+    r"(?:Session|Housekeeping) OPEN: [^\s\"\\]*/(claude-code-[A-Za-z0-9_-]+\.open)"
+)
+
+
+def printed_marks(transcript):
+    """Mark file names printed in tool results, newest first, without repeats."""
+    names = []
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"tool_result"' in line:
+                    names.extend(OPENED_MARK_RE.findall(line))
+    except OSError:
+        return []
+    return list(dict.fromkeys(reversed(names)))
+
+
+def own_records(sessions_dir, session, name):
+    """(suffix, lines) of every record of mark `name` that this conversation owns.
+
+    The suffix is "" for an open mark, else ".closed" or a quarantine suffix.
+    """
+    found = []
+    base = os.path.join(sessions_dir, name)
+    for path in glob.glob(glob.escape(base) + "*"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except (OSError, UnicodeError):
+            continue
+        if "harness_session_id: " + session in lines:
+            found.append((path[len(base) :], lines))
+    return found
+
+
+def lost_session(sessions_dir, session, transcript):
+    """Lines of this conversation's latest opened mark if it was set aside, else None.
+
+    WP-561 I-70 (24.12): the sweep quarantined the mark of a live conversation
+    and the gates then took the WP from a number the pilot merely mentioned.
+    Tool results also quote other conversations (a log, a transcript), so only a
+    mark with a record of THIS conversation counts. A later open that ended
+    normally leaves a ".closed" record and hides an earlier lost one.
+    """
+    for name in printed_marks(transcript):
+        records = own_records(sessions_dir, session, name)
+        if not records:
+            continue
+        suffix, lines = max(records, key=lambda r: _field(r[1], "opened_at"))
+        is_lost = suffix.startswith(LOST_MARK_SUFFIXES)
+        return lines if is_lost and re.fullmatch(r"WP-\d+", _field(lines, "wp")) else None
+    return None
+
+
 def binding(sessions_dir, session, transcript):
     """Which WP this conversation works on, for the inbox and Ritual gates.
 
@@ -1056,6 +1114,14 @@ def binding(sessions_dir, session, transcript):
     if sessions:
         chosen = ([s for s in sessions if s[1] == named] or sessions)[-1]
         return {"wp": chosen[1], "verdict": chosen[2], "source": "session"}
+    lost = lost_session(sessions_dir, session, transcript)
+    if lost:
+        return {
+            "wp": _field(lost, "wp"),
+            "verdict": "",
+            "source": "lost_session",
+            "worktree": _field(lost, "governance_worktree"),
+        }
     return {"wp": named, "verdict": "", "source": "pilot_message" if named else "none"}
 
 
