@@ -60,7 +60,7 @@ READ_TOOLS = frozenset(("Read", "Grep", "Glob"))
 
 # Opening steps named in protocol-open.md before the Ritual; None = any subcommand.
 BOOKKEEPING_SCRIPTS = {
-    "session-guard.sh": frozenset(("open", "note-file")),
+    "session-guard.sh": frozenset(("open", "note-file", "reclaim")),
     "declare-intent.sh": None,
     "wp-inbox.sh": frozenset(("list", "count", "digest", "mark", "resolve")),
     "wp-sync-bundle.sh": None,

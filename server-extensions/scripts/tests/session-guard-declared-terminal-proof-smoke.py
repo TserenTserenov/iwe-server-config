@@ -38,6 +38,8 @@ SOURCE = GUARD.read_text()
 # an idle Mac. No case here tests the budget itself, so only the copy under test gets
 # PROOF_BUDGET_STRETCH times more time; the guard's own budgets stay unchanged. The anchors
 # must keep matching in pairs, otherwise the stretch would silently stop applying.
+# Take guard functions from SOURCE only: a fresh GUARD.read_text() brings the short budgets back
+# (24.12.2026: seven sections did, and one held session-guard.sh back again).
 PROOF_BUDGET_STRETCH = 5
 PROOF_DEADLINE = re.compile(r"(deadline = time\.monotonic\(\) \+ )(12|40)()$", re.M)
 PROOF_KILL = re.compile(r"(timeout )(15|45)( python3 - )")
@@ -740,7 +742,7 @@ def receipt_helpers(source):
 class ScopePublicationProofTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        source = GUARD.read_text()
+        source = SOURCE
         # Production helpers only. No decision logic is replaced with a stub.
         names = [
             "_unique_record_field", "_owned_semaphore_snapshot_sha",
@@ -1026,7 +1028,7 @@ class CommitCurrentTreeTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.functions = extract_function(GUARD.read_text(), COMMIT_TARGET)
+        cls.functions = extract_function(SOURCE, COMMIT_TARGET)
 
     def current_proof(self, commit):
         self.semaphore()
@@ -1154,7 +1156,7 @@ class ClaimedSupersessionTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        source = GUARD.read_text()
+        source = SOURCE
         cls.functions = "\n".join(extract_function(source, name) for name in (
             COMMIT_TARGET, SUPERSESSION_TARGET, "_commit_automerge_has_publish_proof", "_peer_metadata_claim_has_publish_proof",
             "_claimed_source_chain_has_publish_proof", "_code_branch_claim_has_publish_proof",
@@ -1506,7 +1508,7 @@ class PeerMetadataPublicationTests(unittest.TestCase):
                                "_claimed_source_chain_has_publish_proof", "_code_branch_claim_has_publish_proof",
                                "normalize_remote_url",
                                "_resolve_repo_checkout", CLAIMS_TARGET]
-        guard_source = GUARD.read_text()
+        guard_source = SOURCE
         source = "\n".join(extract_function(guard_source, name) for name in function_names)
         source += "\n" + receipt_helpers(guard_source)
         target = CLAIMS_TARGET if caller else self.target
@@ -1651,7 +1653,7 @@ class PreparedDeliveryRetryTests(unittest.TestCase):
         self.replay.write_text('#!/bin/bash\nprintf "%s\\n" "$@" >> "$REPLAY_LOG"\nexit 73\n')
         self.replay.chmod(0o755)
         self.env["REPLAY_LOG"] = str(self.replay_log)
-        source = GUARD.read_text()
+        source = SOURCE
         self.functions = "\n".join(extract_function(source, name) for name in (
             "_unique_record_field", "_prepared_source_set_has_publish_proof", "_publish_prepared_source",
         )) + "\n" + receipt_helpers(source)
@@ -1846,7 +1848,7 @@ class ClaimedSourceChainPublicationTests(unittest.TestCase):
             names += [COMMIT_TARGET, SUPERSESSION_TARGET, "_commit_automerge_has_publish_proof", "_peer_metadata_claim_has_publish_proof",
                       "_code_branch_claim_has_publish_proof",
                       "normalize_remote_url", "_resolve_repo_checkout", CLAIMS_TARGET]
-        source = GUARD.read_text()
+        source = SOURCE
         functions = "\n".join(extract_function(source, name) for name in names)
         functions += "\n" + receipt_helpers(source)
         target = CLAIMS_TARGET if caller else self.target
@@ -2032,7 +2034,7 @@ class HistoricalAutomergePublicationTests(unittest.TestCase):
         names = [COMMIT_TARGET, SUPERSESSION_TARGET, "_peer_metadata_claim_has_publish_proof",
                  "_claimed_source_chain_has_publish_proof", "_code_branch_claim_has_publish_proof",
                  "normalize_remote_url", "_resolve_repo_checkout", CLAIMS_TARGET]
-        source = GUARD.read_text()
+        source = SOURCE
         if AUTOMERGE_TARGET + "() {" in source:
             names.append(AUTOMERGE_TARGET)
         self.functions = "\n".join(extract_function(source, name) for name in names)

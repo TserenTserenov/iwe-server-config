@@ -456,6 +456,11 @@ done
 REOPEN=$(reason_of "$OUT" | grep -o 'bash "[^"]*session-guard.sh" open [^<]*--task ')
 check "I-70: the printed reopen command passes the gate" allow \
   "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti "${REOPEN}x")")")"
+RECLAIM=$(reason_of "$OUT" | sed -n 's/.*командой «\([^»]*reclaim[^»]*\)».*/\1/p')
+check "I-70: the printed reclaim command has no stray words" yes \
+  "$(case "$RECLAIM" in *'session-guard.sh" reclaim --agent claude-code') echo yes ;; *) echo no ;; esac)"
+check "I-70: the printed reclaim command passes the gate" allow \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti "${RECLAIM:-git commit -m x}")")")"
 check "I-70: a Ritual marker does not stand in for the lost session" deny \
   "$(: > "$L/.claude/state/ritual-confirmed-sess-l"; decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
 OUT=$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti 'W=/r; git -C $W fetch -q origin main')")

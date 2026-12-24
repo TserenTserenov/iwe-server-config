@@ -200,7 +200,7 @@ GIT_READ_SUBCOMMANDS = frozenset(
 TRIAGE_SCRIPTS = {
     "wp-inbox.sh": frozenset(("list", "count", "digest", "mark", "resolve")),
     "declare-intent.sh": None,
-    "session-guard.sh": frozenset(("open", "note-file")),
+    "session-guard.sh": frozenset(("open", "note-file", "reclaim")),
     "wp-sync-bundle.sh": None,
     "wp-reopen-gate.sh": None,
 }
@@ -221,7 +221,7 @@ SEPARATOR_CHARS = " \t\r\n;&|"
 
 ALLOWLIST_TEXT = (
     "Read, Grep, Glob; в Bash: wp-inbox.sh list|count|digest|mark|resolve, declare-intent.sh, "
-    "session-guard.sh open|note-file, wp-sync-bundle.sh, wp-reopen-gate.sh, "
+    "session-guard.sh open|note-file|reclaim, wp-sync-bundle.sh, wp-reopen-gate.sh, "
     "git fetch|log|show|status|diff|rev-parse|ls-tree|cat-file, cat, sed -n 'N,Mp', grep, "
     "head, tail, ls, wc, echo, pwd, true (цепочки через &&, ;, | только из этих команд, "
     "без подстановки $(...) и без вывода в файл, кроме /dev/null)"
@@ -1357,7 +1357,9 @@ def _ways_out(num, root, copies, session):
     else:
         triage = (
             "Что делать: отметка сессии этой беседы не найдена — сначала откройте сессию одной "
-            f'командой из любой папки: bash {guard} open --wp WP-{num} --agent claude-code --task "<задача>"; '
+            f'командой из любой папки: bash {guard} open --wp WP-{num} --agent claude-code --task "<задача>" '
+            f"(если отметку этой беседы сняла уборка — верните её: bash {guard} reclaim; при отказе "
+            f"откройте с новым именем, добавив --slug WP-{num}-reopen-<время>); "
             "затем покажите пилоту разбор записей вместе со сверкой карточки и после его ответа "
             f'пометьте записи: bash {inbox_script} mark --wp {num} --id K --repo <копия из отметки сессии> --by "session={session}; <что решено>".'
         )

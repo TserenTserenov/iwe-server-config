@@ -140,7 +140,7 @@ if [ "$SOURCE" = "lost_session" ]; then
   is_write || exit 0
   gate_log lost_session "wp=$NAMED_WP denied"
   OLD_COPY=$(printf '%s' "$BIND" | jq -r '.worktree // empty' 2>/dev/null)
-  deny "Отметка сессии этой беседы по ${NAMED_WP} потеряна: уборка сняла её как брошенную. Номер РП из сообщения пилота переходом не считается. Открой сессию заново: bash \"${OPENING_SCRIPTS}/session-guard.sh\" open --wp ${NAMED_WP} --agent claude-code --slug ${NAMED_WP}-reopen-$(date +%s)-${RANDOM} --task \"<задача>\".${OLD_COPY:+ В прежней копии могли остаться несохранённые правки: ${OLD_COPY}.}${WRITE_NOTE}"
+  deny "Отметка сессии этой беседы по ${NAMED_WP} потеряна: уборка сняла её как брошенную. Номер РП из сообщения пилота переходом не считается. Верни отметку командой «bash \"${OPENING_SCRIPTS}/session-guard.sh\" reclaim --agent claude-code»; если охранник откажет, открой сессию заново: bash \"${OPENING_SCRIPTS}/session-guard.sh\" open --wp ${NAMED_WP} --agent claude-code --slug ${NAMED_WP}-reopen-$(date +%s)-${RANDOM} --task \"<задача>\".${OLD_COPY:+ В прежней копии могли остаться несохранённые правки: ${OLD_COPY}.}${WRITE_NOTE}"
 fi
 
 if [ "$SOURCE" = "session" ]; then

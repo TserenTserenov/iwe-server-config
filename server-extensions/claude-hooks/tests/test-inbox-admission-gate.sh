@@ -249,6 +249,7 @@ for cmd in \
   "IWE_GOVERNANCE_REPO_PATH=$WT bash scripts/declare-intent.sh WP-77 --inbox-deferred \"разбор отложить\"" \
   "bash $ROOT/scripts/session-guard.sh open --wp WP-77 --task x" \
   "bash scripts/session-guard.sh note-file inbox/WP-77/WP-77.md" \
+  "bash $ROOT/scripts/session-guard.sh reclaim --agent claude-code" \
   "bash .claude/scripts/wp-sync-bundle.sh 77 && bash scripts/wp-reopen-gate.sh actualize --wp 77" \
   "git -C $GOV --no-pager log --no-ext-diff --no-textconv --no-show-signature --oneline -5 | head -n 3; git -C $GOV --no-pager show --no-ext-diff --no-textconv --no-show-signature origin/main:inbox/WP-77/INBOX.md" \
   "git status --short && git --no-pager diff --no-ext-diff --no-textconv --stat && git rev-parse HEAD && git ls-tree HEAD && git cat-file -t HEAD" \
