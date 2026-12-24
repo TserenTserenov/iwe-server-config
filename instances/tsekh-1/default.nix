@@ -249,16 +249,18 @@ in
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };
   # Назначения наставников и участники потоков из LMS → база наставничества (WP-578, решение пилота
-  # 09.12, АрхГейт вариант А): в Railway синхронизация падала по тайм-ауту с 02.11. Копия отдельная,
-  # собранная (npm ci && npm run build); новая версия: проверить, взять в этой копии (git fetch,
-  # checkout --detach, npm ci, npm run build), вписать в commit. Файл настроек с правами 600:
+  # 09.12, АрхГейт вариант А): в Railway синхронизация падала по тайм-ауту с 02.11; с 24.12 ещё даты
+  # окончания и статусы потоков (Ф31). Копия отдельная, собранная. Новая версия: проверить, собрать в
+  # НОВОЙ папке с номером коммита в имени (git clone, checkout --detach, npm ci, npm run build), вписать
+  # repoPath и commit вместе: прежняя версия работает до самого переключения, откат возвращает её же.
+  # Файл настроек с правами 600:
   # DATABASE_URL роли mentorship_lms_sync (neon-migrations scripts/apply-wp578-lms-sync-role.sh),
   # MENTORSHIP_PILOT_ACCOUNT_IDS. В Railway у mentorship-service снят LMS_DATABASE_URL.
   tsekh.mentorshipLmsSync = {
     enable        = true;
     user          = "tseren";
-    repoPath      = "/home/tseren/pinned/mentorship-service-lms-sync";
-    commit        = "7c7ad22a7aabab29386a50b603b4db5232483209";
+    repoPath      = "/home/tseren/pinned/mentorship-service-lms-sync-72df214";
+    commit        = "72df214a9d0ad5e2d2fa7a6604ce4083ace20097";
     settingsFile  = "/home/tseren/.secrets/mentorship-lms-sync.env";
     tunnelEnvFile = "/home/tseren/.secrets/lms-wg.env";
   };

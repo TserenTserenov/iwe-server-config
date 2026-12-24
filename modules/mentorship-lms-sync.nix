@@ -4,9 +4,9 @@
 #
 # Since 02.11 the LMS database is reachable only through the wg-lms tunnel, which runs here; the
 # copy of the sync inside mentorship-service on Railway timed out every 15 minutes. The same code
-# now runs here as a one-shot (mentorship-service src/sync-once.ts: mentor assignments, then
-# stream participants) and the Railway service has LMS_DATABASE_URL unset, which switches its own
-# timers off. Pilot decision 09.12, ArchGate option A.
+# now runs here as a one-shot (mentorship-service src/sync-once.ts: mentor assignments,
+# then end dates and statuses of streams, then stream participants) and the Railway service has
+# LMS_DATABASE_URL unset, which switches its own timers off. Pilot decision 09.12, ArchGate option A.
 #
 # Same rules as the other LMS jobs here: a pinned, reviewed, clean checkout (built with
 # `npm ci && npm run build` once per commit), settings from a mode-600 file (DATABASE_URL of the
