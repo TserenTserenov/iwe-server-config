@@ -1,6 +1,6 @@
 # Восстановление «Цеха»
 
-> **Аудитория:** Tseren при сбое, Андрей или Ильшат если Tseren недоступен.
+> **Аудитория:** Tseren при сбое, резервные администраторы, если владелец недоступен.
 > **Цель:** поднять сервер до рабочего состояния за 2-3h с нуля.
 > **Актуально на:** 2026-04-29 (после Ф5)
 
@@ -36,12 +36,12 @@
 | Кто | Доступ | SSH-ключ |
 |-----|--------|----------|
 | Tseren Tserenov | root + tseren | `основная почта владельца` — в 1Password `tseren-knowledge` |
-| Андрей Смирнов | root (добавить ключ) | **Запросить в TG** → добавить в `values.nix → teamSshKeys.root` → deploy |
+| Первый резервный администратор | root (добавить ключ) | **Запросить в TG** → добавить в `values.nix → teamSshKeys.root` → deploy |
 
-**Как добавить ключ Андрея:**
+**Как добавить ключ первого резервного администратора:**
 ```bash
 # В instances/tsekh-1/values.nix раскомментировать строку:
-# "ssh-ed25519 AAAA...  andrey-smirnov"
+# "ssh-ed25519 AAAA...  backup-admin-1"
 # Вставить реальный публичный ключ, затем:
 cd ~/IWE/iwe-server-config
 git add instances/tsekh-1/values.nix
@@ -202,7 +202,7 @@ nixos-rebuild --rollback --target-host root@95.216.75.148
 | Что | Где |
 |-----|-----|
 | Конфигурация NixOS | https://github.com/TserenTserenov/iwe-server-config |
-| PGP-ключ sops-nix | 1Password сейф `tseren-knowledge` (передан Андрею 1 апр 2026) |
+| PGP-ключ sops-nix | 1Password сейф `tseren-knowledge` (передан первому резервному администратору 1 апр 2026) |
 | SSH-ключи доступа | 1Password сейф `tseren-knowledge` |
 | Backblaze B2 ключи | 1Password сейф `tseren-knowledge` |
 | Hetzner Robot login | 1Password сейф `tseren-knowledge` |
@@ -216,8 +216,8 @@ nixos-rebuild --rollback --target-host root@95.216.75.148
 ## Контакты
 
 - **Tseren Tserenov** — основной владелец, `aisystant@gmail.com`
-- **Андрей Смирнов** — collaborator (SSH ключ добавить в `values.nix → teamSshKeys.root`)
-- **Ильшат** — в обучении к 1 июня 2026 (R2 свод в WeekPlan)
+- **Первый резервный администратор** — collaborator (SSH ключ добавить в `values.nix → teamSshKeys.root`)
+- **Второй резервный администратор** — в обучении к 1 июня 2026 (R2 свод в WeekPlan)
 
 ## Добавление командного TG-канала (алерты)
 
