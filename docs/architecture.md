@@ -1,6 +1,6 @@
 # Архитектура «Цеха»
 
-> **Аудитория:** Андрей (для дружеского ревью), Ильшат (для bus factor к 1 июня), команда. Тех.детали реализации — в `flake.nix` и модулях.
+> **Аудитория:** первый резервный администратор (для дружеского ревью), второй резервный администратор (для bus factor к 1 июня), команда. Тех.детали реализации — в `flake.nix` и модулях.
 
 ## Контекст и роли
 
@@ -36,7 +36,7 @@
 | Bridge-2 (legacy LMS bridge) | Снимется после полной миграции LMS, перенос = работа в стол |
 | multi-domain projection-worker (WP-270) | Sequential ceiling 50-60 событий/мин хватает на пилот ≤50; триггер переноса — когорта 50+ |
 | ~~rewards-projection-worker~~ ⛔ decommission'd 2026-05-17 (WP-311 Ф-Close) | Функционал поглощён `multi-domain-projection-worker` (строка выше) |
-| Embedding daemon (BGE-M3 / E5 на CPU) | Заменён GitHub Actions runner pattern по предложению Андрея 28 апр (событийная обработка по коммиту, не daemon) |
+| Embedding daemon (BGE-M3 / E5 на CPU) | Заменён GitHub Actions runner pattern по предложению первого резервного администратора 28 апр (событийная обработка по коммиту, не daemon) |
 | Self-hosted LLM (Llama, Qwen) | Нет GPU; CPU 1-3 токенов/сек не подходит для production |
 | Aisystant MCP, Knowledge MCP | Cloudflare Workers глобальны (edge), Hetzner один регион — деградация задержек для пользователей |
 | Self-hosted Discourse / Mattermost | Сообщество в Telegram |
@@ -53,9 +53,9 @@
 
 ## Bus factor
 
-- **Ф1-Ф5:** 1 (Tseren исполняет, Андрей делает дружеское ревью).
-- **К 1 июня:** ≥2 (передача Ильшату — R2 свод в WeekPlan).
-- **Андрей** имеет collaborator read access на репозиторий и доступ к 1Password сейфу `tseren-knowledge` (передан 1 апр при покупке сервера).
+- **Ф1-Ф5:** 1 (Tseren исполняет, первый резервный администратор делает дружеское ревью).
+- **К 1 июня:** ≥2 (передача второму резервному администратору — R2 свод в WeekPlan).
+- **Первый резервный администратор** имеет collaborator read access на репозиторий и доступ к 1Password сейфу `tseren-knowledge` (передан 1 апр при покупке сервера).
 - **Recovery doc** в `docs/recovery.md` обновляется по ходу Ф1-Ф2.
 
 ## Связь с другими рабочими продуктами
