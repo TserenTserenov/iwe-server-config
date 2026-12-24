@@ -29,6 +29,10 @@ Exit code:
     1 — найдены дрейфы (вывод — markdown-список, day-close вставляет
         в отчёт без дополнительного парсинга)
     2 — ошибка запуска (MEMORY.md не найден)
+    3 — неприменимо: в MEMORY.md нет ни одной строки РП в таблице с колонкой
+        статуса (раздел снят, состояние РП в реестре и карточках, WP-589 Ф29
+        шаг 5; посторонняя таблица со «Статус» или пустая таблица — тоже). Не
+        путать с 0: сверять было не с чем, это не «чисто».
 """
 from __future__ import annotations
 
@@ -138,8 +142,14 @@ def find_status_column(header_line: str) -> int | None:
     return None
 
 
-def parse_memory_table(memory_path: Path) -> dict[int, str]:
-    """Возвращает {номер_РП: нормализованный_статус_из_MEMORY.md} для активной таблицы РП."""
+def parse_memory_table(memory_path: Path) -> dict[int, str] | None:
+    """Возвращает {номер_РП: нормализованный_статус_из_MEMORY.md} для активной таблицы РП.
+
+    None — не найдено ни одной строки РП (номер в первой ячейке) в таблице с
+    колонкой статуса: сверять не с чем. Колонка «Статус» есть и у посторонних
+    таблиц (решения, задачи), поэтому применимость определяют строки РП, а не
+    заголовок (Codex, пир-сессия 2026-12-24-16).
+    """
     lines = memory_path.read_text(encoding="utf-8").splitlines()
     status_col = None
     result: dict[int, str] = {}
@@ -164,7 +174,7 @@ def parse_memory_table(memory_path: Path) -> dict[int, str]:
         if status_col >= len(cells):
             continue
         result[wp_num] = normalize_status(cells[status_col])
-    return result
+    return result or None
 
 
 def find_wp_context(governance_repo: Path, wp_num: int) -> Path | None:
@@ -199,9 +209,11 @@ def read_context_status(context_path: Path) -> str | None:
     return str(status) if status is not None else None
 
 
-def scan(memory_path: Path, governance_repo: Path) -> list[str]:
-    """Возвращает список markdown-строк с найденными дрейфами."""
+def scan(memory_path: Path, governance_repo: Path) -> list[str] | None:
+    """Возвращает список markdown-строк с найденными дрейфами; None — таблицы статусов нет."""
     memory_statuses = parse_memory_table(memory_path)
+    if memory_statuses is None:
+        return None
     drifts: list[str] = []
     for wp_num, memory_status in sorted(memory_statuses.items()):
         context_path = find_wp_context(governance_repo, wp_num)
@@ -252,6 +264,9 @@ def main() -> int:
         return 2
 
     drifts = scan(args.memory, args.governance_repo)
+    if drifts is None:
+        print("Drift-scan (структурный): неприменимо — в MEMORY.md нет таблицы статусов РП")
+        return 3
     if not drifts:
         print("Drift-scan (структурный): 0 расхождений")
         return 0
