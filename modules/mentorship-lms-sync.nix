@@ -17,6 +17,10 @@
 # Alerts: a failing run alone does not alert (iwe-failure-alert has no repeat suppression, a
 # 15-minute timer would send four messages an hour). An hourly check alerts when the last
 # successful run is older than an hour; it also catches a timer that stopped silently.
+#
+# mentor-retention-report (WP-578 F31, step 4) lives here because it reads the same database under
+# the same role: once a month it counts mentor notes whose 12-month term is over and sends the
+# numbers to the admin digest. It deletes nothing.
 
 { config, lib, pkgs, ... }:
 
@@ -78,6 +82,7 @@ in
     commit = lib.mkOption { type = lib.types.str; description = "reviewed commit the checkout must be at"; };
     settingsFile = lib.mkOption { type = lib.types.str; description = "mode-600 env file: DATABASE_URL, MENTORSHIP_PILOT_ACCOUNT_IDS"; };
     tunnelEnvFile = lib.mkOption { type = lib.types.str; description = "env file with AISYSTANT_PG_URL over the tunnel"; };
+    iweHome = lib.mkOption { type = lib.types.str; description = "IWE root with DS-my-strategy/scripts/mentor-retention-report.sh"; };
     staleAfterSeconds = lib.mkOption { type = lib.types.int; default = 3600; description = "alert when no successful run for this long"; };
   };
 
@@ -122,6 +127,33 @@ in
       timerConfig = {
         # Seven minutes past the hour: after the :00 sync run has had time to finish.
         OnCalendar = "*-*-* *:07:00";
+      };
+    };
+
+    systemd.services.mentor-retention-report = {
+      description = "Monthly count of mentor notes whose retention term is over (deletes nothing)";
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      # The sender check of telegram.sh needs awk; without it the message is quarantined.
+      path = [ pkgs.bash pkgs.coreutils pkgs.gawk pkgs.git pkgs.curl pkgs.jq pkgs.hostname pkgs.python3 pkgs.postgresql_17 ];
+      unitConfig.OnFailure = "iwe-failure-alert@%n.service";
+      serviceConfig = {
+        Type = "oneshot";
+        User = cfg.user;
+        EnvironmentFile = cfg.settingsFile;
+        ExecStart = "${pkgs.bash}/bin/bash ${cfg.iweHome}/DS-my-strategy/scripts/mentor-retention-report.sh";
+        TimeoutStartSec = "10min";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+      };
+    };
+
+    systemd.timers.mentor-retention-report = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        # Before the first digest of the day.
+        OnCalendar = "*-*-01 06:00:00 Europe/Moscow";
+        Persistent = true;
       };
     };
   };
