@@ -44,6 +44,8 @@ mkdir "$TASKS/RUN-dir.md"
 card RUN-dir.md/RUN-active.md running
 git -C "$COPY" add -- inbox/agent/tasks
 git -C "$COPY" commit -qm fixture
+# A custom init.templateDir (the pilot's Mac) may create no .git/info.
+mkdir -p "$COPY/.git/info"
 echo 'inbox/agent/tasks/RUN-*.md' >> "$COPY/.git/info/exclude"
 
 ODD_NAME=$'RUN-с пробелом\nи переносом.md'

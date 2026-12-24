@@ -21,6 +21,8 @@ import session_receipt_scope as scope
 require = scope.require
 SAFE_ID = re.compile(r"[A-Za-z0-9_.-]+")
 ISOLATED_CLONES = Path(".iwe-runtime/isolated-worktrees")
+# A published claim cannot be forgotten, so a day-long session must fit under this bound.
+MAX_CLAIMS_PER_REPOSITORY = 128
 
 
 class MissingPublication(proof.ProofError):
@@ -134,7 +136,7 @@ def session_commits(raw: bytes) -> dict[str, list[claim_line.Claim]]:
                 and claim.repo not in {".", ".."}
                 and claim_line.is_canonical_sha(claim.sha), "invalid commit claim")
         groups[claim.repo].append(claim)
-        require(len(groups[claim.repo]) <= 32, "too many claims in one repository")
+        require(len(groups[claim.repo]) <= MAX_CLAIMS_PER_REPOSITORY, "too many claims in one repository")
     require(bool(groups), "no owned publication claims")
     return dict(groups)
 
@@ -165,7 +167,7 @@ def claims_by_repository(workspace: Path, declared: set[Path],
                 registered_checkout(common.parent, linked)
                 name = "iwe-root" if common.parent == workspace else common.parent.name
         grouped[name].extend(claims)
-        require(len(grouped[name]) <= 32, "too many claims in one repository")
+        require(len(grouped[name]) <= MAX_CLAIMS_PER_REPOSITORY, "too many claims in one repository")
     return dict(grouped)
 
 

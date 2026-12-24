@@ -321,6 +321,18 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(proof.ProofError, "owned repository: site-wp578"):
             self.verify()
 
+    def test_33_claims_pass(self) -> None:
+        for number in range(32):
+            sha = self.publish(self.gov, "inbox/WP-484.md", f"Step {number}\n")
+            self.sem.write_text(self.sem.read_text() + f"commit: DS-my-strategy {sha}\n")
+        self.assertEqual(self.verify()["commits_checked"], 34)
+
+    def test_claims_over_limit(self) -> None:
+        extra = f"commit: DS-my-strategy {self.gov_sha}\n" * close.MAX_CLAIMS_PER_REPOSITORY
+        self.sem.write_text(self.sem.read_text() + extra)
+        with self.assertRaisesRegex(proof.ProofError, "too many claims"):
+            self.verify()
+
     def workspace_repository(self) -> str:
         """Make the workspace itself a claimed repository and return its commit."""
         remote = self.site_remote("root")
@@ -350,7 +362,7 @@ class SessionCloseEvidenceTest(unittest.TestCase):
     def test_claim_limit_holds_after_names_are_merged(self) -> None:
         linked = self.worktree_named_claim()
         sha = git(linked, "rev-parse", "HEAD")
-        self.sem.write_text(self.sem.read_text() + f"commit: site {sha}\n" * 32)
+        self.sem.write_text(self.sem.read_text() + f"commit: site {sha}\n" * close.MAX_CLAIMS_PER_REPOSITORY)
         with self.assertRaisesRegex(proof.ProofError, "too many claims"):
             self.verify()
 

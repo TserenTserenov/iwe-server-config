@@ -11,6 +11,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("long_choice", ROOT / "scripts/long_choice_count.py")
 lc = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = lc  # dataclasses look the module up here
 spec.loader.exec_module(lc)
 
 T0 = dt.datetime(2026, 12, 20, 10, 0)
