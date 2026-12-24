@@ -4465,15 +4465,35 @@ _cancel_closing_copy_runs() {  # <worktree> <owner session id> [--exclude RUN_ID
   (cd -- "$worktree" && IWE_CARD_AUTOCOMMIT=0 timeout 30 python3 "$runner" \
       cancel-session quick-close "$owner" "$@" >/dev/null) \
     || echo "WARNING: cancelling parked runs of $owner in $worktree did not finish" >&2
-  for card in "$tasks"/RUN-*.md; do
+  while IFS= read -r -d '' name; do
+    card="$tasks/$name"
     [ -f "$card" ] && [ ! -L "$card" ] || continue
     [ -n "${TERMINAL_PROOF_REFERENCE:-}" ] && [ "$card" -ef "$TERMINAL_PROOF_REFERENCE" ] && continue
     grep -q '^status: cancelled$' "$card" && grep -q '^cancel_reason: session_closed$' "$card" || continue
-    name=${card##*/}
-    git -C "$worktree" ls-files --error-unmatch -- "inbox/agent/tasks/$name" >/dev/null 2>&1 && continue
     _archive_run_card "$worktree" "$archive" "$name" cancelled-at-close && rm -f -- "$card"
-  done
+  done < <(_untracked_run_card_names "$worktree")
   return 0
+}
+
+# One git call for the whole folder: a call per card took about three minutes of
+# every close on 1828 tracked cards (24.12.2026). The disk gives the cards, git
+# only takes away those it names as tracked, so a missing, partial or empty
+# answer yields an extra archive copy, never a lost card. Asking git for the
+# untracked ones fails the other way: with GIT_LITERAL_PATHSPECS=1
+# (wp-session-launch.py) or a symlinked folder it succeeds with an empty list.
+_untracked_run_card_names() {  # <worktree>; prints NUL-terminated RUN-*.md names
+  local worktree="$1" dir="inbox/agent/tasks" tracked="/" path name
+  local LC_ALL=C  # byte matching; several times faster on a 100 KB list
+  while IFS= read -r -d '' path; do
+    name=${path#"$dir"/}
+    case "$name" in */*) ;; RUN-*.md) tracked+="$name/" ;; esac
+  done < <(git -C "$worktree" ls-files -z --cached -- "$dir" \
+    || echo "WARNING: git cannot list tracked run cards of $worktree; unlisted ones count as untracked" >&2)
+  for path in "$worktree/$dir"/RUN-*.md; do
+    name=${path##*/}
+    # "/" cannot occur in a file name, so it separates the names unambiguously.
+    case "$tracked" in *"/$name/"*) ;; *) printf '%s\0' "$name" ;; esac
+  done
 }
 
 _run_card_archive_dir() {  # <worktree>; prints the archive folder of that worktree
@@ -4507,12 +4527,11 @@ _archive_untracked_run_cards() {  # <worktree> <reason: close|orphan-reap>
   git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 \
     || { echo "WARNING: $worktree is not a readable git worktree; its run cards are not archived" >&2; return 0; }
   archive=$(_run_card_archive_dir "$worktree") || return 0
-  for card in "$tasks"/RUN-*.md; do
+  while IFS= read -r -d '' name; do
+    card="$tasks/$name"
     [ -f "$card" ] && [ ! -L "$card" ] || continue
-    name=${card##*/}
-    git -C "$worktree" ls-files --error-unmatch -- "inbox/agent/tasks/$name" >/dev/null 2>&1 && continue
     _archive_run_card "$worktree" "$archive" "$name" "$reason" || true
-  done
+  done < <(_untracked_run_card_names "$worktree")
   return 0
 }
 
@@ -8403,6 +8422,32 @@ session_scope_dirty_paths() { # <semaphore> — prints only dirty registered pat
 }
 
 
+# Notice only, never a refusal: uncommitted files in the shared governance checkout stop its
+# fast-forward for everyone (24.12: 15 letters held the sync), yet an isolated close never
+# looks there. Ownership is claimed only for paths registered by this session.
+_warn_shared_checkout_leftovers() { # <semaphore>
+  local semaphore="$1" shared="$IWE_ROOT/$GOV_REPO" own_checkout entry path mark total=0 limit=20
+  own_checkout=$(semaphore_governance_worktree "$semaphore" || true)
+  [ -n "$own_checkout" ] && [ "$own_checkout" != "$shared" ] || return 0
+  while IFS= read -r -d '' entry; do
+    if [ "$entry" = "status-failed" ]; then
+      echo "⚠️  Session CLOSE: не удалось проверить общую папку $shared на неопубликованные правки (закрытие не блокирую)" >&2
+      continue
+    fi
+    total=$((total + 1))
+    [ "$total" -le "$limit" ] || continue
+    [ "$total" -ne 1 ] || echo "⚠️  Session CLOSE: в общей папке $shared лежат неопубликованные правки, они могут остановить её обновление с сервера (закрытие не блокирую):" >&2
+    path="${entry:3}"
+    mark="владелец не установлен, не коммитьте за него"
+    # A newline in the name would split into several grep patterns: such a path stays unowned.
+    [[ "$path" == *$'\n'* ]] || ! grep -qxF "file: $path" "$semaphore" 2>/dev/null || mark="путь заявлен этой сессией: сверьте с опубликованным"
+    # %q keeps a newline or a terminal escape in a file name from being printed raw.
+    printf '  %s %q (%s)\n' "${entry:0:2}" "$path" "$mark" >&2
+  done < <(GIT_OPTIONAL_LOCKS=0 git -C "$shared" status --porcelain -z --no-renames --untracked-files=all 2>/dev/null \
+    || printf 'status-failed\0')
+  [ "$total" -le "$limit" ] || echo "  … и ещё $((total - limit))" >&2
+}
+
 audit_runner_cards() {
   # WP-7 Ф76: a RUN-card may be an untracked, worktree-local queue artifact.
   # Closing a session must not silently pass after an external remover made a
@@ -10508,6 +10553,12 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
     if _publication_receipt_tool verify-product "$semaphore" "$repo_dir" "$repo_name" "$commit_sha" \
         --workspace "$IWE_ROOT"; then
       echo "claim-proof-trace: $repo_name $commit_sha -> OK via verify-product" >&2
+      continue
+    fi
+    # The bot never ships through main: a claim already contained in one of its
+    # delivery branches needs no recorded receipt.
+    if _publication_receipt_tool verify-delivery-branch "$semaphore" "$repo_dir" "$repo_name" "$commit_sha"; then
+      echo "claim-proof-trace: $repo_name $commit_sha -> OK via delivery-branch" >&2
       continue
     fi
     if ! printf '%s\n' "$fetched" | grep -qxF "$repo_dir"; then
@@ -15168,6 +15219,8 @@ print(json.dumps(event, ensure_ascii=False))
   POST_CLOSE_EXCLUDE_RUN_ID=""
   POST_CLOSE_FORCED_RUN_ID=""
   if [ "$CLOSE_RESUME_STATE" = "none" ]; then
+  # `|| true` also switches errexit off inside: an unwritable stderr must not stop the close.
+  _warn_shared_checkout_leftovers "$SEM_FILE" || true
   SCOPE_DIRTY=$(session_scope_dirty_paths "$SEM_FILE")
   if [ -n "$SCOPE_DIRTY" ]; then
     echo "Session CLOSE: в зарегистрированной области остались незакоммиченные файлы:" >&2
