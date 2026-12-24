@@ -84,8 +84,8 @@ in
   config = lib.mkIf cfg.enable {
     systemd.services.mentorship-lms-sync = {
       description = "Mentor and participant sync from LMS (through wg-lms) into the mentorship database";
-      wants = [ "network-online.target" "wireguard-wg-lms.service" ];
-      after = [ "network-online.target" "wireguard-wg-lms.service" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
       serviceConfig = {
         Type = "oneshot";
         User = cfg.user;

@@ -50,8 +50,8 @@ in
     systemd.services.bridge-2-lms-poller = {
       description = "LMS events poller (LMS through wg-lms -> event-gateway)";
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" "wireguard-wg-lms.service" ];
-      after = [ "network-online.target" "wireguard-wg-lms.service" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
       environment = {
         PYTHONUNBUFFERED = "1";
         PYTHONDONTWRITEBYTECODE = "1";

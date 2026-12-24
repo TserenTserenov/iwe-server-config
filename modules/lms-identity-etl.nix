@@ -46,8 +46,8 @@ in
   config = lib.mkIf cfg.enable {
     systemd.services.lms-identity-etl = {
       description = "LMS accounts -> persona.ory_identity (through wg-lms)";
-      wants = [ "network-online.target" "wireguard-wg-lms.service" ];
-      after = [ "network-online.target" "wireguard-wg-lms.service" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
       # iwe-notify checks the sender with awk; without it every message is quarantined.
       path = [ pkgs.bash pkgs.coreutils pkgs.gawk pkgs.git pkgs.curl pkgs.jq pkgs.python3 ];
       environment = {
