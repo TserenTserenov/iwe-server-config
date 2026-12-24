@@ -34,6 +34,7 @@ MAIN_REF = "refs/heads/main"
 PEER_PRODUCT_REFS = frozenset({"refs/heads/pilot", "refs/heads/new-architecture"})
 PRODUCT_BRANCH_REGISTRY_PATH = Path(__file__).with_name("product-branch-registry.json")
 BOT_REPO = "aist_bot_newarchitecture"
+BOT_ORIGIN = "github.com/aisystant/aist_bot"
 BOT_REF = "refs/heads/new-architecture"
 BOT_SOURCE = "f058845b20ee134eca5904a7b0dab99f893dc4f3"
 BOT_ANCHOR = "bb95977a0c7cd5bd9404a14b3e1b42033d42f066"
@@ -549,6 +550,35 @@ def verify_product(repo: Path, semaphore: Path, name: str, source: str, root: Pa
     return False
 
 
+def delivery_branches(origin: str) -> frozenset[str]:
+    """Branches other than main that prove delivery without a recorded receipt.
+
+    Bot only: a branch from the product registry still needs its receipt (verify_product).
+    """
+    return PEER_PRODUCT_REFS if origin == BOT_ORIGIN else frozenset()
+
+
+def verify_delivery_branch(repo: Path, semaphore: Path, name: str, source: str) -> bool:
+    """A claim that is an exact ancestor of a freshly fetched delivery branch is published.
+
+    The bot ships through pilot and new-architecture, never main (WP-484, bug
+    2026-12-24-session-release-checks-only-main-for-bot-commits). Same strength as the
+    guard's own ancestor check on main, so a commit reverted later still counts as delivered.
+    """
+    raw = snapshot(semaphore)
+    if source not in claims(raw, name, repo):
+        raise ProofError("source commit is not claimed by this session")
+    for target in sorted(delivery_branches(repository_identity(repo)[1])):
+        try:
+            remote = fetch_target(repo, target)
+        except (ProofError, subprocess.SubprocessError) as error:
+            print(f"delivery branch {target} not checked: {error}", file=sys.stderr)
+            continue
+        if ancestor(repo, source, remote):
+            return snapshot(semaphore) == raw
+    return False
+
+
 def _claimed_pr_scope(repo: Path, semaphore: Path, name: str, source: str,
                       root: Path) -> tuple[bytes, str, str] | None:
     """Shared preconditions of the PR delivery proofs: (raw, agent, wp) or None.
@@ -1020,6 +1050,7 @@ def verify_checkout(repo: Path, semaphore: Path, name: str, remote: str) -> bool
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "verify", "verify-checkout", "verify-product",
+                                           "verify-delivery-branch",
                                            "verify-review-pr", "verify-handed-off-pr",
                                            "select-checkout"))
     parser.add_argument("semaphore", type=Path)
@@ -1041,6 +1072,8 @@ def main() -> int:
             if args.workspace is None:
                 raise ProofError("product proof requires workspace identity")
             return 0 if verify_product(args.repo, args.semaphore, args.repo_name, args.commit, args.workspace) else 1
+        if args.action == "verify-delivery-branch":
+            return 0 if verify_delivery_branch(args.repo, args.semaphore, args.repo_name, args.commit) else 1
         if args.action == "verify-review-pr":
             if args.workspace is None:
                 raise ProofError("review PR proof requires workspace identity")

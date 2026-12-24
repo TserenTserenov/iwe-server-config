@@ -909,7 +909,7 @@ class ProductPublicationReceiptTest(unittest.TestCase):
             functions.append("".join(body))
         return "\n".join(functions)
 
-    def close_proof(self):
+    def close_proof(self, tool=None):
         functions = self.functions("normalize_remote_url", "_resolve_repo_checkout",
                                    "_claimed_commits_have_publish_proof")
         functions += '\n_publication_receipt_tool() { python3 "$RECEIPT_TOOL" "$@"; }\n'
@@ -917,7 +917,7 @@ class ProductPublicationReceiptTest(unittest.TestCase):
             ["bash", "-c", functions + '\n_claimed_commits_have_publish_proof "$1"',
              "close-proof", str(self.sem)], cwd=self.repo,
             env={**self.env, "GOV_REPO": "governance",
-                 "RECEIPT_TOOL": str(self.guard.parent / "lib/publication_receipt.py")},
+                 "RECEIPT_TOOL": str(tool or self.guard.parent / "lib/publication_receipt.py")},
             capture_output=True, text=True)
 
     def test_rebased_claim_and_close_proof_accept_explicit_pilot_without_main(self):
@@ -931,6 +931,59 @@ class ProductPublicationReceiptTest(unittest.TestCase):
         self.assertEqual({item["target_ref"] for item in saved}, {"refs/heads/pilot"})
         self.assertEqual(next(item["proof"] for item in saved if item["source_commit"] == self.source),
                          "exact-replay")
+
+    def as_bot_origin(self):
+        """Treat the fixture's local origin as the bot repository (its URL cannot be faked)."""
+        origin = receipt.repository_identity(self.repo)[1]
+        patcher = patch.object(receipt, "BOT_ORIGIN", origin)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        wrapper = self.root / "receipt-as-bot.py"
+        lib = self.guard.parent / "lib"
+        wrapper.write_text(f"import sys\nsys.path.insert(0, {str(lib)!r})\n"
+                           "import publication_receipt as tool\n"
+                           f"tool.BOT_ORIGIN = {origin!r}\nraise SystemExit(tool.main())\n")
+        return wrapper
+
+    def delivered(self, source=None):
+        return receipt.verify_delivery_branch(self.repo, self.sem, "repo", source or self.anchor)
+
+    def test_bot_claim_in_a_delivery_branch_is_proven_without_a_receipt(self):
+        self.sem.write_text(self.sem.read_text().replace(f"commit: repo {self.source}\n", ""))
+        before = self.sem.read_bytes()
+        self.assertNotEqual(self.close_proof().returncode, 0, "not the bot: main is still required")
+        result = self.close_proof(self.as_bot_origin())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("OK via delivery-branch", result.stderr)
+        self.assertEqual(self.sem.read_bytes(), before, "the proof must not write to the session")
+
+    def test_either_bot_delivery_branch_is_enough(self):
+        self.as_bot_origin()
+        self.assertTrue(self.delivered())
+        self.git("push", "-q", "origin", "HEAD:refs/heads/new-architecture", ":refs/heads/pilot")
+        self.assertTrue(self.delivered())
+
+    def test_delivery_branch_refuses_unshipped_unclaimed_and_other_repositories(self):
+        self.assertFalse(self.delivered(), "pilot of an ordinary repository is not a delivery branch")
+        registered = frozenset({"refs/heads/pilot"})
+        with patch.object(receipt, "registered_product_refs", return_value=registered):
+            self.assertFalse(self.delivered(), "a registered product branch still needs its receipt")
+        self.as_bot_origin()
+        self.assertFalse(self.delivered(self.source), "a rebased original is not an ancestor")
+        unshipped = self.commit("a.txt", "not pushed\n")
+        self.claim(unshipped)
+        self.assertFalse(self.delivered(unshipped))
+        with self.assertRaises(receipt.ProofError):
+            self.delivered(self.base)
+
+    def test_delivery_branch_ignores_a_stale_tracking_ref(self):
+        self.as_bot_origin()
+        self.assertTrue(self.delivered())
+        self.git("push", "-q", "-f", "origin", f"{self.base}:refs/heads/pilot")
+        self.assertFalse(self.delivered(), "the branch was rolled back on the server")
+        self.git("push", "-q", "origin", ":refs/heads/pilot")
+        self.git("update-ref", "refs/remotes/origin/pilot", self.anchor)
+        self.assertFalse(self.delivered(), "the branch was deleted on the server")
 
     def test_later_remote_edit_keeps_historical_delivery_proven(self):
         self.assert_recorded()
