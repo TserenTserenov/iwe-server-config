@@ -20,6 +20,9 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import agent_admission as aa  # noqa: E402
+import write_call as wc  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 
 CODEX_ID = "01a23d8b-da59-71e1-80f9-6e4848844d7a"
 KIMI_ID = "e73b3c04-d686-4b0c-ac5a-dfbad5e28fe7"
@@ -82,6 +85,69 @@ class AgentAdmissionTest(unittest.TestCase):
         self.assertEqual((result["outcome"], result["basis"]), ("would_deny", "no_session"))
         self.assertIn("session-guard.sh\" open", result["message"])
         self.assertEqual(self.log()[0]["outcome"], "would_deny")
+
+    def test_refusal_logs_why_the_call_is_a_change(self):
+        call = {"session_id": CODEX_ID, "cwd": "/", "tool_name": "Bash",
+                "tool_input": {"command": "textutil -convert txt -stdout a.docx"}}
+        result = self.check("codex", call)
+        self.assertEqual((result["outcome"], result["basis"]), ("would_deny", "no_session"))
+        self.assertEqual(self.log()[0]["why_write"], "команда textutil не из списка чтения")
+
+    def test_logged_reason_keeps_the_option_name_and_drops_its_value(self):
+        call = {"session_id": CODEX_ID, "cwd": "/", "tool_name": "Bash",
+                "tool_input": {"command": "curl '-HAuthorization: Bearer secret-token' https://example.org"}}
+        self.check("codex", call)
+        entry = self.log()[0]
+        self.assertEqual(entry["why_write"], "curl -H")
+        self.assertNotIn("secret-token", json.dumps(entry, ensure_ascii=False))
+
+    def test_logged_reason_keeps_only_words_that_cannot_be_values(self):
+        scripts = os.path.join(ROOT, "scripts")
+        mark = aa.ARGUMENT_MARK
+        cases = {
+            "gh browse SeCrEt123": "gh browse " + mark,
+            "gh pr merge 12": "gh pr merge",
+            "gh 'Иванов Пётр' x": "gh " + mark,
+            "git range-diff a b": "git range-diff",
+            "git 'push https://user:pw@host/x'": "git push " + mark,
+            f"bash {scripts}/wp-inbox.sh TOKENVALUE99": "wp-inbox.sh " + mark,
+            f"bash {scripts}/wp-inbox.sh 'Иванову про долг'": "wp-inbox.sh " + mark,
+            f"bash {scripts}/session-guard.sh status": "session-guard.sh status",
+            "bash /etc/ivanov-passport-4510.sh": f"файл {mark} — не программа проверки (.py/.sh в рабочей папке)",
+            "IWE_ROOT=/x python3 scripts/process-runner.py": "переменная IWE_ROOT меняет запускаемую программу",
+            f"A=1 B=2 {scripts}/day-close-start.sh --agent claude": "переменная A, B меняет подготовку закрытия дня",
+            "curl --user=bob:pw https://example.org": "curl --user",
+            "git log $BRANCH": "git с подстановкой в аргументах",
+            "git var GIT_AUTHOR_IDENT": "git var",
+            "git hash-object f": "git hash-object",
+            'bash "/x/a — secret-name.sh"': f"файл {mark} — не программа проверки (.py/.sh в рабочей папке)",
+            "gh pr update-branch": "gh pr update-branch",
+            f"bash {scripts}/session-guard.sh": "session-guard.sh без команды",
+            f"bash {scripts}/day-close-start.sh 'Иванову про долг'": "day-close-start.sh " + mark,
+            'bash "/x/Иванов Пётр Сергеевич.sh"': f"файл {mark} — не программа проверки (.py/.sh в рабочей папке)",
+            "cat x > out": "команда не разобрана (вывод в файл (разрешён только /dev/null)); разделите её",
+        }
+        for command, logged in cases.items():
+            with self.subTest(command=command):
+                kind, reason = wc.classify("Bash", {"command": command}, ROOT, "")
+                self.assertEqual(kind, wc.WRITE)
+                self.assertEqual(aa.loggable_reason(reason, "Bash"), logged)
+        self.assertEqual(len(aa.loggable_reason("слово " * 50, "Bash")), aa.WHY_WRITE_MAX)
+
+    def test_logged_reason_of_other_tools_is_the_tool_name(self):
+        for tool in ("Edit", "mcp__iwe-knowledge__personal_write", "apply_patch"):
+            with self.subTest(tool=tool):
+                kind, reason = wc.classify(tool, {"file_path": "/x"}, "/", "")
+                self.assertEqual(kind, wc.WRITE)
+                self.assertEqual(aa.loggable_reason(reason, tool), tool)
+        self.assertEqual(aa.loggable_reason("bad name with spaces", "Edit"), aa.ARGUMENT_MARK)
+        self.assertEqual(aa.loggable_reason(wc.classify("", {}, "/", "")[1], ""), wc.UNKNOWN_TOOL)
+
+    def test_admitted_change_logs_no_reason(self):
+        self.codex_wp("none")
+        self.check("codex", write_call(CODEX_ID))
+        self.assertEqual(self.log()[0]["outcome"], "allow")
+        self.assertNotIn("why_write", self.log()[0])
 
     def test_enforce_file_turns_refusal_into_deny_for_that_agent_only(self):
         open(os.path.join(self.runtime, "agent-admission-enforce-kimi"), "w").close()

@@ -12,7 +12,10 @@ parity criteria agreed there, the same way for every agent (Claude included):
    Kimi only: Claude has its own gates and does not write this log): allowed
    changes against would_deny/deny. Target: at least 50 changes per agent, at
    most 1 refusal in 50 that turns out false on manual review. This report only
-   counts; every would_deny still needs a manual look.
+   counts; every would_deny still needs a manual look. Since 24.12 (WP-592 F11) a refusal
+   carries `why_write`, the reason the shared read/write check took the call for a
+   change; refusals are grouped by it, so a read-only command form that keeps being
+   stopped shows up here instead of being rebuilt from conversation logs by hand.
 
 3. Model usage of Codex and Kimi (WP-592 F6, peer session 2026-12-13-02): per
    run kind (interactive conversation, subagent, guardian approval review,
@@ -64,6 +67,9 @@ def reason_name(basis):
         return REASON_NAMES[basis]
     return "не разобрана почта РП" if basis.startswith("inbox_") else basis
 MIN_CHANGES = 50
+# Refusals logged before 24.12 (or by an older copy of the check) carry no reason.
+NO_WHY_WRITE = "причина не записана"
+WHY_WRITE_TOP = 10
 
 
 def find_logs(sources, name):
@@ -119,12 +125,14 @@ def admission_stats(sources, since):
                 if outcome == "allow" and not str(row.get("basis", "")).startswith("admitted_"):
                     continue  # allowed, but not a change admitted by an open session
                 agent = stats.setdefault(row.get("agent", "?"),
-                                         {"outcomes": Counter(), "reasons": Counter(), "convs": set(), "refused_convs": set()})
+                                         {"outcomes": Counter(), "reasons": Counter(), "why_write": Counter(),
+                                          "convs": set(), "refused_convs": set()})
                 agent["outcomes"][outcome] += 1
                 conv = str(row.get("conversation") or "?")
                 agent["convs"].add(conv)
                 if outcome in ("would_deny", "deny"):
                     agent["reasons"][str(row.get("basis", "?"))] += 1
+                    agent["why_write"][str(row.get("why_write") or NO_WHY_WRITE)] += 1
                     agent["refused_convs"].add(conv)
     return stats
 
@@ -442,6 +450,12 @@ def report(sources, days, agent_homes):
         if a["reasons"]:
             reasons = ", ".join(f"{reason_name(r)} {n}" for r, n in a["reasons"].most_common())
             out.append(f"   {'':12} причины: {reasons}")
+            out.append(f"   {'':12} почему вызов сочли изменением (сверить: только ли читал?):")
+            for why, n in a["why_write"].most_common(WHY_WRITE_TOP):
+                out.append(f"   {'':14}{n:4}  {why}")
+            rest = sum(a["why_write"].values()) - sum(n for _, n in a["why_write"].most_common(WHY_WRITE_TOP))
+            if rest:
+                out.append(f"   {'':14}{rest:4}  прочие причины")
     out += usage_section(agent_homes, since_utc)
     out.append("")
     try:

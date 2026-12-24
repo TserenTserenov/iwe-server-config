@@ -59,6 +59,61 @@ INBOX_REUSE_SEC = 60
 # session-open-gate.sh: an arbitrary --housekeeping reason switches nothing off.
 PROTOCOL_REASON_RE = re.compile(r"day-open|day-close|week-close|month-close|update-delivery|sched-[A-Za-z0-9._-]+")
 UNBOUND_MAX_AGE = dt.timedelta(hours=12)
+WHY_WRITE_MAX = 100
+ARGUMENT_MARK = "<аргумент>"
+# Shapes of a reason word that are logged as is (see loggable_reason).
+REASON_TEXT_RE = re.compile(
+    r"\(?[А-Яа-яЁё]+[,.;:)]?"   # fixed Russian text of the reason
+    r"|\(?[a-z][,)]"            # one-letter forms: (p, q, d,
+    r"|[a-z]?[^\w\s]{1,8}"       # punctuation: {}, $(...), s///)
+)
+PROGRAM_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}[,;:)]?")  # rg, session-guard.sh
+VARIABLE_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,31}")  # IWE_ROOT, only after "переменная"
+OPTION_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
+TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,80}")  # Edit, mcp__server__tool
+VARIABLE_WORDS = frozenset(("переменная", "переменной"))
+HIDDEN_AFTER = frozenset(("файл",))  # the file a refused call runs: a path may carry data
+GIT_COMMANDS = frozenset("""
+    add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file
+    check-attr check-ignore check-mailmap check-ref-format checkout checkout-index cherry
+    cherry-pick clean clone column commit commit-graph commit-tree config count-objects credential
+    describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export
+    fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo
+    format-patch fsck gc get-tar-commit-id grep hash-object help history hook imap-send index-pack init
+    interpret-trailers last-modified lfs log ls-files ls-remote ls-tree mailinfo mailsplit
+    maintenance merge merge-base merge-file merge-tree mergetool mktag mktree multi-pack-index mv
+    name-rev notes pack-objects pack-refs patch-id prune pull push range-diff read-tree rebase
+    reflog refs remote repack replace replay repo request-pull rerere reset restore rev-list
+    rev-parse revert rm send-email shortlog show show-branch show-index show-ref sparse-checkout
+    stage stash status stripspace submodule subtree switch symbolic-ref tag unpack-objects
+    update-index update-ref var verify-commit verify-pack verify-tag version whatchanged worktree
+    write-tree
+""".split())  # git --list-cmds=main, 24.12.2026, without internal helpers
+GH_COMMANDS = frozenset("""
+    alias api attestation auth browse cache codespace completion config copilot extension gist
+    gpg-key help issue label org pr project release repo ruleset run search secret ssh-key status
+    variable version workflow
+""".split())
+GH_ACTIONS = frozenset("""
+    add archive cancel checkout checks clone close comment create delete develop diff disable
+    download edit enable fork get install list lock login logout merge pin ready refresh remove
+    rename reopen rerun review set set-default setup-git status sync token transfer unarchive
+    unlock unpin update-branch upgrade upload view watch
+""".split())
+# Words that may follow a program in a reason: git and gh subcommands, commands of
+# the standard scripts that write_call allows by name.
+SUBCOMMANDS = {
+    "git": GIT_COMMANDS,
+    "gh": GH_COMMANDS,
+    **{name: allowed for name, allowed in write_call.BOOKKEEPING_SCRIPTS.items() if allowed},
+}
+SUBCOMMANDS["session-guard.sh"] = SUBCOMMANDS["session-guard.sh"] | write_call.SESSION_GUARD_READS | {
+    "close", "status", "sweep", "list"}
+SUBCOMMANDS["wp-inbox.sh"] = SUBCOMMANDS["wp-inbox.sh"] | {"add"}
+# Fixed text write_call puts right after such a program instead of a subcommand.
+FIXED_WORDS = frozenset(("(.py/.sh", "/dev/null));"))  # fixed text that is not Cyrillic
+FIXED_TAILS = frozenset(("с подстановкой в аргументах", "без команды", "двойное отрицание параметра"))
+NEXT_SUBCOMMANDS = {"gh": GH_ACTIONS}  # gh pr create: a second closed word
 REQUEST_ID_COMMAND = "python3 -c 'import uuid; print(uuid.uuid4().hex)'"
 ASSIGNMENT = r"[A-Za-z_][A-Za-z0-9_]*="
 # Only an assignment the shell would apply (before a command, or after export/env),
@@ -242,9 +297,93 @@ def decide(call, agent, root, now):
     if any(name != agent for name in started_for):
         return refusal("agent_mismatch", f"Закрытие дня начинается под своим именем: --agent {agent}.", wp)
     # REQUEST_ID_COMMAND and the other uuid one-liners are reads in write_call itself.
-    call_kind, _ = write_call.classify(tool, tool_input, call.get("cwd") or "", wp)
+    call_kind, write_reason = write_call.classify(tool, tool_input, call.get("cwd") or "", wp)
     if call_kind != write_call.WRITE:
         return {"outcome": "allow", "basis": call_kind}
+    result = admit_change(agent, root, now, conversation, tool, lines, kind, wp)
+    if result["outcome"] == "refuse":
+        result["why_write"] = loggable_reason(write_reason, tool)
+    return result
+
+
+def loggable_reason(reason, tool):
+    """Why write_call took the call for a change, safe for the log (WP-592 F11, 24.12).
+
+    For any tool but Bash the reason is the tool name (Edit, mcp__server__tool): kept
+    if it has the shape of a name. For Bash, write_call builds the reason from fixed
+    Russian text plus words of the command, and a command word may be a value (a
+    header with a token, a URL with a password, a file name, a message text). A word
+    is kept only where it cannot be a value: Cyrillic text and punctuation of the
+    reason; the first Latin word (the program or script name); after git, gh and the
+    standard scripts, words from the closed sets in SUBCOMMANDS and NEXT_SUBCOMMANDS
+    (any other word there ends the reason) or one of FIXED_TAILS; variable names after
+    "переменная". The file name between "файл" and the last dash is always hidden. Every other word becomes ARGUMENT_MARK;
+    an option keeps only its name and ends the reason. The program name itself is
+    not checked: a command whose first word is a secret would still log it.
+    Single-dash options are cut to two characters (sqlite3 -cmd -> "sqlite3 -c"):
+    a longer cut would let `curl -uPASSWORD` through.
+
+    The weekly parity report groups refusals by this field, so false refusals of
+    read-only commands show up without rebuilding commands from conversation logs.
+    """
+    reason = str(reason or "")
+    if tool != "Bash":
+        known = TOOL_NAME_RE.fullmatch(reason) or reason == write_call.UNKNOWN_TOOL
+        return reason if known else ARGUMENT_MARK
+    kept = []
+    program = None
+    expected = None  # closed set the next word must come from
+    variables = False
+    words = reason.split()
+    hiding_file = False
+    last_dash = max((i for i, w in enumerate(words) if w == "—"), default=-1)
+    for index, word in enumerate(words):
+        bare = word.rstrip(",;:)")
+        if hiding_file:
+            if index != last_dash:
+                continue
+            hiding_file = False
+        if word.startswith("--"):
+            option = word.split("=", 1)[0]
+            kept.append(option if OPTION_NAME_RE.fullmatch(option[2:]) else ARGUMENT_MARK)
+            break
+        if word.startswith("-") and len(word) > 1:
+            kept.append(word[:2])
+            break
+        if expected is not None:
+            tail = " ".join(words[index:])
+            if tail in FIXED_TAILS:
+                kept.append(tail)
+                break
+            if bare not in expected:
+                kept.append(ARGUMENT_MARK)
+                break
+            kept.append(word)
+            expected = NEXT_SUBCOMMANDS.get(program) if expected is SUBCOMMANDS.get(program) else None
+            continue
+        if variables and VARIABLE_RE.fullmatch(bare):
+            kept.append(word)
+            continue
+        variables = bare in VARIABLE_WORDS
+        if kept and kept[-1] in HIDDEN_AFTER and last_dash > index:
+            kept.append(ARGUMENT_MARK)
+            hiding_file = True
+            continue
+        if REASON_TEXT_RE.fullmatch(word) or word in FIXED_WORDS:
+            safe = True
+        elif program is None and PROGRAM_RE.fullmatch(word):
+            safe, program = True, bare
+            expected = SUBCOMMANDS.get(bare)
+        else:
+            safe = False
+        kept.append(word if safe else ARGUMENT_MARK)
+    return " ".join(kept)[:WHY_WRITE_MAX]
+
+
+def admit_change(agent, root, now, conversation, tool, lines, kind, wp):
+    """Decision for a call that changes something: protocol mark, session, Ritual, inbox."""
+    runtime_dir = os.path.join(root, ".iwe-runtime")
+    sessions_dir = os.path.join(runtime_dir, "sessions")
     if kind in ("protocol", "unbound_protocol"):
         return {"outcome": "allow", "basis": kind}
     if lines is None:
@@ -318,6 +457,7 @@ def cmd_check(agent, root, raw):
             "ts": started.strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": agent,
             "conversation": str(call.get("session_id") or ""), "tool": call.get("tool_name"), "program": program_of(call),
             "outcome": result["outcome"], "basis": result["basis"], "wp": result.get("wp", ""),
+            **({"why_write": result["why_write"]} if "why_write" in result else {}),
             "ms": int((dt.datetime.now(dt.timezone.utc) - started).total_seconds() * 1000),
         })
     return result

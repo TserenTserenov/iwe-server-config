@@ -454,8 +454,9 @@ def verify_session(workspace: Path, agent: str, session_id: str, harness: str,
     semaphore = workspace / ".iwe-runtime" / "sessions" / f"{agent}-{session_id}.open"
     raw = proof.snapshot(semaphore)
     require_claim_syntax(raw)
+    conversation_key = "kimi_conversation_id" if agent == "kimi" else "harness_session_id"
     require(proof.field(raw, "agent") == agent and proof.field(raw, "session_id") == session_id
-            and proof.field(raw, "harness_session_id") == harness, "session owner mismatch")
+            and proof.field(raw, conversation_key) == harness, "session owner mismatch")
     require(proof.field(raw, "close_path") in {"quick-close", "peer-session", "unknown"},
             "unsupported session close path")
     governance = canonical_path(proof.field(raw, "governance_worktree"))

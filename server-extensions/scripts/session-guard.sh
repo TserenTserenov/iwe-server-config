@@ -14270,6 +14270,15 @@ if [ "$CMD" = "heartbeat" ]; then
     || fail "heartbeat: close transition уже подготовлен" 1
   _append_heartbeat_atomic "$SEM_FILE" "$AGENT" "$SESSION_ID_ARG" "$OWNER_PID" "$(now_iso)" \
     || fail "heartbeat: atomic write/fsync/post-validation не прошли" 1
+  # WP-561 (24.12): a restarted conversation proves its new pid here, before its
+  # first guarded write. Only the claude process of the conversation that opened
+  # the mark may become its owner: agent-heartbeat.sh passes the pid of its own
+  # short-lived shell, and another conversation can name this mark by id.
+  case "$AGENT:$(basename -- "$(ps -p "$OWNER_PID" -o comm= 2>/dev/null || true)")" in
+    claude:*claude*|claude-code:*claude*)
+      if _pilot_release_caller_owns "$SEM_FILE" "$AGENT"; then _refresh_owner_pid "$SEM_FILE"; fi
+      ;;
+  esac
   release_session_transition_lock \
     || fail "heartbeat: запись завершена, но transition lock не освободился" 1
   echo "Heartbeat recorded: $AGENT/$SESSION_ID_ARG"

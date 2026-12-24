@@ -341,6 +341,17 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         with self.assertRaises(proof.ProofError):
             close.verify_session(self.root, "codex", "owned", "different-thread")
 
+    def test_kimi_conversation_identity_proves_session_ownership(self) -> None:
+        kimi_sem = self.root / ".iwe-runtime/sessions/kimi-owned.open"
+        self.sem.rename(kimi_sem)
+        kimi_sem.write_text(kimi_sem.read_text().replace(
+            "agent: codex\nsession_id: owned\nharness_session_id: native-thread",
+            "agent: kimi\nsession_id: owned\nkimi_conversation_id: session-kimi-native"))
+        result = close.verify_session(self.root, "kimi", "owned", "session-kimi-native")
+        self.assertEqual(result["result"], "ok")
+        with self.assertRaises(proof.ProofError):
+            close.verify_session(self.root, "kimi", "owned", "session-other")
+
     def test_missing_session_does_not_fall_back(self) -> None:
         with self.assertRaises(OSError):
             close.verify_session(self.root, "codex", "missing", "native-thread")

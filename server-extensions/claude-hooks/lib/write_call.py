@@ -922,6 +922,9 @@ def journal_path(path, cwd=""):
     return bool(JOURNAL_FILE_RE.match(os.path.relpath(real, root)))
 
 
+UNKNOWN_TOOL = "неизвестный инструмент"
+
+
 def classify(tool_name, tool_input, cwd="", named_wp=""):
     """named_wp ("WP-N"): edits of that WP's card and INBOX.md are inbox triage."""
     tool_input = tool_input or {}
@@ -938,7 +941,7 @@ def classify(tool_name, tool_input, cwd="", named_wp=""):
         return WRITE, tool_name
     if tool_name == "Bash":
         return classify_bash(tool_input.get("command") or "", cwd)
-    return WRITE, tool_name or "неизвестный инструмент"
+    return WRITE, tool_name or UNKNOWN_TOOL
 
 
 def main(argv):

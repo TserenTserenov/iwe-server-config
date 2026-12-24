@@ -191,5 +191,33 @@ class KimiRefusalTest(unittest.TestCase):
                              [dt.datetime(2026, 12, 13, 5, 44, 47, 8000), dt.datetime(2026, 12, 13, 7, 0)])
 
 
+
+class AdmissionReasonTest(unittest.TestCase):
+    """Refusals grouped by why_write, the reason the check took the call for a change (WP-592 F11)."""
+
+    def test_refusals_are_grouped_by_why_write_and_old_rows_are_named(self):
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = [{"ts": now, "agent": "codex", "conversation": "c1", "outcome": "deny", "basis": "no_session",
+                 "why_write": "rg с раскрытием скобок {} в аргументах"}] * 3
+        rows += [{"ts": now, "agent": "codex", "conversation": "c1", "outcome": "deny", "basis": "no_session"}]
+        rows += [{"ts": now, "agent": "codex", "conversation": "c2", "outcome": "allow", "basis": "admitted_none"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_jsonl(Path(tmp) / parity.ADMISSION, rows)
+            text = parity.report([tmp], 7, [tmp])
+        self.assertIn("   3  rg с раскрытием скобок {} в аргументах", text)
+        self.assertIn(f"   1  {parity.NO_WHY_WRITE}", text)
+        self.assertNotIn("прочие причины", text)
+
+    def test_reasons_beyond_the_top_are_summed_as_other(self):
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = [{"ts": now, "agent": "kimi", "conversation": "c1", "outcome": "would_deny",
+                 "basis": "no_session", "why_write": f"команда prog{i} не из списка чтения"}
+                for i in range(parity.WHY_WRITE_TOP + 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_jsonl(Path(tmp) / parity.ADMISSION, rows)
+            text = parity.report([tmp], 7, [tmp])
+        self.assertRegex(text, r"\s2  прочие причины")
+
+
 if __name__ == "__main__":
     unittest.main()
