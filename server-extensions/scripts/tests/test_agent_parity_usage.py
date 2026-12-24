@@ -219,5 +219,46 @@ class AdmissionReasonTest(unittest.TestCase):
         self.assertRegex(text, r"\s2  прочие причины")
 
 
+class CommitBarrierTest(unittest.TestCase):
+    """Section 2b: commit-time session barrier, observation week (WP-592 F11)."""
+
+    def test_commits_are_counted_per_repo_and_named_by_caller(self):
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        base = {"ts": now, "repo": "/Users/x/IWE", "repo_home": "/Users/x/IWE",
+                "rc": 0, "staged": 1, "reason": ""}
+        rows = [dict(base, outcome="allow", agent="claude", callers="git<bash<claude")] * 2
+        rows += [dict(base, outcome="would_deny", rc=6, agent="none", callers="git<mac-canon-sync.sh<launchd")]
+        rows += [dict(base, outcome="check_failed", rc=127, agent="none", callers="git<zsh")]
+        # A worktree of the same repository is the same repository, not a second one.
+        rows += [dict(base, repo="/Users/x/IWE/.iwe-runtime/isolated-worktrees/wp-1", outcome="allow",
+                      agent="claude", callers="git<bash<claude")]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_jsonl(Path(tmp) / parity.BARRIER, rows)
+            text = parity.report([tmp], 7, [tmp])
+        self.assertIn("хранилищ с проверкой (по журналу): 1", text)
+        self.assertIn("IWE                      сохранений    5  пропустила бы    3  остановила бы    1  сбоев проверки   1", text)
+        self.assertIn("   3  claude — allow", text)
+        self.assertIn("   1  mac-canon-sync.sh — would_deny", text)
+        self.assertIn("   1  не определён — check_failed", text)
+
+    def test_rows_outside_the_window_and_broken_rows_are_skipped(self):
+        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / parity.BARRIER
+            write_jsonl(log, [{"ts": old, "repo": "/r/IWE", "outcome": "would_deny", "agent": "none"},
+                              {"ts": now, "repo": "/r/IWE", "outcome": "allow", "agent": "kimi"}])
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write("garbage\n[1, 2]\n{\"ts\": 5}\n")
+            text = parity.report([tmp], 7, [tmp])
+        self.assertIn("сохранений    1  пропустила бы    1  остановила бы    0", text)
+        self.assertIn("   1  kimi — allow", text)
+
+    def test_no_barrier_log_says_no_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = parity.report([tmp], 7, [tmp])
+        self.assertIn("2б. Проверка открытой сессии при сохранении", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,12 @@ parity criteria agreed there, the same way for every agent (Claude included):
    change; refusals are grouped by it, so a read-only command form that keeps being
    stopped shows up here instead of being rebuilt from conversation logs by hand.
 
+2b. Commit-time session barrier (WP-592 F11, DRR 24.12.2026), observation week:
+   .githooks/session-barrier writes commit-session-barrier.log; commits per repo
+   that it would allow or refuse, and who made them. The block is switched on only
+   after the hourly sync, Day Close, the pilot's own commits and scheduled jobs
+   are seen passing here.
+
 3. Model usage of Codex and Kimi (WP-592 F6, peer session 2026-12-13-02): per
    run kind (interactive conversation, subagent, guardian approval review,
    peer/probe `exec` run) — conversations, model calls, input tokens (cached
@@ -52,6 +58,10 @@ import long_choice_count  # noqa: E402  (sibling module, the folder is not a pac
 STYLE_CHECKS = "style-checks-total.log"
 STYLE_VIOLATIONS = "style-violations.log"
 ADMISSION = "agent-admission.log"
+BARRIER = "commit-session-barrier.log"
+# Process names that say nothing about who made a commit: skipped when naming the caller.
+PLAIN_PROCESSES = frozenset(("git", "bash", "sh", "zsh", "env", "-bash", "-zsh", "login", "python3", "Python"))
+BARRIER_TOP = 10
 NEXT_TARGET, NEXT_INTERIM = 99.0, 97.0
 # Refusal bases written by .claude/hooks/lib/agent_admission.py, in plain words.
 REASON_NAMES = {
@@ -135,6 +145,55 @@ def admission_stats(sources, since):
                     agent["why_write"][str(row.get("why_write") or NO_WHY_WRITE)] += 1
                     agent["refused_convs"].add(conv)
     return stats
+
+
+def barrier_caller(row):
+    """Who made the commit: the agent, else the first named program above git and the shells."""
+    if row.get("agent") not in (None, "", "none"):
+        return str(row["agent"])
+    for name in str(row.get("callers") or "").split("<"):
+        if name and name not in PLAIN_PROCESSES:
+            return name
+    return "не определён"
+
+
+def barrier_stats(sources, since):
+    """Commit-time session barrier (WP-592 F11, observation week): outcomes per repo and caller."""
+    repos, callers = {}, Counter()
+    for path in find_logs(sources, BARRIER):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    ts = dt.datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%SZ")
+                except (ValueError, KeyError, TypeError) as exc:
+                    print(f"пропущена строка журнала проверки при сохранении {path}: {exc}", file=sys.stderr)
+                    continue
+                if ts < since:
+                    continue
+                outcome = str(row.get("outcome") or "?")
+                # Worktrees of one repository share repo_home; older rows only have repo.
+                home = str(row.get("repo_home") or row.get("repo") or "?")
+                repos.setdefault(home, Counter())[outcome] += 1
+                callers[(barrier_caller(row), outcome)] += 1
+    return repos, callers
+
+
+def barrier_lines(sources, since):
+    out = ["", "2б. Проверка открытой сессии при сохранении (git), неделя наблюдения: ничего не останавливает"]
+    repos, callers = barrier_stats(sources, since)
+    if not repos:
+        return out + ["   данных нет"]
+    out.append(f"   хранилищ с проверкой (по журналу): {len(repos)}")
+    for home, c in sorted(repos.items()):
+        out.append(f"   {os.path.basename(home):24} сохранений {sum(c.values()):4}  пропустила бы {c['allow']:4}"
+                   f"  остановила бы {c['would_deny']:4}  сбоев проверки {c['check_failed']:3}")
+    out.append("   кто сохранял (сверить: штатная ли это работа без сессии?):")
+    for (caller, outcome), n in callers.most_common(BARRIER_TOP):
+        out.append(f"   {'':2}{n:4}  {caller} — {outcome}")
+    return out
 
 
 USAGE_KINDS = {
@@ -456,6 +515,7 @@ def report(sources, days, agent_homes):
             rest = sum(a["why_write"].values()) - sum(n for _, n in a["why_write"].most_common(WHY_WRITE_TOP))
             if rest:
                 out.append(f"   {'':14}{rest:4}  прочие причины")
+    out += barrier_lines(sources, since_utc)
     out += usage_section(agent_homes, since_utc)
     out.append("")
     try:
