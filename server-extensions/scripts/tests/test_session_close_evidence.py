@@ -278,6 +278,82 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
             self.verify()
 
+    def worktree_named_claim(self, *, push: bool = True, declare: bool = True) -> Path:
+        """A commit claimed under the name of the linked worktree it was made in."""
+        site = self.workspace_site()
+        self.publish(site, "README.md", "Site base\n")
+        linked = self.root / ".iwe-runtime/isolated-worktrees/site-wp578"
+        git(site, "worktree", "add", "-b", "wp578", str(linked))
+        (linked / "config.mts").write_text("export default {}\n")
+        git(linked, "add", "--", "config.mts")
+        git(linked, "commit", "-m", "config.mts")
+        if push:
+            git(linked, "push", "origin", "HEAD:main")
+            git(site, "pull", "--ff-only", "origin", "main")
+        files = self.file_claim(site, "config.mts") if declare else ""
+        self.sem.write_text(self.sem.read_text() + files
+                            + f"commit: site-wp578 {git(linked, 'rev-parse', 'HEAD')}\n")
+        return linked
+
+    def test_claim_named_after_linked_worktree_passes(self) -> None:
+        self.worktree_named_claim()
+        self.assertEqual(self.verify()["commits_checked"], 3)
+
+    def test_worktree_name_and_repository_name_claims_are_checked_together(self) -> None:
+        linked = self.worktree_named_claim()
+        self.sem.write_text(self.sem.read_text()
+                            + f"commit: site {git(linked, 'rev-parse', 'HEAD')}\n")
+        self.assertEqual(self.verify()["commits_checked"], 4)
+
+    def test_unpublished_claim_named_after_linked_worktree_blocks(self) -> None:
+        self.worktree_named_claim(push=False)
+        with self.assertRaisesRegex(proof.ProofError, "lacks verified publication: site "):
+            self.verify()
+
+    def test_linked_worktree_of_undeclared_repository_blocks(self) -> None:
+        self.worktree_named_claim(declare=False)
+        with self.assertRaisesRegex(proof.ProofError, "owned repository: site-wp578"):
+            self.verify()
+
+    def test_canonical_copy_wins_over_linked_worktree_with_its_name(self) -> None:
+        self.worktree_named_claim()
+        self.site_clone(self.root / "site-wp578", self.site_remote("other"))
+        with self.assertRaisesRegex(proof.ProofError, "owned repository: site-wp578"):
+            self.verify()
+
+    def workspace_repository(self) -> str:
+        """Make the workspace itself a claimed repository and return its commit."""
+        remote = self.site_remote("root")
+        git(self.root, "init", "--initial-branch=main")
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "config", "user.name", "Test")
+        git(self.root, "config", "user.email", "test@example.invalid")
+        sha = self.publish(self.root, "root.md", "Root\n")
+        self.sem.write_text(self.sem.read_text() + self.file_claim(self.root, "root.md"))
+        return sha
+
+    def test_worktree_called_iwe_root_does_not_take_root_claims(self) -> None:
+        self.worktree_named_claim()
+        sha = self.workspace_repository()
+        git(self.root / "site", "worktree", "add", "--detach",
+            str(self.root / ".iwe-runtime/isolated-worktrees/iwe-root"))
+        self.sem.write_text(self.sem.read_text() + f"commit: iwe-root {sha}\n")
+        self.assertEqual(self.verify()["commits_checked"], 4)
+
+    def test_claim_named_after_worktree_of_the_workspace_repository_passes(self) -> None:
+        sha = self.workspace_repository()
+        git(self.root, "worktree", "add", "--detach",
+            str(self.root / ".iwe-runtime/isolated-worktrees/root-wp578"))
+        self.sem.write_text(self.sem.read_text() + f"commit: root-wp578 {sha}\n")
+        self.assertEqual(self.verify()["commits_checked"], 3)
+
+    def test_claim_limit_holds_after_names_are_merged(self) -> None:
+        linked = self.worktree_named_claim()
+        sha = git(linked, "rev-parse", "HEAD")
+        self.sem.write_text(self.sem.read_text() + f"commit: site {sha}\n" * 32)
+        with self.assertRaisesRegex(proof.ProofError, "too many claims"):
+            self.verify()
+
     def test_differently_cased_workspace_path_is_not_outside(self) -> None:
         self.workspace_site()
         cased = self.base / self.root.name.upper() / "scratch" / "site" / ".git"

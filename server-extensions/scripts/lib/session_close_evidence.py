@@ -146,6 +146,29 @@ def registered_checkout(repo: Path, candidate: Path) -> None:
             "checkout is not uniquely registered")
 
 
+def claims_by_repository(workspace: Path, declared: set[Path],
+                         commits: dict[str, list[claim_line.Claim]]
+                         ) -> dict[str, list[claim_line.Claim]]:
+    """Move claims named after a linked session worktree to the repository it belongs to.
+
+    session-guard.sh (_resolve_repo_checkout) already reads such a name this way, so it
+    cannot be forgotten once published. Every moved commit is still proved under the
+    repository name. A canonical copy with the claimed name always wins."""
+    parents = (workspace, workspace / "DS-MCP", workspace / "DS-IT-systems")
+    grouped: dict[str, list[claim_line.Claim]] = defaultdict(list)
+    for name, claims in commits.items():
+        linked = workspace / ISOLATED_CLONES / name
+        if (name != "iwe-root" and (linked / ".git").is_file()
+                and not any((parent / name / ".git").exists() for parent in parents)):
+            common = common_dir(linked)
+            if common in declared:
+                registered_checkout(common.parent, linked)
+                name = "iwe-root" if common.parent == workspace else common.parent.name
+        grouped[name].extend(claims)
+        require(len(grouped[name]) <= 32, "too many claims in one repository")
+    return dict(grouped)
+
+
 def repository_checkouts(repo: Path, claims: list[claim_line.Claim],
                          governance: Path, reports: Path) -> set[Path]:
     checkouts = set()
@@ -464,7 +487,7 @@ def verify_session(workspace: Path, agent: str, session_id: str, harness: str,
     report = proof.field(raw, "orz_file")
     require(scope.exact_path(report), "invalid recorded report address")
     files, declared = session_files(raw, report, common_dir(reports))
-    commits = session_commits(raw)
+    commits = claims_by_repository(workspace, declared, session_commits(raw))
     checked_common = set()
     all_snapshots = []
     tips = []
