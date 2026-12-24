@@ -45,6 +45,9 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 import phase_status  # noqa: E402 — lib path set above
 
+CLAIMS_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "session-phase-claims.py")
+CLAIMS_LIMIT_SEC = 12  # below the 20 s the guard gives this whole script
+
 ENTRY_RE = re.compile(r"^## (И-\d+) · .* · новое$")
 SUMMARY_PREFIXES = ("Просьба: ", "Выжимка: ")
 SUMMARY_LIMIT = 140
@@ -602,6 +605,19 @@ def safe_handoff_lines(opts):
         return [f"Передача прошлой сессии не собрана ({type(error).__name__}): прочитай «Осталось» карточки"]
 
 
+def claims_lines(opts):
+    """Phases other sessions hold (WP-561 F119); a separate process, so its limit is hard."""
+    if not os.path.isfile(CLAIMS_SCRIPT):
+        return []
+    try:
+        done = subprocess.run([sys.executable, CLAIMS_SCRIPT, "open", "--gov", opts.gov, "--wp", opts.wp],
+                              capture_output=True, encoding="utf-8", errors="replace", check=True, timeout=CLAIMS_LIMIT_SEC)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"session-open-message: claims not read: {type(error).__name__}: {error}", file=sys.stderr)
+        return ["Занятые фазы не прочитаны: до первой правки проверь их командой show"]
+    return done.stdout.splitlines()
+
+
 def render(opts):
     entries = []
     if opts.inbox_new not in ("0", "unknown", ""):
@@ -622,6 +638,7 @@ def render(opts):
         lines += [f"- {entry_id}: {summary or 'без выжимки'}" for entry_id, summary in entries]
     lines.append(f"Карточка и фазы с прошлой сессии ({opts.last_session or 'не записана'}):")
     lines += [f"- {change}" for change in card_changes(opts.gov, opts.wp, opts.last_session)]
+    lines += claims_lines(opts)
     lines += safe_handoff_lines(opts)
     lines.append(f"Ритуал: {RITUAL_TEXT.get(opts.verdict, RITUAL_TEXT['full'])}")
     if answer_required:

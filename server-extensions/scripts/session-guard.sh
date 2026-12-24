@@ -15144,6 +15144,11 @@ print(json.dumps(event, ensure_ascii=False))
     python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wp-clerk.py" observe-close \
       --sem "$SEM_FILE" --orz "$ORZ_FILE" --iwe-root "$IWE_ROOT" --gov-repo "$GOV_REPO" \
       --log "$IWE_ROOT/.iwe-runtime/wp-clerk/observe.jsonl" </dev/null 195>&- 196>&- || true
+    # WP-561 Ф119 (pilot 24.12): remind of an unfinished phase claim and write the
+    # published number of a submitted one. Always exits 0, bounded by its own limits.
+    python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session-phase-claims.py" close \
+      --sem "$SEM_FILE" --gov "$IWE_ROOT/$GOV_REPO" \
+      --log "$IWE_ROOT/.iwe-runtime/phase-claims/close.jsonl" </dev/null 195>&- 196>&- || true
   fi
 
   DEFERRED_NO_REFLECTION_EVENT=""
