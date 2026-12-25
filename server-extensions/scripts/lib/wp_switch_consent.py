@@ -279,6 +279,25 @@ def _wp_number(value):
     return int(match[1]) if match else None
 
 
+def _opened(mark):
+    return mark.get("created_at") or mark.get("opened_at") or ""
+
+
+def _last_working_wp(marks):
+    """WP number of the latest mark that names a WP, or None.
+
+    Marks are stamped to the second. Among marks of the same second the later one
+    names the WP it switched from, so a WP that was switched from is not the last.
+    Returning to an already left WP within one second stays ambiguous.
+    """
+    working = [m for m in marks if _wp_number(m.get("wp"))]
+    newest = max(map(_opened, working), default=None)
+    tied = [m for m in working if _opened(m) == newest]
+    left = {_wp_number(m.get("switch_from")) for m in tied}
+    current = [m for m in tied if _wp_number(m["wp"]) not in left] or tied
+    return _wp_number(current[0]["wp"]) if current else None
+
+
 def _pending_grant(journal):
     """The latest grant of the conversation, after later revocations: (ts, {numbers})."""
     pending_ts, pending = None, set()
@@ -318,9 +337,7 @@ def check(sessions_dir, journal, agent, harness, wp, now=None):
     now = now or datetime.now(timezone.utc)
     target = _wp_number(wp)
     marks = conversation_marks(sessions_dir, agent, harness)
-    working = [m for m in marks if _wp_number(m.get("wp"))]
-    last = max(working, key=lambda m: m.get("created_at") or m.get("opened_at") or "", default=None)
-    previous = _wp_number(last["wp"]) if last else None
+    previous = _last_working_wp(marks)
 
     ts, granted = _pending_grant(journal)
     used = {m.get("switch_consent_ts") for m in marks}

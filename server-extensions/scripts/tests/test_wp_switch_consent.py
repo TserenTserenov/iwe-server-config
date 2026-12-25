@@ -1,4 +1,5 @@
 """Consent parser and switch verdict (WP-561 F104). Run: python3 scripts/tests/test_wp_switch_consent.py"""
+import itertools
 import json
 import sys
 import tempfile
@@ -170,6 +171,20 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.verdict(), "first")
         self.mark("claude-code-1.open", "WP-700", "2026-12-07T11:00:00Z")
         self.assertEqual(self.verdict(), "same")
+
+    def test_marks_of_one_second_follow_the_recorded_switch(self):
+        # Every order of file names: the directory listing must not decide.
+        same_second = "2026-12-05T10:00:00Z"
+        opened = (("WP-561", ""), ("WP-700", "switch_from: WP-561\n"), ("WP-701", "switch_from: WP-700\n"))
+        for names in itertools.permutations(("a", "b", "c")):
+            with self.subTest(names=names):
+                for name, (wp, extra) in zip(names, opened):
+                    self.mark(f"claude-code-{name}.open", wp, same_second, extra=extra)
+                self.assertEqual(self.verdict("WP-701"), "same")
+                self.assertEqual(self.verdict("WP-561"), "missing")
+                self.assertEqual(self.verdict("WP-700"), "missing")
+        self.mark("claude-code-later.open", "WP-700", "2026-12-05T10:00:01Z")
+        self.assertEqual(self.verdict("WP-700"), "same")
 
     def test_closed_mark_still_counts_and_other_conversations_do_not(self):
         self.mark("claude-code-1.open.closed", "WP-561", "2026-12-07T11:00:00Z")
