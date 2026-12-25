@@ -21,7 +21,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 USER_SITE=$(python3 -c 'import site; print(site.getusersitepackages())')
 export PYTHONPATH="$USER_SITE${PYTHONPATH:+:$PYTHONPATH}"
 HOME="$H" python3 -c 'import yaml' 2>/dev/null || fail "PyYAML is not importable: the test cannot reach the code under test"
-gen() { HOME="$H" python3 "$GEN" "$@" >"$TMP/out" 2>"$TMP/err"; }
+# The synthetic pack is a plain folder, so the rules are read from its files (section 9 covers the default).
+gen() { HOME="$H" python3 "$GEN" --rules-ref WORKTREE "$@" >"$TMP/out" 2>"$TMP/err"; }
 reset_pack() { rm -rf "$H/IWE"; mkdir -p "$PACK" "$H/IWE/.claude"; }
 # rule ID TYPE PRIORITY [extra frontmatter lines...]: a valid rule plus the extras.
 rule() {
@@ -230,5 +231,36 @@ rule AR.348 behavioural 6 "agents: {$FULL}"
 gen; [ "$?" -eq 0 ] || fail "old and marked rules must build: $(cat "$TMP/err")"
 grep -q 'rule_count: 5' "$REG" || fail "old and marked rules must all be in the registry"
 gen --validate; [ "$?" -eq 0 ] || fail "old and marked rules must pass strict validation: $(cat "$TMP/err")"
+
+# 9. A write from the shared pack reads origin/main, not the files on disk (WP-592 F15) ---
+bare() { HOME="$H" python3 "$GEN" "$@" >"$TMP/out" 2>"$TMP/err"; }
+pack_git() { git -C "$H/IWE/PACK-agent-rules" -c user.name=t -c user.email=t@t "$@" >/dev/null; }
+ids() { python3 -c 'import yaml,sys; print(" ".join(r["id"] for r in yaml.safe_load(open(sys.argv[1]))["rules"]))' "$REG"; }
+reset_pack
+rule AR.001 structural 1
+bare; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'rules-ref WORKTREE' "$TMP/err" || fail "no origin/main: rc=$rc, expected a refusal that names the way out"
+[ ! -e "$REG" ] || fail "no origin/main: the list was written from the files"
+pack_git init -q -b main; pack_git add rules; pack_git commit -q -m one
+pack_git update-ref refs/remotes/origin/main HEAD
+rule AR.002 behavioural 6
+bare; [ "$?" -eq 0 ] || fail "default write: $(cat "$TMP/err")"
+[ "$(ids)" = "AR.001" ] || fail "default write must read origin/main, got: $(ids)"
+grep -q 'from refs/remotes/origin/main [0-9a-f]\{10\}' "$TMP/out" || fail "default write must name the commit: $(cat "$TMP/out")"
+gen; [ "$?" -eq 0 ] || fail "WORKTREE write: $(cat "$TMP/err")"
+[ "$(ids)" = "AR.001 AR.002" ] || fail "WORKTREE must read the files, got: $(ids)"
+# The shared pack under another spelling is still the shared pack.
+ln -s "$H/IWE/PACK-agent-rules" "$TMP/pack-link"
+for spelling in "$H/IWE/.claude/../PACK-agent-rules" "$TMP/pack-link"; do
+    bare --pack "$spelling"; [ "$?" -eq 0 ] || fail "$spelling: $(cat "$TMP/err")"
+    [ "$(ids)" = "AR.001" ] || fail "$spelling must read origin/main, got: $(ids)"
+done
+bare --check; [ "$?" -eq 4 ] || fail "--check without a ref must still compare with the files of the pack"
+printf -- '---\nid: AR.003\n---\nbody\n' > "$PACK/AR.003.md"
+bare --validate; [ "$?" -eq 2 ] || fail "--validate must still read the files of the shared pack"
+rm "$PACK/AR.003.md"
+cp -R "$H/IWE/PACK-agent-rules" "$TMP/other-pack"
+bare --pack "$TMP/other-pack"; [ "$?" -eq 0 ] || fail "another --pack: $(cat "$TMP/err")"
+[ "$(ids)" = "AR.001 AR.002" ] || fail "another --pack must read its files, got: $(ids)"
 
 echo "PASS: rule lock contract (generator + engine)"

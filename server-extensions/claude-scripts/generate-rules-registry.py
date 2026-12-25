@@ -8,6 +8,9 @@ generate-rules-registry.py — собрать rules-registry.yaml из PACK-agen
 Запуск: python3 generate-rules-registry.py [--validate] [--output PATH] [--write-through-symlink]
 Output: ~/IWE/.claude/rules-registry.yaml (по умолчанию)
 
+Запись из общей копии пака берёт правила из refs/remotes/origin/main, а не из рабочих файлов
+(WP-592 Ф15); ещё не отправленную правку пака собирает --rules-ref WORKTREE.
+
 Запись через ссылку отклоняется с кодом 3 (WP-7 Ф292): на Цехе реестр — ссылка
 в клон iwe-local-config, и запись сквозь неё пачкает клон.
 """
@@ -29,6 +32,9 @@ import check_rule_agents as rule_agents
 
 PACK = Path.home() / "IWE" / "PACK-agent-rules"
 OUTPUT = Path.home() / "IWE" / ".claude" / "rules-registry.yaml"
+# WP-592 F15: what a write from the shared pack reads; its working files may stand on any branch.
+SHARED_PACK_REF = "refs/remotes/origin/main"
+WORKTREE_REF = "WORKTREE"  # --rules-ref value for the working files
 
 # WP-7 F294: `hook` is no longer required. Whether a rule has a lock (a binding to the
 # rule engine) is derived by derive_lock(); a rule without one is still a valid rule.
@@ -379,6 +385,7 @@ def export_rules(pack, ref, target):
     def git(*args):
         proc = subprocess.run(["git", "-C", str(pack), *args], capture_output=True, check=False)
         if proc.returncode:
+            print(f"Правила из рабочих файлов пака: --rules-ref {WORKTREE_REF}", file=sys.stderr)
             print(f"ERROR: git {args[0]} {ref}: {proc.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             sys.exit(1)
         return proc.stdout
@@ -532,7 +539,9 @@ def parse_args(argv):
                       help="compare the registry at --output with what the pack gives; nothing is written")
     parser.add_argument("--pack", type=Path, default=PACK, help=f"copy of the rules pack (default: {PACK})")
     parser.add_argument("--rules-ref", metavar="REF",
-                        help="read the rules from this git ref of the pack (origin/main), not from its working files")
+                        help=f"read the rules from this git ref of the pack; {WORKTREE_REF}: from its working files. "
+                             f"Default: a write from the shared pack reads {SHARED_PACK_REF}, "
+                             "--validate, --check and another --pack read the working files")
     parser.add_argument("--allow-lock-loss", action="append", default=[], metavar="AR.NNN",
                         help="the check of this rule is switched off on purpose (pilot decision); repeatable")
     parser.add_argument("--output", type=Path, default=OUTPUT,
@@ -542,6 +551,19 @@ def parse_args(argv):
                              "keeping the link. On tsekh-1 the registry is updated by committing it "
                              "to iwe-local-config and fast-forwarding the clone instead")
     return parser.parse_args(argv)
+
+
+def is_shared_pack(pack):
+    """The shared copy however it is spelled: relative, through "..", a link, another letter case."""
+    return pack.exists() and PACK.exists() and os.path.samefile(pack, PACK)
+
+
+def rules_source(args):
+    """The git ref of the pack to read the rules from; None: its working files."""
+    if args.rules_ref:
+        return None if args.rules_ref == WORKTREE_REF else args.rules_ref
+    writing = not (args.validate or args.check)
+    return SHARED_PACK_REF if writing and is_shared_pack(args.pack) else None
 
 
 def main(argv=None):
@@ -558,11 +580,12 @@ def main(argv=None):
 
     # generate: skip-invalid (best-effort реестр из валидных); --validate: строгий gate
     external_refs, rejected, commit = [], [], None
+    ref = rules_source(args)
     with tempfile.TemporaryDirectory() as exported:
         rules_dir = args.pack / "rules"
-        if args.rules_ref:
+        if ref:
             rules_dir = Path(exported)
-            commit = export_rules(args.pack, args.rules_ref, rules_dir)
+            commit = export_rules(args.pack, ref, rules_dir)
         registry = build_registry(rules_dir, skip_invalid=not args.validate, external_refs=external_refs,
                                   rejected=rejected)
     built = {rule["id"]: rule for rule in registry["rules"]}
@@ -589,7 +612,9 @@ def main(argv=None):
         yaml.safe_dump(registry, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
     print(f"OK: registry generated → {output}")
-    print(f"     {registry['rule_count']} rules" + (f" from {args.rules_ref} {commit[:10]}" if commit else ""))
+    print(f"     {registry['rule_count']} rules" + (f" from {ref} {commit[:10]}" if commit else " from the working files"))
+    if ref == SHARED_PACK_REF and not args.rules_ref:
+        print(f"     неотправленные правки пака не вошли; собрать с ними: --rules-ref {WORKTREE_REF}")
     print_lock_counts(registry)
     print_agent_counts(registry)
     types = {}

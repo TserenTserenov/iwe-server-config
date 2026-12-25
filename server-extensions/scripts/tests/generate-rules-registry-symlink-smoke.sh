@@ -33,7 +33,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 USER_SITE=$(python3 -c 'import site; print(site.getusersitepackages())')
 export PYTHONPATH="$USER_SITE${PYTHONPATH:+:$PYTHONPATH}"
 HOME="$H" python3 -c 'import yaml' 2>/dev/null || fail "PyYAML is not importable: the test cannot reach the guard"
-gen() { HOME="$H" python3 "$GEN" "$@" >"$TMP/out" 2>"$TMP/err"; }
+# The synthetic pack is a plain folder, so the rules are read from its files.
+gen() { HOME="$H" python3 "$GEN" --rules-ref WORKTREE "$@" >"$TMP/out" 2>"$TMP/err"; }
 tree() { (cd "$1" && find . | LC_ALL=C sort); }
 
 # 1. Regular file at the default path is written.
