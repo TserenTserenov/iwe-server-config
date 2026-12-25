@@ -13,21 +13,26 @@ Output: ~/IWE/.claude/rules-registry.yaml (по умолчанию)
 """
 
 import argparse
+import io
+import json
 import os
 import re
+import subprocess
 import sys
-import yaml
+import tarfile
+import tempfile
 from pathlib import Path
+
+import yaml
 
 import check_rule_agents as rule_agents
 
-PACK_DIR = Path.home() / "IWE" / "PACK-agent-rules" / "rules"
+PACK = Path.home() / "IWE" / "PACK-agent-rules"
 OUTPUT = Path.home() / "IWE" / ".claude" / "rules-registry.yaml"
 
 # WP-7 F294: `hook` is no longer required. Whether a rule has a lock (a binding to the
 # rule engine) is derived by derive_lock(); a rule without one is still a valid rule.
 REQUIRED_FIELDS = {"id", "name", "type", "priority", "status", "triggers", "tests"}
-VALID_TYPES = {"structural", "behavioural", "procedural"}
 VALID_STATUSES = {"active", "draft", "deprecated", "superseded"}
 # WP-295 Ф5: deterministic step pre/post-conditions. Optional, backward-compatible.
 VALID_ON_FAIL = {"warn", "block"}
@@ -58,6 +63,8 @@ AGENT_UNKNOWN = "unknown"
 REGISTRY_SCHEMA_VERSION = "1.2"
 # WP-7 F292: policy refusal, distinct from 1 (failure) and 2 (validation/argparse).
 SYMLINK_REFUSAL_EXIT = 3
+# WP-592 F15: --check found that the written registry is not what the pack gives now.
+DIFFERENT_EXIT = 4
 
 def parse_frontmatter(filepath):
     """Извлечь YAML frontmatter из markdown файла."""
@@ -143,23 +150,10 @@ def validate_rule(rule, filename):
     if missing:
         errors.append(f"{filename}: missing fields {missing}")
 
-    if rule.get("type") not in VALID_TYPES:
-        errors.append(f"{filename}: invalid type '{rule.get('type')}', expected {VALID_TYPES}")
-
     if rule.get("status") not in VALID_STATUSES:
         errors.append(f"{filename}: invalid status '{rule.get('status')}'")
 
-    priority = rule.get("priority")
-    if not isinstance(priority, int) or priority < 1 or priority > 15:
-        errors.append(f"{filename}: priority must be int 1-15, got {priority}")
-
-    rule_type = rule.get("type")
-    if rule_type == "structural" and (priority or 99) > 5:
-        errors.append(f"{filename}: structural rule must have priority 1-5")
-    if rule_type == "behavioural" and ((priority or 0) < 6 or (priority or 0) > 10):
-        errors.append(f"{filename}: behavioural rule must have priority 6-10")
-    if rule_type == "procedural" and ((priority or 0) < 11 or (priority or 0) > 15):
-        errors.append(f"{filename}: procedural rule must have priority 11-15")
+    errors.extend(f"{filename}: {e}" for e in rule_agents.kind_errors(rule))
 
     tests = rule.get("tests", {})
     if not isinstance(tests, dict):
@@ -255,21 +249,22 @@ def validate_no_cycles(rules):
     return errors
 
 
-def build_registry(skip_invalid=False, external_refs=None):
+def build_registry(rules_dir, skip_invalid=False, external_refs=None, rejected=None):
     """skip_invalid=False (--validate): любая ошибка → exit 2, реестр не пишется (строгий gate).
     skip_invalid=True (generate): невалидные правила пропускаются с предупреждением, реестр
     собирается из валидных. Без этого один дрейфующий файл (старый формат tests) блокировал
-    регенерацию всего реестра — генератор был мёртв с 8 мая (WP-419, peer-session 2026-06-14-03)."""
+    регенерацию всего реестра — генератор был мёртв с 8 мая (WP-419, peer-session 2026-06-14-03).
+    rejected: список, куда складываются причины пропуска (для --check)."""
     rules = []
     invalid_errors = []   # per-file: невалидный файл пропускается
     agent_warnings = []   # broken agents block: rule kept, agents reset to unknown
     new_rule_errors = []  # new rule without agent marks, wrong or taken number: fatal in both modes
 
-    if not PACK_DIR.exists():
-        print(f"ERROR: PACK-agent-rules/rules/ not found at {PACK_DIR}", file=sys.stderr)
+    if not rules_dir.exists():
+        print(f"ERROR: PACK-agent-rules/rules/ not found at {rules_dir}", file=sys.stderr)
         sys.exit(1)
 
-    rule_files = [(path, parse_frontmatter(path)) for path in sorted(PACK_DIR.glob("AR.*.md"))]
+    rule_files = [(path, parse_frontmatter(path)) for path in sorted(rules_dir.glob("AR.*.md"))]
     for path, errors in rule_agents.identity_errors(rule_files).items():
         new_rule_errors.extend(f"{path.name}: {e}" for e in errors)
     for rule_file, fm in rule_files:
@@ -317,7 +312,7 @@ def build_registry(skip_invalid=False, external_refs=None):
             "conflicts_with": related.get("conflicts_with", []),
             "depends_on": related.get("depends_on", []),
             "superseded_by": related.get("superseded_by"),
-            "source_file": str(rule_file.relative_to(Path.home() / "IWE")),
+            "source_file": f"PACK-agent-rules/rules/{rule_file.name}",
         }
         # Free text written in the hook field of older rules ("... не вшит, E3") is not a
         # binding; it is kept for the reader, never executed.
@@ -334,6 +329,9 @@ def build_registry(skip_invalid=False, external_refs=None):
               f"реестр не записан, действует прежний", file=sys.stderr)
         for e in new_rule_errors:
             print(f"  (refused) {e}", file=sys.stderr)
+
+    if rejected is not None:
+        rejected.extend(invalid_errors)
 
     # Cross-ref + cycle: считаются только по собранным валидным правилам.
     # depends_on на пропущенное (невалидное) правило → предупреждение, не блок (в skip-режиме).
@@ -372,6 +370,93 @@ def build_registry(skip_invalid=False, external_refs=None):
         "rule_count": len(rules),
         "rules": rules,
     }
+
+def export_rules(pack, ref, target):
+    """Write the rule files of a git ref of `pack` into `target`; return the commit.
+
+    The shared copy of the pack may stand on somebody's branch for weeks (WP-592 F15: 20 days,
+    34 commits behind), so its working files are not proof of what the pack says."""
+    def git(*args):
+        proc = subprocess.run(["git", "-C", str(pack), *args], capture_output=True, check=False)
+        if proc.returncode:
+            print(f"ERROR: git {args[0]} {ref}: {proc.stderr.decode(errors='replace').strip()}", file=sys.stderr)
+            sys.exit(1)
+        return proc.stdout
+    commit = git("rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+    with tarfile.open(fileobj=io.BytesIO(git("archive", commit, "rules"))) as archive:
+        for member in archive:
+            if member.isfile() and Path(member.name).parent == Path("rules"):
+                (target / Path(member.name).name).write_bytes(archive.extractfile(member).read())
+    return commit
+
+
+def load_rules(path):
+    """{id: rule} of a written registry; {} when there is none yet. A file that cannot be read stops
+    the run: with nothing to compare with, a lost check would pass unseen."""
+    if not path.exists():
+        return {}
+    try:
+        registry = yaml.safe_load(path.read_text(encoding="utf-8"))
+        rules = registry["rules"]
+        by_id = {rule["id"]: rule for rule in rules}
+    except (yaml.YAMLError, UnicodeDecodeError, KeyError, TypeError) as error:
+        refuse_unreadable(path, type(error).__name__)
+    if len(by_id) != len(rules):
+        refuse_unreadable(path, "номер правила повторяется")
+    if registry.get("rule_count", len(rules)) != len(rules):
+        refuse_unreadable(path, "правил не столько, сколько указано в rule_count: запись оборвана")
+    return by_id
+
+
+def refuse_unreadable(path, why):
+    print(f"ОТКАЗ: прежний список правил не читается ({why}): {path}; без него не видно, "
+          "не отключится ли проверка", file=sys.stderr)
+    print("  Восстановить файл из git и повторить сборку.", file=sys.stderr)
+    sys.exit(1)
+
+
+def running_checks(rule):
+    """{(event, binding)} the engine runs for this rule: it takes active rules by event, so a draft
+    status or a renamed event stops the check as surely as a lost hook. Schema 1.0 has no `lock`:
+    a binding meant it."""
+    binding = hook_binding(rule) if rule else None
+    if not binding or rule.get("status") != "active" or rule.get("lock", LOCK_EXECUTABLE) != LOCK_EXECUTABLE:
+        return set()
+    return {(event, binding) for event in rule["triggers"]}
+
+
+def lost_locks(before, after):
+    return sorted(rule_id for rule_id, rule in before.items()
+                  if running_checks(rule) - running_checks(after.get(rule_id)))
+
+
+def refuse_lost_locks(before, after, allowed):
+    """A rebuild must not switch a running check off in passing (WP-592 F15). For AR.011 it would
+    even stop every write of a code file: its gate denies when the rule does not run."""
+    lost = [rule_id for rule_id in lost_locks(before, after) if rule_id not in allowed]
+    if lost:
+        print(f"ОТКАЗ: после сборки перестанут исполняться проверки правил: {', '.join(lost)}; "
+              "реестр не записан, действует прежний", file=sys.stderr)
+        print("  Вернуть в файл правила hook, status: active и события triggers; если проверку снимают по решению пилота: "
+              "--allow-lock-loss <номер правила>.", file=sys.stderr)
+        sys.exit(2)
+
+
+def print_difference(before, after, rejected, commit):
+    """--check: one JSON line about what the written registry lacks; exit 4 when it differs."""
+    def plain(rules):  # through JSON, so that a date in a rule equals the same date in the file
+        return json.loads(json.dumps(rules, default=str))
+    old, new = plain(before), plain(after)
+    changed = {rule_id: sorted(k for k in {*old[rule_id], *new[rule_id]} if old[rule_id].get(k) != new[rule_id].get(k))
+               for rule_id in sorted(old.keys() & new.keys()) if old[rule_id] != new[rule_id]}
+    difference = {"missing": sorted(new.keys() - old.keys()), "extra": sorted(old.keys() - new.keys()),
+                  "changed": changed, "rejected": rejected}
+    locks = sorted(i for i in old.keys() | new.keys()
+                   if running_checks(old.get(i)) != running_checks(new.get(i)))
+    print(json.dumps({"commit": commit, **difference, "locks": locks}, ensure_ascii=False))
+    if any(difference.values()):
+        sys.exit(DIFFERENT_EXIT)
+
 
 def find_symlink_on_path(output):
     """Return the first symlink the OS would traverse when opening `output`, or None.
@@ -438,9 +523,18 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(
         description="Build rules-registry.yaml from PACK-agent-rules/rules/AR.*.md.",
         epilog="exit codes: 0 ok; 1 failure; 2 validation or argument error; "
-               "3 refused: the output path goes through a symlink (see --write-through-symlink)")
-    parser.add_argument("--validate", action="store_true",
-                        help="strict check of every rule file; nothing is written")
+               "3 refused: the output path goes through a symlink (see --write-through-symlink); "
+               "4 --check: the registry differs from the pack")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--validate", action="store_true",
+                      help="strict check of every rule file; nothing is written")
+    mode.add_argument("--check", action="store_true",
+                      help="compare the registry at --output with what the pack gives; nothing is written")
+    parser.add_argument("--pack", type=Path, default=PACK, help=f"copy of the rules pack (default: {PACK})")
+    parser.add_argument("--rules-ref", metavar="REF",
+                        help="read the rules from this git ref of the pack (origin/main), not from its working files")
+    parser.add_argument("--allow-lock-loss", action="append", default=[], metavar="AR.NNN",
+                        help="the check of this rule is switched off on purpose (pilot decision); repeatable")
     parser.add_argument("--output", type=Path, default=OUTPUT,
                         help=f"registry file to write (default: {OUTPUT})")
     parser.add_argument("--write-through-symlink", action="store_true",
@@ -454,17 +548,27 @@ def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     # Checked before building and before mkdir/open: a refusal leaves the target tree untouched.
     symlink = find_symlink_on_path(args.output)
-    if symlink and args.validate:
+    if symlink and args.validate:  # --check only reads
         # Same predicate as the refusal, printed before the strict check: the real pack
         # usually fails it (exit 2), and the warning must not depend on rule hygiene.
         print(f"ВНИМАНИЕ: запись в {args.output} была бы отклонена с кодом {SYMLINK_REFUSAL_EXIT}: "
               f"{describe_symlink(symlink)}", file=sys.stderr)
-    elif symlink and not args.write_through_symlink:
+    elif symlink and not args.check and not args.write_through_symlink:
         refuse_symlink_write(symlink)
 
     # generate: skip-invalid (best-effort реестр из валидных); --validate: строгий gate
-    external_refs = []
-    registry = build_registry(skip_invalid=not args.validate, external_refs=external_refs)
+    external_refs, rejected, commit = [], [], None
+    with tempfile.TemporaryDirectory() as exported:
+        rules_dir = args.pack / "rules"
+        if args.rules_ref:
+            rules_dir = Path(exported)
+            commit = export_rules(args.pack, args.rules_ref, rules_dir)
+        registry = build_registry(rules_dir, skip_invalid=not args.validate, external_refs=external_refs,
+                                  rejected=rejected)
+    built = {rule["id"]: rule for rule in registry["rules"]}
+    if args.check:
+        print_difference(load_rules(args.output), built, rejected, commit)
+        return
     if external_refs:
         print(f"external references to other packs (not checked here): {len(external_refs)}", file=sys.stderr)
         for owner, field, ref_id in external_refs:
@@ -477,12 +581,15 @@ def main(argv=None):
         return
 
     output = args.output
+    if not output.exists():
+        print(f"ВНИМАНИЕ: прежнего списка нет ({output}): сравнить не с чем, потеря проверки не видна", file=sys.stderr)
+    refuse_lost_locks(load_rules(output), built, args.allow_lock_loss)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as f:
         yaml.safe_dump(registry, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
     print(f"OK: registry generated → {output}")
-    print(f"     {registry['rule_count']} rules")
+    print(f"     {registry['rule_count']} rules" + (f" from {args.rules_ref} {commit[:10]}" if commit else ""))
     print_lock_counts(registry)
     print_agent_counts(registry)
     types = {}

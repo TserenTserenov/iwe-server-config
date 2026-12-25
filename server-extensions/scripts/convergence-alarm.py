@@ -27,6 +27,15 @@ Contract:
     no broker fetches it. Memory and its backup diverged on 15.11 and stayed so for five days without a
     word. Such a copy is fetched here (local path only, never the network); `ahead` is its normal state
     (pushes are manual), only behind/diverged/unreachable open an episode.
+  * GUARDS (WP-592 F15): when the commits a copy lacks touch the checks of the agents, their wiring or
+    the rule list, an alarm is due GUARD_LAG_MIN after the first of them was seen missing, not only at the
+    registry threshold, and names the files. Agents working without their checks is the one urgent
+    kind here (pilot 25.12.2026): it goes to the chat as a source of its own, everything else of this job
+    goes to the digest (telegram-live-budget.conf): on 13.12 such a lag was reported after 6 h and without saying what had not arrived.
+    Not covered: a copy on a named branch that keeps up with its own upstream lacks main unnoticed.
+  * RULE LIST (WP-592 F15): nothing rebuilds .claude/rules-registry.yaml after a merge in the rules pack;
+    AR.351 was missing from it for five days without a word. The upstream list is compared with what the
+    generator gives for the upstream pack; a difference is an episode of its own.
   * HOW IT IS SENT (WP-484 F316 item 1, 20.11): straight to Telegram through the root `iwe-notify --direct`
     with the bot keys from the secrets file, never through the gateway of the strategy repository. The
     alarm is about copies falling behind, the strategy repository among them; its gateway and sender
@@ -43,6 +52,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -63,6 +73,17 @@ REPEAT_MIN = 360  # an alarmed episode that lasts is repeated this often (6 h), 
 # (path relative to the root, threshold in minutes) of copies whose upstream is a local bare repository.
 LOCAL_BACKUPS = (("memory", 360),)
 LOCAL_FETCH_TIMEOUT = 60
+GUARD_LAG_MIN = 45  # with the 15-minute interval of this job the message is handed over within an hour
+GUARD_PATHS = (".claude/hooks/", ".claude/settings.json", ".claude/rules-registry.yaml", ".codex/hooks/", ".codex/hooks.json")
+NAMES_SHOWN = 5
+RULE_LIST = "список правил агентов"  # state key and name in the message
+RULE_LIST_FILE = ".claude/rules-registry.yaml"
+RULE_LIST_LAG_MIN = 360
+RULES_PACK = "PACK-agent-rules"
+UPSTREAM_REF = "refs/remotes/origin/main"  # spelled as the fetch journal keys it
+GENERATOR = "generate-rules-registry.py"
+GENERATOR_FILES = (".claude/scripts/" + GENERATOR, ".claude/scripts/check_rule_agents.py")
+GENERATOR_DIFFERENT_EXIT = 4
 
 
 def now_local():
@@ -235,7 +256,7 @@ def run_git(repo, what, *args):
     `what` names the call in messages."""
     try:
         proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                              timeout=LOCAL_FETCH_TIMEOUT, check=False)
+                              errors="replace", timeout=LOCAL_FETCH_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         return None, f"git {what} дольше {LOCAL_FETCH_TIMEOUT} с"
     except OSError as exc:
@@ -271,6 +292,68 @@ def local_backup_label(repo):
     except (subprocess.SubprocessError, OSError) as exc:
         return f"резервная копия не читается: {exc.__class__.__name__}"
     return "equal" if relation.startswith("ahead") else relation
+
+
+def shown(names):
+    """First names of a list, and how many more there are."""
+    more = len(names) - NAMES_SHOWN
+    return ", ".join(names[:NAMES_SHOWN]) + (f" и ещё {more}" if more > 0 else "")
+
+
+def guards_behind(repo, upstream):
+    """Files of GUARD_PATHS changed by the upstream commits this copy lacks; a copy without a branch
+    has no upstream and is compared with the main one. None: git failed, the files are unknown."""
+    rc, out = run_git(repo, "diff", "diff", "--name-only", f"HEAD...{upstream or UPSTREAM_REF}", "--", *GUARD_PATHS)
+    return out.splitlines() if rc == 0 else None
+
+
+def rule_list_state(root, fetch_times, now):
+    """(label, threshold, reason, locks) of the rule list on GitHub against the rules pack on GitHub, or
+    None where the root or the pack is not a git copy. `locks` are the rules whose check changes,
+    None when that is unknown.
+    The list, its generator and the pack are all read from the refs the broker keeps fresh: the working
+    files of the pack may stand on somebody's branch, those of the root may lag."""
+    pack = root / RULES_PACK
+    if not (root / ".git").exists() or not (pack / ".git").exists():
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in (RULE_LIST_FILE, *GENERATOR_FILES):
+            rc, text = run_git(root, "show", "show", f"{UPSTREAM_REF}:{name}")
+            if rc != 0:
+                return "не читается", RULE_LIST_LAG_MIN, f"git show {name}: {text if rc is None else f'код {rc}'}", None
+            (Path(tmp) / Path(name).name).write_text(text, encoding="utf-8")
+        command = [sys.executable, str(Path(tmp) / GENERATOR), "--check", "--pack", str(pack),
+                   "--rules-ref", UPSTREAM_REF, "--output", str(Path(tmp) / Path(RULE_LIST_FILE).name)]
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                  timeout=LOCAL_FETCH_TIMEOUT, check=False)
+        except subprocess.TimeoutExpired:
+            return "не проверяется", RULE_LIST_LAG_MIN, f"сборщик работал дольше {LOCAL_FETCH_TIMEOUT} с", None
+    if proc.returncode == 0:
+        label, threshold = assess("equal", fetch_times.get((pack, UPSTREAM_REF)), RULE_LIST_LAG_MIN, now)
+        return label, threshold, "" if label == "equal" else f"речь о данных пака правил ({RULES_PACK})", []
+    if proc.returncode == GENERATOR_DIFFERENT_EXIT:
+        return rule_list_difference(json.loads(proc.stdout))
+    return "не собирается", RULE_LIST_LAG_MIN, proc.stderr.strip()[-SYNC_REASON_MAX:], None
+
+
+def checked_rule_list(root, fetch_times, now):
+    """rule_list_state that cannot take the alarms about the other copies down with it: whatever breaks
+    there (disk, encoding, an answer of another shape) is an episode of the rule list."""
+    try:
+        return rule_list_state(root, fetch_times, now)
+    except Exception as error:  # the boundary of an optional part; nothing is swallowed, see above
+        print(f"convergence-alarm: rule list check failed: {error!r}", file=sys.stderr)
+        return "не проверяется", RULE_LIST_LAG_MIN, f"сбой проверки: {error!r}"[:SYNC_REASON_MAX], None
+
+
+def rule_list_difference(found):
+    """(label, threshold, reason, locks) for the JSON line of the generator's --check."""
+    parts = [f"{words}: {shown(list(found[key]))}" for key, words in (
+        ("missing", "не доехали"), ("changed", "изменились в паке"), ("extra", "в паке уже нет"),
+        ("rejected", "отброшены сборщиком с ошибкой")) if found[key]]
+    return "не совпадает с паком", RULE_LIST_LAG_MIN, (
+        "; ".join(parts) + "\nчто сделать: попросить агента пересобрать список правил и слить его запрос"), list(found["locks"])
 
 
 def plural_commits(n):
@@ -313,13 +396,33 @@ def alarm_text(path, label, minutes, threshold, kind_since, repeat):
     return f"⚠️ {path}: {body}" + (" — повторное сообщение, эпизод не закрыт" if repeat else "")
 
 
-def step(state, path, label, threshold, now):
+def overdue_checks(episode, now):
+    """Checks missing for GUARD_LAG_MIN or longer, by the clock of each one."""
+    return [name for name, since in episode.get("checks", {}).items()
+            if (now - dt.datetime.fromisoformat(since)).total_seconds() >= GUARD_LAG_MIN * 60]
+
+
+def checks_line(episode, now):
+    """Message line about the agents' checks an episode holds back, '' without them. The names no urgent
+    message has carried come first: a long list is cut."""
+    since = episode.get("checks")
+    if not since:
+        return ""
+    minutes = int((now - dt.datetime.fromisoformat(min(since.values()))).total_seconds() // 60)
+    names = sorted(since, key=lambda name: name in episode.get("named_checks", ()))
+    return f"\nне доехали изменения проверок агентов уже {minutes} мин (порог {GUARD_LAG_MIN}): {shown(names)}"
+
+
+def step(state, path, label, threshold, now, checks=()):
     """Advance one copy's episode; return the message to send for it, or None.
 
     A copy that is back ends its episode silently; an alarmed one leaves a log line (no chat message,
     see WHEN above). An alarmed episode that lasts is repeated every REPEAT_MIN minutes after the last
     message that was actually sent: one message per episode left a second day of the same breakage
-    silent (16.11, WP-539)."""
+    silent (16.11, WP-539). `checks` names the agents' checks held back by this episode. Each has a clock
+    of its own: one that no urgent message has named is due GUARD_LAG_MIN after it was first seen, neither
+    at once because the copy lagged before it, nor with the repeat. None: unknown in this run (git or the
+    generator failed), the clocks go on (WP-592 F15)."""
     episode = state.get(path)
     if label == "equal":
         if episode:
@@ -328,7 +431,8 @@ def step(state, path, label, threshold, now):
             del state[path]
         return None
     if not episode:
-        state[path] = {"since": now.isoformat(), "relation": label, "alerted": False}
+        state[path] = {"since": now.isoformat(), "relation": label, "alerted": False,
+                       "checks": dict.fromkeys(checks or (), now.isoformat())}
         return None
     if relation_kind(episode["relation"]) != relation_kind(label):
         episode["kind_since"] = now.isoformat()
@@ -337,6 +441,10 @@ def step(state, path, label, threshold, now):
     minutes = int((now - dt.datetime.fromisoformat(episode["since"])).total_seconds() // 60)
     kind_since = episode.get("kind_since")
     kind_since = dt.datetime.fromisoformat(kind_since).astimezone() if kind_since else None
+    if checks is not None:
+        episode["checks"] = {name: episode.get("checks", {}).get(name, now.isoformat()) for name in checks}
+    if set(overdue_checks(episode, now)) - set(episode.get("named_checks", ())):
+        return alarm_text(path, label, minutes, threshold, kind_since, repeat=False)
     if episode["alerted"]:
         if "last_alert" not in episode:  # state written before repeats existed: count from the first run with them
             episode["last_alert"] = now.isoformat()
@@ -366,12 +474,14 @@ def log_messages(now, outcome, pending):
         print(f"convergence-alarm: {now:%Y-%m-%dT%H:%M%z} {outcome}: {text.splitlines()[0]}")
 
 
+# iwe-notify-sources: convergence-alarm agent-checks-missing
 TELEGRAM_SOURCE_ID = "convergence-alarm"
+URGENT_SOURCE_ID = "agent-checks-missing"
 OUTCOME_PREFIX = "iwe-notify: outcome="
 DELIVERED_OUTCOME = "direct-sent"
 
 
-def send_telegram(notify, secrets, text):
+def send_telegram(notify, secrets, source_id, text):
     """Send `text` with `iwe-notify --direct`; return the accepted route or False on failure.
 
     A confirmed `direct-sent` or durable `deferred` counts as policy acceptance: not-sent (no keys), direct-failed or no
@@ -386,7 +496,7 @@ def send_telegram(notify, secrets, text):
               'exec "$notify" --direct --source "$source_id" -- "$text"')
     try:
         proc = subprocess.run(["bash", "-c", script, Path(__file__).name, str(secrets), str(notify),
-                               TELEGRAM_SOURCE_ID, text],
+                               source_id, text],
                               capture_output=True, text=True, timeout=60, check=False)
     except subprocess.TimeoutExpired:
         print("convergence-alarm: iwe-notify did not finish in 60 s - episode stays unsent", file=sys.stderr)
@@ -401,6 +511,23 @@ def send_telegram(notify, secrets, text):
     print(f"convergence-alarm: message not delivered (outcome: {outcome or 'none'}, exit {proc.returncode}): "
           f"{proc.stderr.strip()[-300:]} - episode stays unsent", file=sys.stderr)
     return False
+
+
+def deliver(state, messages, source_id, title, args, now):
+    """Send `messages` as one text; mark their episodes only after a successful send."""
+    outcome = send_telegram(args.notify, args.secrets, source_id, f"{title}\n\n" + "\n\n".join(t for _, t in messages))
+    if not outcome:
+        log_messages(now, "send failed, retried next run", messages)
+        return False
+    if source_id == URGENT_SOURCE_ID and outcome == "deferred":
+        print(f"convergence-alarm: urgent message went to the digest: is {source_id} in telegram-live-budget.conf?",
+              file=sys.stderr)
+    for path, _ in messages:
+        if path in state:
+            state[path].update(alerted=True, last_alert=now.isoformat(), last_delivery=outcome,
+                               named_checks=overdue_checks(state[path], now))
+    log_messages(now, "digest" if outcome == "deferred" else "sent", messages)
+    return True
 
 
 def load_state(path):
@@ -456,7 +583,8 @@ def main():
             continue  # absent copies are the morning report's business
         relation, upstream, _ = report.relation(repo)
         label, limit = assess(relation, fetch_times.get((repo, upstream)), threshold, now)
-        text = step(state, path, label, limit, now)
+        guards = guards_behind(repo, upstream) if label.startswith(("behind", "diverged", "detached")) else []
+        text = step(state, path, label, limit, now, guards)
         if path in SYNC_LOGS and path in state and "sync_log_bookmark" not in state[path]:
             state[path]["sync_log_bookmark"] = log_bookmark(root / SYNC_LOGS[path])
         if text:
@@ -465,7 +593,22 @@ def main():
                 refusal = last_sync_refusal(root / SYNC_LOGS[path], state[path].get("sync_log_bookmark", {"offset": 0}))
                 if refusal:
                     reason = f"перемотка: {refusal}" + (f"\n{sync_action(refusal)}" if sync_action(refusal) else "")
+            if guards is None:
+                text += "\nсостав изменений не определён (сбой git)"
+            text += checks_line(state[path], now)
+            if state[path].get("checks"):
+                reason = reason or ("причина остановки пока неизвестна: журнал перемотки ничего не сообщил\n"
+                                    "что сделать: попросить агента проверить, почему копия не догоняет GitHub")
             pending.append((path, text + (f"\n{reason}" if reason else "")))
+    rule_list = checked_rule_list(root, fetch_times, now)
+    if rule_list is None:
+        print(f"convergence-alarm: no git copy of {RULES_PACK} here, the rule list is not checked", file=sys.stderr)
+        state.pop(RULE_LIST, None)
+    else:
+        label, threshold, reason, locks = rule_list
+        text = step(state, RULE_LIST, label, threshold, now, locks)
+        if text:
+            pending.append((RULE_LIST, f"{text}{checks_line(state[RULE_LIST], now)}\n{reason}"))
     for path, threshold in LOCAL_BACKUPS:
         repo = root / path
         if not (repo / ".git").exists():
@@ -477,25 +620,18 @@ def main():
         if text:
             pending.append((path, text))
 
-    if not pending:
-        status = 0
-    elif args.dry_run:
+    status = 0
+    if pending and args.dry_run:
         print("\n\n".join(t for _, t in pending))
-        status = 0
-    elif in_quiet_hours(now, args.quiet_from, args.quiet_to):
+    elif pending and in_quiet_hours(now, args.quiet_from, args.quiet_to):
         log_messages(now, "deferred (quiet hours)", pending)
-        status = 0
-    elif outcome := send_telegram(args.notify, args.secrets, "🔄 Сходимость git, Мак\n\n" + "\n\n".join(t for _, t in pending)):
-        for path, _ in pending:
-            if path in state:
-                state[path]["alerted"] = True
-                state[path]["last_alert"] = now.isoformat()
-                state[path]["last_delivery"] = outcome
-        log_messages(now, "digest" if outcome == "deferred" else "sent", pending)
-        status = 0
-    else:
-        log_messages(now, "send failed, retried next run", pending)
-        status = 1
+    elif pending:
+        urgent = [item for item in pending if overdue_checks(state.get(item[0], {}), now)]
+        routine = [item for item in pending if item not in urgent]
+        for source_id, title, messages in ((URGENT_SOURCE_ID, "🚨 Проверки агентов не доехали, Мак", urgent),
+                                           (TELEGRAM_SOURCE_ID, "🔄 Сходимость git, Мак", routine)):
+            if messages and not deliver(state, messages, source_id, title, args, now):
+                status = 1
     if not args.dry_run:
         save_state(state_path, state)
     return status

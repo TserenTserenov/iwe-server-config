@@ -13,6 +13,9 @@ A rule file states a status per agent in its `agents` block:
 An old rule may leave an agent out (its status is unknown); a new one may not. New = its number
 was not in the pack on 2026-12-13, or `created` is 2026-12-14 or later.
 
+The type and the priority of every rule are checked too: the generator drops a rule where they
+disagree, so it would never reach an agent.
+
 Usage: check_rule_agents.py [RULES_DIR]   exit 0 - fine, 1 - errors
 """
 import collections
@@ -26,6 +29,7 @@ import yaml
 AGENT_NAMES = ("claude", "codex", "kimi")
 REQUIRED_TEXT = {"enforced": "via", "partial": "via", "not_enforced": "reason", "not_needed": "reason"}
 TEXT_FIELDS = ("via", "note", "reason")
+PRIORITY_OF_TYPE = {"structural": (1, 5), "behavioural": (6, 10), "procedural": (11, 15)}
 REQUIRED_FROM = datetime.date(2026, 12, 14)
 # The 169 rules of 2026-12-13. A gap here is a free number: a rule that takes it is new.
 OLD_NUMBERS = frozenset(
@@ -54,6 +58,17 @@ def is_new(path, rule):
         return True
     created = created_date(rule.get("created"))
     return created is not None and created >= REQUIRED_FROM
+
+
+def kind_errors(rule):
+    """Errors in the type and the priority, which must fall into the range of the type."""
+    kind, priority = rule.get("type"), rule.get("priority")
+    if not isinstance(kind, str) or kind not in PRIORITY_OF_TYPE:
+        return [f"invalid type {kind!r}, expected one of {', '.join(PRIORITY_OF_TYPE)}"]
+    first, last = PRIORITY_OF_TYPE[kind]
+    if type(priority) is not int or not first <= priority <= last:
+        return [f"{kind} rule must have priority {first}-{last}, got {priority!r}"]
+    return []
 
 
 def block_errors(agents):
@@ -146,11 +161,12 @@ def main():
     failed = False
     for path, rule in rules:
         found = new_rule_errors(path, rule) or (block_errors(rule.get("agents")) if isinstance(rule, dict) else [])
-        for error in identity[path] + found:
+        kind = kind_errors(rule) if isinstance(rule, dict) else []
+        for error in identity[path] + kind + found:
             print(f"::error file=rules/{path.name}::{path.name}: {error}")
             failed = True
     if failed:
-        print("A new rule states every agent; see README.md, adding a rule, step 7.")
+        print("See README.md, adding a rule: type and priority, and every agent stated (step 7).")
         return 1
     print(f"OK: {len(rules)} rules, every new one states {', '.join(AGENT_NAMES)}")
     return 0

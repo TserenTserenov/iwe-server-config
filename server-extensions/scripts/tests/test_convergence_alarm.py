@@ -262,6 +262,88 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.main(), 0)  # no repeat for the same episode
         self.assertEqual(self.sent.read_text().count("⚠️"), 1)
 
+    def test_broken_rule_list_check_does_not_silence_the_other_copies(self):
+        for error in (TypeError("null"), OSError("disk full"), UnicodeDecodeError("utf-8", b"x", 0, 1, "bad")):
+            with self.subTest(error), mock.patch.object(alarm, "rule_list_state", side_effect=error):
+                self.state.unlink(missing_ok=True)
+                self.sent.unlink(missing_ok=True)
+                self.main()
+                self.assertEqual(self.main(), 0)
+                self.assertIn("⚠️ a: позади", self.sent.read_text())
+                self.assertIn(alarm.RULE_LIST, json.loads(self.state.read_text()))
+
+    def test_rule_list_episode_from_opening_to_recovery(self):
+        def run_with(*found, minutes_ago=0):
+            """One pass; the times saved by the pass before are moved into the past first."""
+            if minutes_ago:
+                state = json.loads(self.state.read_text())
+                episode = state[alarm.RULE_LIST]
+                past = (alarm.now_local() - dt.timedelta(minutes=minutes_ago)).isoformat()
+                episode.update(since=past, checks=dict.fromkeys(episode["checks"], past))
+                self.state.write_text(json.dumps(state))
+            before = self.sent.read_text() if self.sent.exists() else ""
+            with mock.patch.object(alarm, "rule_list_state", return_value=found):
+                self.assertEqual(self.main(), 0)
+            return self.sent.read_text()[len(before):] if self.sent.exists() else ""
+        lag = ("не совпадает с паком", alarm.RULE_LIST_LAG_MIN, "не доехали: AR.102")
+        self.assertNotIn(alarm.RULE_LIST, run_with(*lag, []))
+        self.assertNotIn(alarm.RULE_LIST, run_with(*lag, [], minutes_ago=300))
+        self.assertIn("не доехали: AR.102", run_with(*lag, [], minutes_ago=361))
+        self.assertNotIn(alarm.RULE_LIST, run_with(*lag, ["AR.101"]))
+        self.assertIn(alarm.RULE_LIST, run_with(*lag, ["AR.101"], minutes_ago=46))
+        self.assertNotIn(alarm.RULE_LIST, run_with(*lag, ["AR.101"], minutes_ago=60))
+        run_with("equal", alarm.RULE_LIST_LAG_MIN, "", [])
+        self.assertNotIn(alarm.RULE_LIST, json.loads(self.state.read_text()))
+
+    def test_missing_checks_go_to_the_chat_source_and_the_rest_to_the_digest_one(self):
+        self.fake_notify(f'printf "%s: %s\\n--\\n" "$3" "$5" >> "{self.sent}"; echo "iwe-notify: outcome=direct-sent"')
+        found = ("не совпадает с паком", alarm.RULE_LIST_LAG_MIN, "меняется проверка\nчто сделать: пересобрать список")
+        for name, value in (("rule_list_state", lambda *_: (*found, ["AR.101"])), ("GUARD_LAG_MIN", 0)):
+            patched = mock.patch.object(alarm, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        self.main()
+        self.assertEqual(self.main(), 0)
+        chat, digest = self.sent.read_text().split("--\n")[:2]
+        self.assertTrue(chat.startswith("agent-checks-missing: 🚨"))
+        self.assertIn(alarm.RULE_LIST, chat)
+        self.assertIn("что сделать: пересобрать", chat)
+        self.assertNotIn("⚠️ a:", chat)
+        self.assertTrue(digest.startswith("convergence-alarm: 🔄"))
+        self.assertIn("⚠️ a:", digest)
+
+    def test_check_named_in_a_digest_still_reaches_the_chat(self):
+        """A check younger than its threshold rides with the routine message; that does not count as announced."""
+        self.fake_notify(f'printf "%s: %s\\n--\\n" "$3" "$5" >> "{self.sent}"; echo "iwe-notify: outcome=direct-sent"')
+        found = ("не совпадает с паком", 0, "что сделать: пересобрать список", ["AR.101"])
+        with mock.patch.object(alarm, "rule_list_state", return_value=found):
+            self.main()
+            self.main()
+            self.assertNotIn("agent-checks-missing", self.sent.read_text())
+            with mock.patch.object(alarm, "GUARD_LAG_MIN", 0):
+                self.assertEqual(self.main(), 0)
+        self.assertIn("agent-checks-missing: 🚨", self.sent.read_text())
+
+    def test_each_check_is_announced_once(self):
+        no_wait = mock.patch.object(alarm, "GUARD_LAG_MIN", 0)
+        no_wait.start()
+        self.addCleanup(no_wait.stop)
+        origin = Path(self.tmp.name) / "origin"
+        self.main()
+        self.main()  # sent: the copy is behind, no checks among the missing commits
+        for name in ("one.sh", "two.sh"):
+            hook = origin / ".claude/hooks" / name
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_text(name)
+            run(origin, "add", ".claude")
+            run(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", name)
+            run(self.copy_dir, "fetch", "-q", "origin")
+            before = self.sent.read_text()
+            self.assertEqual(self.main(), 0)
+            self.assertIn(name, self.sent.read_text()[len(before):])
+            self.assertEqual(self.main(), 0)
+            self.assertEqual(self.sent.read_text().count("⚠️"), before.count("⚠️") + 1)
+
     def test_send_goes_direct_with_its_source_and_the_bot_keys(self):
         # WP-484 F316 item 1: the alarm never goes through the strategy repo's gateway, whose sender list
         # was stale exactly when the alarm mattered; the keys come from the secrets file.
@@ -395,6 +477,261 @@ class MainTest(unittest.TestCase):
         self.fake_notify(f'echo called >> "{calls}"; echo "iwe-notify: outcome=direct-sent"')
         self.assert_not_delivered()
         self.assertFalse(calls.exists())
+
+
+class GuardLagTest(unittest.TestCase):
+    """WP-592 F15: a lag that holds back the agents' checks is reported sooner and by name."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "IWE"
+        self.root.mkdir()
+        run(self.root, "init", "-q", "-b", "main")
+        self.commit("base.txt")
+        self.registry = Path(self.tmp.name) / "registry.yaml"
+        self.registry.write_text(json.dumps({"version": 1, "repos": [
+            {"repo_id": "root", "class": "reader", "checkouts": [{"host": "mac", "path": "."}],
+             "decision_owner": {"ref": "p", "scope": "repo"}, "thresholds": {"behind_observed_for_min": 360}}]}))
+        self.state = Path(self.tmp.name) / "state.json"
+
+    def commit(self, *names):
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        run(self.root, "add", *names)
+        run(self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+
+    def lag_by(self, *names):
+        """The copy lacks one upstream commit that changes these files."""
+        self.commit(*names)
+        run(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        run(self.root, "reset", "-q", "--hard", "HEAD~1")
+        run(self.root, "config", "remote.origin.url", "x")
+        run(self.root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        run(self.root, "config", "branch.main.remote", "origin")
+        run(self.root, "config", "branch.main.merge", "refs/heads/main")
+
+    def message_after(self, lag_minutes):
+        since = (alarm.now_local() - dt.timedelta(minutes=lag_minutes)).isoformat()
+        names = alarm.guards_behind(self.root, alarm.UPSTREAM_REF)
+        return self.message_with({"since": since, "relation": "behind -1", "alerted": False,
+                                  "checks": dict.fromkeys(names, since)})
+
+    def message_with(self, episode):
+        self.state.write_text(json.dumps({".": episode}))
+        out = io.StringIO()
+        argv = ["x", "--root", str(self.root), "--registry", str(self.registry), "--host", "mac",
+                "--state", str(self.state), "--dry-run"]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+            self.assertEqual(alarm.main(), 0)
+        return out.getvalue()
+
+    def test_checks_are_reported_within_the_hour_by_name(self):
+        self.lag_by(".claude/hooks/new-gate.sh", "notes.md")
+        self.assertEqual(self.message_after(44), "")
+        text = self.message_after(46)
+        self.assertIn("мин (порог 45): .claude/hooks/new-gate.sh\n", text)
+        self.assertIn("причина остановки пока неизвестна", text)
+
+    def test_other_files_keep_the_registry_threshold(self):
+        self.lag_by("notes.md")
+        self.assertEqual(self.message_after(300), "")
+        self.assertNotIn("проверки агентов", self.message_after(361))
+
+    def test_the_reason_of_the_mover_is_shown(self):
+        self.lag_by(".codex/hooks.json")
+        log = self.root / "DS-my-strategy/logs/reader-copies-sync.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(f"[{alarm.now_local():%Y-%m-%d %H:%M:%S}] [reader-copies-sync] .: BLOCKED незакоммиченные правки (2)\n")
+        text = self.message_after(46)
+        self.assertIn("копия не перематывается: незакоммиченные правки (2)", text)
+        self.assertNotIn("неизвестна", text)
+
+    def test_check_that_arrives_during_a_reported_episode_is_not_delayed(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        now = alarm.now_local()
+        episode = {"since": (now - dt.timedelta(minutes=500)).isoformat(), "relation": "behind -1", "alerted": True,
+                   "last_alert": (now - dt.timedelta(minutes=5)).isoformat(),
+                   "checks": {".claude/hooks/new-gate.sh": (now - dt.timedelta(minutes=46)).isoformat()}}
+        self.assertIn("new-gate.sh", self.message_with(episode))
+        self.assertEqual(self.message_with({**episode, "checks": {}}), "")  # first seen in this run
+        self.assertEqual(self.message_with({**episode, "named_checks": [".claude/hooks/new-gate.sh"]}), "")
+
+    def test_new_check_is_shown_before_the_announced_ones(self):
+        old = [f".claude/hooks/a{n}.sh" for n in range(5)]
+        self.lag_by(*old, ".claude/hooks/z-new.sh")
+        now = alarm.now_local().isoformat()
+        long_ago = (alarm.now_local() - dt.timedelta(minutes=46)).isoformat()
+        text = self.message_with({"since": now, "relation": "behind -1", "alerted": True, "last_alert": now,
+                                  "checks": {".claude/hooks/z-new.sh": long_ago},
+                                  "named_checks": old})
+        self.assertIn("(порог 45): .claude/hooks/z-new.sh, ", text)
+
+    def test_check_missing_for_minutes_is_not_blamed_for_an_older_lag(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        since = (alarm.now_local() - dt.timedelta(minutes=100)).isoformat()
+        self.assertEqual(self.message_with({"since": since, "relation": "behind -1", "alerted": False}), "")
+
+    def test_clock_of_a_check_survives_a_failed_comparison(self):
+        start = alarm.now_local()
+        state, sent = {}, []
+        for minute, checks in ((0, ["x"]), (15, ["x"]), (30, None), (45, ["x"])):
+            now = start + dt.timedelta(minutes=minute)
+            sent.append(alarm.step(state, "a", "behind -1", 360, now, checks))
+        self.assertEqual(sent[:3], [None] * 3)
+        self.assertIn("уже 45 мин", alarm.checks_line(state["a"], now))
+        self.assertIsNotNone(sent[3])
+
+    def test_failed_comparison_is_not_no_checks(self):
+        self.assertIsNone(alarm.guards_behind(self.root, "refs/remotes/origin/absent"))
+
+    def test_copy_without_a_branch(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        run(self.root, "checkout", "-q", "--detach")
+        self.assertIn("new-gate.sh", self.message_after(46))
+
+    def test_long_list_is_cut(self):
+        self.lag_by(*(f".claude/hooks/g{n}.sh" for n in range(7)))
+        self.assertIn(".claude/hooks/g4.sh и ещё 2\n", self.message_after(46))
+
+
+class RuleListTest(unittest.TestCase):
+    """WP-592 F15: the rule list on GitHub against the rules pack on GitHub, with the real generator."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "IWE"
+        self.pack = self.root / "PACK-agent-rules"
+        scripts = self.root / ".claude/scripts"
+        for folder in (scripts, self.pack / "rules"):
+            folder.mkdir(parents=True)
+        for name in ("generate-rules-registry.py", "check_rule_agents.py"):
+            (scripts / name).write_bytes((SCRIPTS.parent / ".claude/scripts" / name).read_bytes())
+        for repo in (self.root, self.pack):
+            run(repo, "init", "-q", "-b", "main")
+        self.rule(101, "hook: 'rule-engine.sh::check_wp_gate'")
+        self.publish_list()
+
+    def publish(self, repo, *paths):
+        run(repo, "add", *paths)
+        run(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c")
+        run(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def rule(self, number, *lines, priority=7, status="active", event="e"):
+        head = [f"id: AR.{number}", "name: x", "type: behavioural", f"priority: {priority}", f"status: {status}",
+                f"triggers: [{event}]", "tests: {positive: [a], negative: [b]}", *lines]
+        (self.pack / "rules" / f"AR.{number}-x.md").write_text("---\n" + "\n".join(head) + "\n---\n")
+        self.publish(self.pack, "rules")
+
+    def generate(self, *args):
+        command = [sys.executable, str(self.root / alarm.GENERATOR_FILES[0]), "--pack", str(self.pack),
+                   "--rules-ref", "origin/main", "--output", str(self.root / alarm.RULE_LIST_FILE), *args]
+        return subprocess.run(command, capture_output=True, text=True)
+
+    def publish_list(self):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.publish(self.root, ".claude")
+
+    def found(self, root=None, fetched_minutes_ago=1):
+        now = alarm.now_local()
+        times = {(self.pack, "refs/remotes/origin/main"): now - dt.timedelta(minutes=fetched_minutes_ago)}
+        return alarm.rule_list_state(root or self.root, times, now)
+
+    def test_stale_pack_is_not_taken_for_a_match(self):
+        label, _, reason, _ = self.found(fetched_minutes_ago=alarm.FETCH_STALE_MIN + 1)
+        self.assertIn("не обновлялись", label)
+        self.assertIn("PACK-agent-rules", reason)
+
+    def test_same_list(self):
+        self.assertEqual(self.found()[0], "equal")
+
+    def test_new_rule_is_named_even_when_the_copy_of_the_pack_is_on_an_old_branch(self):
+        self.rule(102)
+        run(self.pack, "checkout", "-q", "-b", "old", "HEAD~1")
+        label, threshold, reason, _ = self.found()
+        self.assertEqual((label, threshold), ("не совпадает с паком", alarm.RULE_LIST_LAG_MIN))
+        self.assertIn("не доехали: AR.102", reason)
+
+    def test_changed_text_with_the_same_numbers(self):
+        self.rule(101, "hook: 'rule-engine.sh::check_wp_gate'", "applies_when: other")
+        self.assertIn("изменились в паке: AR.101", self.found()[2])
+
+    def test_lost_check_is_urgent_and_the_generator_refuses_it(self):
+        self.rule(101)
+        _, _, reason, locks = self.found()
+        self.assertEqual(locks, ["AR.101"])
+        before = (self.root / alarm.RULE_LIST_FILE).read_bytes()
+        refused = self.generate()
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("перестанут исполняться проверки правил: AR.101", refused.stderr)
+        self.assertEqual(self.generate("--allow-lock-loss", "AR.102").returncode, 2)
+        self.assertEqual((self.root / alarm.RULE_LIST_FILE).read_bytes(), before)
+        self.assertEqual(self.generate("--allow-lock-loss", "AR.101").returncode, 0)
+
+    def test_check_the_engine_would_skip_counts_as_lost(self):
+        bound = "hook: 'rule-engine.sh::check_wp_gate'"
+        for change in ({"status": "draft"}, {"event": "renamed"}):
+            with self.subTest(change):
+                self.rule(101, bound, **change)
+                self.assertEqual(self.generate().returncode, 2)
+                self.assertEqual(self.found()[3], ["AR.101"])
+        self.rule(101, bound.replace("check_wp_gate", "check_other"))
+        self.assertEqual(self.generate().returncode, 2)
+
+    def test_unreadable_list_is_not_overwritten(self):
+        written = self.root / alarm.RULE_LIST_FILE
+        good = written.read_text()
+        entry = good[good.index("- id:"):]
+        for text in ("<<<<<<< HEAD\n" + good, "rules:\n- name: x\n", "", good + entry,
+                     good[:good.index("- id:")].replace("rules:", "rules: []")):
+            with self.subTest(text[:12]):
+                written.write_text(text)
+                self.assertEqual(self.generate().returncode, 1)
+                self.assertEqual(written.read_text(), text)
+
+    def test_list_and_generator_come_from_upstream_not_from_the_lagging_copy(self):
+        (self.root / alarm.GENERATOR_FILES[0]).write_text("raise SystemExit(9)")
+        (self.root / alarm.RULE_LIST_FILE).write_text("rules: []")
+        self.assertEqual(self.found()[0], "equal")
+
+    def test_broken_answer_of_the_generator_does_not_stop_the_alarm(self):
+        (self.root / alarm.GENERATOR_FILES[0]).write_text("print('{'); raise SystemExit(4)")
+        self.publish(self.root, ".claude")
+        now = alarm.now_local()
+        self.assertEqual(alarm.checked_rule_list(self.root, {}, now)[0], "не проверяется")
+
+    def test_hung_generator(self):
+        (self.root / alarm.GENERATOR_FILES[0]).write_text("import time; time.sleep(30)")
+        self.publish(self.root, ".claude")
+        with mock.patch.object(alarm, "LOCAL_FETCH_TIMEOUT", 1):
+            label, _, reason, _ = self.found()
+        self.assertEqual(label, "не проверяется")
+        self.assertIn("дольше 1 с", reason)
+
+    def test_rejected_rule_is_not_mistaken_for_a_delivery_gap(self):
+        self.rule(102, priority=4)
+        reason = self.found()[2]
+        self.assertIn("отброшены сборщиком с ошибкой: AR.102-x.md: behavioural rule must have priority 6-10", reason)
+        self.assertNotIn("не доехали", reason)
+
+    def test_check_writes_nothing(self):
+        self.rule(102)
+        before = (self.root / alarm.RULE_LIST_FILE).read_bytes()
+        self.assertEqual(self.generate("--check").returncode, alarm.GENERATOR_DIFFERENT_EXIT)
+        self.assertEqual((self.root / alarm.RULE_LIST_FILE).read_bytes(), before)
+
+    def test_unusable_source_is_an_episode(self):
+        run(self.pack, "update-ref", "-d", "refs/remotes/origin/main")
+        label, _, reason, _ = self.found()
+        self.assertEqual(label, "не собирается")
+        self.assertIn("rev-parse", reason)
+
+    def test_host_without_the_pack_is_not_checked(self):
+        self.assertIsNone(self.found(root=Path(self.tmp.name)))
 
 
 class LocalBackupTest(unittest.TestCase):

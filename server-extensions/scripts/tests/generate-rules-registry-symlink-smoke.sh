@@ -44,11 +44,11 @@ grep -q '^rule_count: 1$' "$H/IWE/.claude/rules-registry.yaml" || fail "default 
 rm "$H/IWE/.claude/rules-registry.yaml"
 
 # 2. Output is a symlink -> 3, target byte-for-byte unchanged, link kept.
-printf 'ORIG\n' > "$EXT/reg.yaml"
+printf 'rules: []\n' > "$EXT/reg.yaml"
 ln -s "$EXT/reg.yaml" "$H/IWE/.claude/rules-registry.yaml"
 gen; rc=$?
 [ "$rc" -eq 3 ] || fail "output link: expected 3, got $rc"
-[ "$(cat "$EXT/reg.yaml")" = ORIG ] || fail "output link: target was modified"
+[ "$(cat "$EXT/reg.yaml")" = 'rules: []' ] || fail "output link: target was modified"
 [ -L "$H/IWE/.claude/rules-registry.yaml" ] || fail "output link: link replaced"
 grep -q "$EXT/reg.yaml" "$TMP/err" || fail "output link: diagnostic does not name the target"
 
@@ -56,7 +56,7 @@ grep -q "$EXT/reg.yaml" "$TMP/err" || fail "output link: diagnostic does not nam
 gen --validate; rc=$?
 [ "$rc" -eq 0 ] || fail "validate via link: expected 0, got $rc $(cat "$TMP/err")"
 grep -q 'была бы отклонена с кодом 3' "$TMP/err" || fail "validate via link: no warning"
-[ "$(cat "$EXT/reg.yaml")" = ORIG ] || fail "validate via link: target was modified"
+[ "$(cat "$EXT/reg.yaml")" = 'rules: []' ] || fail "validate via link: target was modified"
 
 # 3a. Same, with an invalid rule in the pack (the real pack fails strict validation):
 # exit 2 from validation, the symlink warning is still printed.
