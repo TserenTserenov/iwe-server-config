@@ -540,7 +540,7 @@ echo "Обходов [no-dayopen-sync] за 7 дней: $TAG_COUNT"
 ```bash
 # 1. Триггер Ф7: число ВСЕХ записей reflexes: (enabled + candidate + disabled)
 yq '.reflexes|length' ~/IWE/DS-my-strategy/scripts/executor-catalog.yaml
-# >=50 → пора открывать Ф7 (авто-кристаллизатор; запись в inbox/backlog-with-triggers.md)
+# >=50 → пора открывать Ф7 (авто-кристаллизатор; запись в docs/Backlog.md)
 
 # 2. Разбор disabled-кандидатов: пора ли в enabled?
 yq '.reflexes[] | select(.enabled == false) | .id' ~/IWE/DS-my-strategy/scripts/executor-catalog.yaml
