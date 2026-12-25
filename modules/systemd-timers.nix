@@ -1693,7 +1693,9 @@ in
         ExecStartPre = verifiedSyncPre "DS-IT-systems/activity-hub" "main" "activity-hub";
         ExecStart  = "${pythonForIWE}/bin/python3 ${iwe}/DS-IT-systems/activity-hub/runner.py stage-evaluator";
         WorkingDirectory = "${iwe}/DS-IT-systems/activity-hub";
-        TimeoutSec = 420;  # 300 for the job + up to ~105 s of verified-sync ExecStartPre (lock-wait 60 + fetch 45), WP-545 Ф12
+        # The job takes 6-7 min since 2026-12-20 (WP-602 F18); 420 s was nearly hit on 2026-12-23.
+        # Leaves room for up to ~105 s of verified-sync ExecStartPre (lock-wait 60 + fetch 45), WP-545 Ф12.
+        TimeoutSec = 900;
       };
       path = commonPath;
       environment = commonEnv;
@@ -1706,7 +1708,7 @@ in
     # WP-602 И-13 (21.11, peer session 2026-11-21-17, Claude + Kimi + Codex): before this
     # the profiler fired at 04:30, ahead of the stage evaluator (04:35) and the collector
     # (04:40), so it always computed from the previous night's 2_collected and stage
-    # journal. A clock shift does not guarantee completion (TimeoutSec 420-600), so the
+    # journal. A clock shift does not guarantee completion (TimeoutSec 420-900), so the
     # order is enforced by unit ordering: one timer starts this oneshot, which pulls in
     # the three jobs; collector is ordered after stage-evaluator (the old 04:35 → 04:40
     # order), profiler after both. Wants (not Requires): a failure in one step does not
