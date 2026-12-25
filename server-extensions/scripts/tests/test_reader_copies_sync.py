@@ -241,6 +241,13 @@ class AlarmWatchInMainTest(CopyFixture):
         check.assert_called_once()
         self.assertEqual(head(self.copy), head(self.origin))
 
+    def test_broken_registry_does_not_silence_the_check(self):
+        check = mock.Mock()
+        argv = ["x", "--root", self.tmp.name, "--host", "mac", "--registry", str(Path(self.tmp.name) / "none.yaml")]
+        with mock.patch.object(sys, "argv", argv), mock.patch("alarm_watch.check", check):
+            self.assertEqual(sync.main(), 1)
+        check.assert_called_once()
+
     def test_check_runs_neither_on_another_host_nor_dry(self):
         check = mock.Mock()
         self.run_main(check, "--host", "tsekh-1")

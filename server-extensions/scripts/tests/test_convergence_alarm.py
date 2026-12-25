@@ -535,6 +535,32 @@ class GuardLagTest(unittest.TestCase):
         self.assertIn("мин (порог 45): .claude/hooks/new-gate.sh\n", text)
         self.assertIn("причина остановки пока неизвестна", text)
 
+    def test_same_change_under_another_commit_is_not_missing(self):
+        self.lag_by(".claude/hooks/new-gate.sh", ".claude/hooks/other-gate.sh")
+        self.commit(".claude/hooks/new-gate.sh")
+        self.assertEqual(alarm.guards_behind(self.root, alarm.UPSTREAM_REF), [".claude/hooks/other-gate.sh"])
+
+    def test_removed_check_is_not_hidden_by_a_rename(self):
+        gone, mine = self.root / ".claude/hooks/gone.sh", self.root / ".claude/hooks/mine.sh"
+        gone.parent.mkdir(parents=True)
+        for path in (gone, mine):
+            path.write_text("same body\n" * 5)
+        run(self.root, "add", ".claude")
+        self.commit("both.txt")
+        run(self.root, "rm", "-q", ".claude/hooks/gone.sh")
+        self.commit("upstream.txt")
+        run(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        run(self.root, "reset", "-q", "--hard", "HEAD~1")
+        run(self.root, "rm", "-q", ".claude/hooks/mine.sh")
+        self.commit("local.txt")
+        self.assertEqual(alarm.guards_behind(self.root, alarm.UPSTREAM_REF), [".claude/hooks/gone.sh"])
+
+    def test_copy_without_main_is_said_aloud(self):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.message_with({"since": alarm.now_local().isoformat(), "relation": "x", "alerted": False})
+        self.assertIn("проверки с refs/remotes/origin/main не сверены", errors.getvalue())
+
     def test_other_files_keep_the_registry_threshold(self):
         self.lag_by("notes.md")
         self.assertEqual(self.message_after(300), "")

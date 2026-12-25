@@ -302,10 +302,18 @@ def shown(names):
 
 
 def guards_behind(repo, ref):
-    """Files of GUARD_PATHS changed by the commits of `ref` this copy lacks. None: git failed, the
-    files are unknown."""
-    rc, out = run_git(repo, "diff", "diff", "--name-only", f"HEAD...{ref}", "--", *GUARD_PATHS)
-    return out.splitlines() if rc == 0 else None
+    """Files of GUARD_PATHS changed by the commits of `ref` this copy lacks that still differ from it:
+    the same change made by another commit of the copy is not missing. None: git failed, the files are
+    unknown."""
+    names = []
+    for span in ((f"HEAD...{ref}",), ("HEAD", ref)):
+        # --no-renames: a check removed upstream must not hide behind a similar file removed here
+        rc, out = run_git(repo, "diff", "diff", "--name-only", "--no-renames", *span, "--", *GUARD_PATHS)
+        if rc != 0:
+            return None
+        names.append(out.splitlines())
+    lacking, differing = names
+    return [name for name in lacking if name in set(differing)]
 
 
 def rule_list_state(root, fetch_times, now):
@@ -585,6 +593,8 @@ def main():
         relation, upstream, _ = report.relation(repo)
         label, limit = assess(relation, fetch_times.get((repo, upstream)), threshold, now)
         guards = guards_behind(repo, UPSTREAM_REF)
+        if guards is None:
+            print(f"convergence-alarm: {path}: проверки с {UPSTREAM_REF} не сверены", file=sys.stderr)
         if label == "equal":
             if guards:  # level with its own branch, yet without the checks of main
                 label = "копия без новых проверок из main"

@@ -203,18 +203,19 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    registry, errors = repo_registry.load(args.registry)
-    if registry is None:
-        log("FAIL реестр: " + "; ".join(errors))
-        return 1
     host = args.host or repo_registry.host_id()
     root = Path(args.root)
+    # Before the registry: the alarm reads it too, a broken one would silence both jobs.
     if host == "mac" and not args.dry_run:  # the alarm runs on the Mac only
         try:
             import alarm_watch  # inside the boundary: a broken side module must not stop the copies
             alarm_watch.check(root, log)
         except Exception as error:  # the boundary of a side duty: the copies still have to move
             log(f"проверка сторожа отставания не выполнена: {error!r}")
+    registry, errors = repo_registry.load(args.registry)
+    if registry is None:
+        log("FAIL реестр: " + "; ".join(errors))
+        return 1
 
     lock_path = root / ".iwe-runtime" / "reader-copies-sync.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
