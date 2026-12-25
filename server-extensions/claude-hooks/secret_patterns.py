@@ -34,10 +34,23 @@ import sys
 # name.
 YOOKASSA_CANDIDATE_RE = re.compile(r"(?:live|test)_[A-Za-z0-9_-]{30,}")
 YOOKASSA_PYTEST_SHAPE_RE = re.compile(r"test_[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*){4,}\Z")
+# WP-589 F31 (25.12.2026, pilot's decision): a real YooKassa key carries about
+# 40 random base64 characters after its prefix, so it virtually always has an
+# uppercase letter. A lowercase-only candidate split into several words by
+# underscores is an identifier (test name, slug), whatever its context: the
+# session journal had 101 such names and not one key. The underscore floor
+# keeps dense single-run candidates such as test_9999... redacted.
+YOOKASSA_IDENTIFIER_MIN_UNDERSCORES = 3
+
+
+def yookassa_looks_like_identifier(value):
+    return value == value.lower() and value.count("_") >= YOOKASSA_IDENTIFIER_MIN_UNDERSCORES
 
 
 def redact_yookassa(match):
     value = match.group(0)
+    if yookassa_looks_like_identifier(value):
+        return value
     if not value.startswith("test_"):
         return "[REDACTED-YOOKASSA-KEY]"
     before = match.string[max(0, match.start() - 160):match.start()]
@@ -1876,7 +1889,8 @@ def self_test():
         "private-key": "-----BEGIN PRIVATE KEY-----",
         "bearer": "Bearer " + "Q" * 28,
         "yookassa-dense": "test_" + "9" * 32,
-        "yookassa-bare-pytest-shape-no-context": "test_alpha_bravo_charlie_delta_echo",
+        "yookassa-mixed-case": "live_" + "Fh8hUAVVBGUGbjmlzba6TB0iyUbos" + "_lueTHEaxOwM0",
+        "yookassa-mixed-case-words": "test_" + "Alpha_bravo_charlie_delta_echo",
     }
     negatives = (
         "sk-proj-short",
@@ -1886,6 +1900,11 @@ def self_test():
         "AKIA-not-a-real-key",
         "123456789:short",
         "def test_alpha_bravo_charlie_delta_echo(self):",
+        "test_" + "alpha_bravo_charlie_delta_echo",
+        "test_" + "wp149_checks_2026_12_25_x",
+        "test_" + "critical_alert_dispatch_once",
+        "test__" + "get_strategy_inputs_for_month",
+        "live_" + "quick_close_and_something_else",
         "tests/test_foo.py::test_alpha_bravo_charlie_delta_echo PASSED",
         "test_alpha_bravo_charlie_delta_echo (tests.test_foo.FooTests.test_alpha_bravo_charlie_delta_echo) ... ok",
         "test_alpha_bravo_charlie_delta_echo (tests.test_foo.FooTests.test_alpha_bravo_charlie_delta_echo) ... FAIL",
