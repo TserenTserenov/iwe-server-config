@@ -185,44 +185,50 @@ expect_agents_invalid "not_needed with blank reason" 'agents: {kimi: {status: no
 expect_agents_invalid "empty via" 'agents: {claude: {status: enforced, via: ""}}'
 expect_agents_invalid "unknown key in agent entry" 'agents: {claude: {status: enforced, by: x}}'
 
-# A new rule (number above AR.344, or a valid `created` from 2026-12-14) that leaves any
-# agent out is reported in both modes and blocks nothing. Old, undated, garbage-dated and
-# fully marked rules are not; a broken block is reported once, as a reset.
+# A new rule (number not in the pack on 2026-12-13, or `created` from 2026-12-14) without proper marks
+# for every agent stops both modes before the registry is written (WP-592 F13): the previous
+# registry and its locks stay. Old, undated and garbage-dated rules are not checked.
+FULL='claude: {status: enforced, via: x.sh}, codex: {status: not_enforced, reason: no hook}, kimi: {status: not_needed, reason: no hooks}'
+expect_new_rule_refused() {  # description, expected stderr text, rule id, frontmatter lines
+    local what="$1" expected="$2" id="$3"; shift 3
+    reset_pack
+    rule AR.001 structural 1 'hook: rule-engine.sh::check_wp_gate'
+    gen; [ "$?" -eq 0 ] || fail "$what: the base registry must build: $(cat "$TMP/err")"
+    cp "$REG" "$TMP/before.yaml"
+    rule "$id" behavioural 6 "$@"
+    for mode in generate --validate; do
+        if [ "$mode" = generate ]; then gen; else gen --validate; fi
+        rc=$?
+        [ "$rc" -eq 2 ] || fail "$what ($mode): must refuse with 2, got $rc"
+        grep -qF -- "(refused) $id.md: $expected" "$TMP/err" || fail "$what ($mode): reason not printed: $(cat "$TMP/err")"
+        cmp -s "$REG" "$TMP/before.yaml" || fail "$what ($mode): the previous registry must stay untouched"
+    done
+}
+expect_new_rule_refused "new by number" 'new rule, agents not stated: claude, codex, kimi' AR.345
+expect_new_rule_refused "new by date" 'new rule, agents not stated: claude, codex, kimi' AR.010 'created: 2026-12-14'
+expect_new_rule_refused "new by quoted date" 'new rule, agents not stated: claude, codex, kimi' AR.011 'created: "2026-12-20"'
+expect_new_rule_refused "free old number" 'new rule, agents not stated: claude, codex, kimi' AR.015
+expect_new_rule_refused "number as a date" 'new rule, agents not stated' AR.012 'created: 20261214'
+expect_new_rule_refused "id differs from the name" "id 'AR.101' differs from the file name" AR.348 'id: AR.101'
+expect_new_rule_refused "unreadable" 'new rule, its frontmatter cannot be read' AR.348 'agents: [claude'
+expect_new_rule_refused "empty block" 'new rule, agents not stated: claude, codex, kimi' AR.346 'agents: {}'
+expect_new_rule_refused "only claude" 'new rule, agents not stated: codex, kimi' AR.347 'agents: {claude: {status: enforced, via: x.sh}}'
+for left_out in claude codex kimi; do
+    marks=$(python3 -c 'import re,sys; print(re.sub(sys.argv[2] + r": \{[^}]*\}(, )?", "", sys.argv[1]).rstrip(", "))' "$FULL" "$left_out")
+    expect_new_rule_refused "without $left_out" "new rule, agents not stated: $left_out" AR.347 "agents: {$marks}"
+done
+expect_new_rule_refused "enforced without via" "new rule, agents.claude: enforced requires 'via'" AR.348 "agents: {${FULL/, via: x.sh/}}"
+expect_new_rule_refused "not_enforced without reason" "new rule, agents.codex: not_enforced requires 'reason'" AR.348 "agents: {${FULL/, reason: no hook\}/\}}}"
+expect_new_rule_refused "broken block" 'agents must be a mapping' AR.349 'agents: [claude]'
+expect_new_rule_refused "also invalid otherwise" 'new rule, agents not stated' AR.350 'tests: []'
 reset_pack
-rule AR.010 behavioural 6 'created: 2026-12-14'
-rule AR.011 behavioural 6 'created: "2026-12-20"'
-rule AR.345 behavioural 6
-rule AR.346 behavioural 6 'agents: {}'
-rule AR.347 behavioural 6 'agents: {claude: {status: enforced}}'
 rule AR.012 behavioural 6 'created: 2026-12-13'
 rule AR.013 behavioural 6
 rule AR.014 behavioural 6 'created: TBD'
-rule AR.015 behavioural 6 'created: 20261214'
-rule AR.348 behavioural 6 'agents: {claude: {status: enforced}, codex: {status: not_enforced}, kimi: {status: not_needed, reason: no hooks}}'
-rule AR.349 behavioural 6 'agents: [claude]'
-for mode in generate --validate; do
-    if [ "$mode" = generate ]; then gen; else gen --validate; fi
-    rc=$?
-    if [ "$mode" = generate ]; then
-        [ "$rc" -eq 0 ] || fail "missing agents ($mode): must warn, not fail, rc=$rc $(cat "$TMP/err")"
-        grep -q '(agents reset) AR.349.md' "$TMP/err" || fail "missing agents: broken block must be reported as a reset"
-    else
-        rc_validate=$rc   # AR.349 makes strict validation fail; the warning must still be printed
-    fi
-    grep -q 'новые правила без отметок агентов: 5 ' "$TMP/err" || fail "missing agents ($mode): count line wrong: $(cat "$TMP/err")"
-    grep -q '(no agents) AR.010.md: new rule, agents not stated: claude, codex, kimi' "$TMP/err" || fail "missing agents ($mode): unquoted date not reported"
-    grep -q '(no agents) AR.011.md' "$TMP/err" || fail "missing agents ($mode): quoted date not reported"
-    grep -q '(no agents) AR.345.md' "$TMP/err" || fail "missing agents ($mode): undated rule above AR.344 not reported"
-    grep -q '(no agents) AR.346.md: new rule, agents not stated: claude, codex, kimi' "$TMP/err" || fail "missing agents ($mode): empty block not reported"
-    grep -q '(no agents) AR.347.md: new rule, agents not stated: codex, kimi' "$TMP/err" || fail "missing agents ($mode): partial block not reported"
-    for quiet in AR.012 AR.013 AR.014 AR.015 AR.348 AR.349; do
-        ! grep -q "(no agents) $quiet" "$TMP/err" || fail "missing agents ($mode): $quiet must not be reported"
-    done
-done
-[ "$rc_validate" -eq 2 ] || fail "missing agents: strict mode must still fail on the broken block, got $rc_validate"
-gen; grep -q 'rule_count: 11' "$REG" || fail "missing agents: every rule must stay in the registry"
-reset_pack
-rule AR.345 behavioural 6
-gen --validate; [ "$?" -eq 0 ] || fail "missing agents: the warning alone must not fail strict validation"
+rule AR.011 behavioural 6 'created: 20261213'
+rule AR.348 behavioural 6 "agents: {$FULL}"
+gen; [ "$?" -eq 0 ] || fail "old and marked rules must build: $(cat "$TMP/err")"
+grep -q 'rule_count: 5' "$REG" || fail "old and marked rules must all be in the registry"
+gen --validate; [ "$?" -eq 0 ] || fail "old and marked rules must pass strict validation: $(cat "$TMP/err")"
 
 echo "PASS: rule lock contract (generator + engine)"

@@ -13,12 +13,13 @@ Output: ~/IWE/.claude/rules-registry.yaml (по умолчанию)
 """
 
 import argparse
-import datetime
 import os
 import re
 import sys
 import yaml
 from pathlib import Path
+
+import check_rule_agents as rule_agents
 
 PACK_DIR = Path.home() / "IWE" / "PACK-agent-rules" / "rules"
 OUTPUT = Path.home() / "IWE" / ".claude" / "rules-registry.yaml"
@@ -50,23 +51,10 @@ VALID_ENFORCEMENT_CLASSES = {"enforced", "unsupported", "unknown"}
 # this pack is an error, so that a typo in an AR.* id is still caught.
 EXTERNAL_REF_RE = re.compile(r"DP\.[A-Z]+\.[0-9]+")
 # WP-592 F12: which agents a rule actually holds for. Pilot decision 13.12: a rule applies
-# to every agent by default, exceptions are explicit. The rule file states a status per
-# agent; an agent left out is `unknown` (not checked), never assumed covered. Statuses:
-#   enforced     - a check wired for this agent runs on the rule's situation
-#   partial      - a wired check covers only part of the rule
-#   not_enforced - nothing wired for this agent checks it (the rule may still be in its text)
-#   not_needed   - deliberate exception; `reason` is required
-AGENT_NAMES = ("claude", "codex", "kimi")
+# to every agent by default, exceptions are explicit. An agent left out is `unknown` (not
+# checked), never assumed covered. The statuses and what a new rule must state live in
+# check_rule_agents.py, the same file as in PACK-agent-rules, where a rule is born.
 AGENT_UNKNOWN = "unknown"
-VALID_AGENT_STATUSES = ("enforced", "partial", "not_enforced", "not_needed")
-AGENT_TEXT_FIELDS = ("via", "note", "reason")
-# Pilot decision 13.12: a new rule must state every agent, or the parity gap WP-592 closes
-# grows back with every rule. "New" = numbered above the last rule of 13.12 (AR.344), or a
-# valid `created` date from AGENTS_REQUIRED_FROM: most rule files carry no `created`, so the
-# number is the main test. Older rules are the known backlog. Warning, not error.
-AGENTS_REQUIRED_FROM = datetime.date(2026, 12, 14)
-AGENTS_REQUIRED_ABOVE_ID = 344
-RULE_NUMBER_RE = re.compile(r"AR\.(\d+)")
 REGISTRY_SCHEMA_VERSION = "1.2"
 # WP-7 F292: policy refusal, distinct from 1 (failure) and 2 (validation/argparse).
 SYMLINK_REFUSAL_EXIT = 3
@@ -79,7 +67,7 @@ def parse_frontmatter(filepath):
         return None
     try:
         return yaml.safe_load(match.group(1))
-    except yaml.YAMLError as e:
+    except (yaml.YAMLError, ValueError) as e:  # ValueError: a date like 2026-13-45
         print(f"ERROR: invalid YAML in {filepath.name}: {e}", file=sys.stderr)
         return None
 
@@ -134,84 +122,17 @@ def derive_lock(rule):
     return LOCK_UNKNOWN
 
 
-def validate_agents(rule, filename):
-    """Errors in the optional `agents` block. A wrong shape is an error, never silently
-    turned into `unknown`: only an agent that is left out means "not checked"."""
-    agents = rule.get("agents")
-    if agents is None:
-        return []
-    if not isinstance(agents, dict):
-        return [f"{filename}: agents must be a mapping of {list(AGENT_NAMES)}, got {type(agents).__name__}"]
-    errors = []
-    for name, entry in agents.items():
-        if name not in AGENT_NAMES:
-            errors.append(f"{filename}: agents: unknown agent {name!r}, expected one of {list(AGENT_NAMES)}")
-            continue
-        if not isinstance(entry, dict):
-            errors.append(f"{filename}: agents.{name} must be a mapping with 'status'")
-            continue
-        status = entry.get("status")
-        if status not in VALID_AGENT_STATUSES:
-            errors.append(f"{filename}: agents.{name}.status must be one of {list(VALID_AGENT_STATUSES)}, "
-                          f"got {status!r} (leave the agent out for '{AGENT_UNKNOWN}')")
-        for key in entry:
-            if key != "status" and key not in AGENT_TEXT_FIELDS:
-                errors.append(f"{filename}: agents.{name}: unknown key {key!r}")
-            elif key != "status" and not (isinstance(entry[key], str) and entry[key].strip()):
-                errors.append(f"{filename}: agents.{name}.{key} must be a non-empty string")
-        if status == "not_needed" and not entry.get("reason"):
-            errors.append(f"{filename}: agents.{name}: not_needed requires a reason")
-    return errors
-
-
-def created_date(rule):
-    """The `created` field as a date, or None when absent or not an ISO date."""
-    created = rule.get("created")
-    # YAML gives a date for an unquoted value (a datetime is a date too) and a string for
-    # a quoted one; anything else (TBD, a number, a list) is no date.
-    if isinstance(created, datetime.date):
-        return created if not isinstance(created, datetime.datetime) else created.date()
-    if isinstance(created, str):
-        try:
-            return datetime.date.fromisoformat(created.strip()[:10])
-        except ValueError:
-            return None
-    return None
-
-
-def is_new_rule(rule):
-    number = RULE_NUMBER_RE.fullmatch(str(rule.get("id", "")))
-    if number and int(number.group(1)) > AGENTS_REQUIRED_ABOVE_ID:
-        return True
-    created = created_date(rule)
-    return created is not None and created >= AGENTS_REQUIRED_FROM
-
-
-def missing_agents_warning(rule, filename):
-    """A warning when a new rule (see is_new_rule) leaves any agent out of its agents block.
-
-    Call it only for a well-formed block: a broken one is reported by validate_agents."""
-    if not is_new_rule(rule):
-        return None
-    stated = rule.get("agents") or {}
-    missing = [name for name in AGENT_NAMES if name not in stated]
-    if not missing:
-        return None
-    return (f"{filename}: new rule, agents not stated: {', '.join(missing)} "
-            f"(they stay unknown; see PACK-agent-rules README, adding a rule)")
-
-
 def derive_agents(rule):
-    """Status of every known agent for a rule that passed validate_agents."""
+    """Status of every known agent for a rule whose agents block has no errors."""
     stated = rule.get("agents") or {}
     result = {}
-    for name in AGENT_NAMES:
+    for name in rule_agents.AGENT_NAMES:
         entry = stated.get(name)
         if entry is None:
             result[name] = {"status": AGENT_UNKNOWN}
             continue
         result[name] = {"status": entry["status"]}
-        result[name].update({k: entry[k].strip() for k in AGENT_TEXT_FIELDS if k in entry})
+        result[name].update({k: entry[k].strip() for k in rule_agents.TEXT_FIELDS if k in entry})
     return result
 
 
@@ -342,14 +263,19 @@ def build_registry(skip_invalid=False, external_refs=None):
     rules = []
     invalid_errors = []   # per-file: невалидный файл пропускается
     agent_warnings = []   # broken agents block: rule kept, agents reset to unknown
-    missing_agents = []   # new rule leaving an agent out: reported in both modes
+    new_rule_errors = []  # new rule without agent marks, wrong or taken number: fatal in both modes
 
     if not PACK_DIR.exists():
         print(f"ERROR: PACK-agent-rules/rules/ not found at {PACK_DIR}", file=sys.stderr)
         sys.exit(1)
 
-    for rule_file in sorted(PACK_DIR.glob("AR.*.md")):
-        fm = parse_frontmatter(rule_file)
+    rule_files = [(path, parse_frontmatter(path)) for path in sorted(PACK_DIR.glob("AR.*.md"))]
+    for path, errors in rule_agents.identity_errors(rule_files).items():
+        new_rule_errors.extend(f"{path.name}: {e}" for e in errors)
+    for rule_file, fm in rule_files:
+        # Before any skip below: a new rule must not dodge this check through another error.
+        unmarked = rule_agents.new_rule_errors(rule_file, fm)
+        new_rule_errors.extend(f"{rule_file.name}: {e}" for e in unmarked)
         if not fm:
             invalid_errors.append(f"{rule_file.name}: no frontmatter")
             continue
@@ -360,17 +286,14 @@ def build_registry(skip_invalid=False, external_refs=None):
             continue
         # The agents block is descriptive: in generate mode a broken one must not drop the
         # rule (that would switch off its lock), only reset every agent to `unknown`.
-        agent_errors = validate_agents(fm, rule_file.name)
+        agent_errors = [] if unmarked else [
+            f"{rule_file.name}: {e}" for e in rule_agents.block_errors(fm.get("agents"))]
         if agent_errors and not skip_invalid:
             invalid_errors.extend(agent_errors)
             continue
         if agent_errors:
             agent_warnings.extend(agent_errors)
             fm = {k: v for k, v in fm.items() if k != "agents"}
-        else:
-            missing = missing_agents_warning(fm, rule_file.name)
-            if missing:
-                missing_agents.append(missing)
 
         # `related` иногда оформлено списком вместо словаря — нормализуем, иначе .get() падает.
         related = fm.get("related", {})
@@ -388,7 +311,7 @@ def build_registry(skip_invalid=False, external_refs=None):
             "exceptions": fm.get("exceptions", []),
             "hook": hook_binding(fm),
             "lock": derive_lock(fm),
-            "agents": derive_agents(fm),
+            "agents": {} if unmarked else derive_agents(fm),  # unmarked: the build stops below
             "pre_conditions": fm.get("pre_conditions", []),
             "post_conditions": fm.get("post_conditions", []),
             "conflicts_with": related.get("conflicts_with", []),
@@ -405,13 +328,12 @@ def build_registry(skip_invalid=False, external_refs=None):
             rule_entry["execution_mode"] = fm["execution_mode"]
         rules.append(rule_entry)
 
-    # Printed before the strict exit below: a warning must not hide behind another error.
-    if missing_agents:
-        print(f"⚠️  новые правила без отметок агентов: {len(missing_agents)} "
-              f"(номер выше AR.{AGENTS_REQUIRED_ABOVE_ID} или созданы с {AGENTS_REQUIRED_FROM}; "
-              f"неотмеченные агенты в реестре unknown)", file=sys.stderr)
-        for e in missing_agents:
-            print(f"  (no agents) {e}", file=sys.stderr)
+    # Printed before the strict exit below, which must not hide it behind another error.
+    if new_rule_errors:
+        print(f"ОТКАЗ: ошибок в отметках агентов у новых правил и в номерах: {len(new_rule_errors)}; "
+              f"реестр не записан, действует прежний", file=sys.stderr)
+        for e in new_rule_errors:
+            print(f"  (refused) {e}", file=sys.stderr)
 
     # Cross-ref + cycle: считаются только по собранным валидным правилам.
     # depends_on на пропущенное (невалидное) правило → предупреждение, не блок (в skip-режиме).
@@ -423,6 +345,7 @@ def build_registry(skip_invalid=False, external_refs=None):
             print("Validation errors:", file=sys.stderr)
             for e in all_errors:
                 print(f"  {e}", file=sys.stderr)
+        if all_errors or new_rule_errors:
             sys.exit(2)
     else:
         if invalid_errors:
@@ -437,6 +360,8 @@ def build_registry(skip_invalid=False, external_refs=None):
             print(f"⚠️  cross-ref/cycle предупреждений: {len(ref_errors)} (ссылка на пропущенное правило — не блок)", file=sys.stderr)
             for e in ref_errors:
                 print(f"  (warn) {e}", file=sys.stderr)
+        if new_rule_errors:
+            sys.exit(2)
 
     rules.sort(key=lambda r: r["priority"])
 
@@ -500,8 +425,8 @@ def print_lock_counts(registry):
 
 
 def print_agent_counts(registry):
-    for name in AGENT_NAMES:
-        counts = {status: 0 for status in VALID_AGENT_STATUSES + (AGENT_UNKNOWN,)}
+    for name in rule_agents.AGENT_NAMES:
+        counts = {status: 0 for status in tuple(rule_agents.REQUIRED_TEXT) + (AGENT_UNKNOWN,)}
         for r in registry["rules"]:
             counts[r["agents"][name]["status"]] += 1
         print(f"     {name}: " + ", ".join(f"{status} {n}" for status, n in counts.items()))
