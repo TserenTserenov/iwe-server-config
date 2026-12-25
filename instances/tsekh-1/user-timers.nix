@@ -964,6 +964,50 @@
         StandardError=journal
       '';
     };
+    "iwe-integration-review-night.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE nightly integration review, 00:12 and 01:20 UTC (WP-561 F117)
+
+        [Timer]
+        # after the fact collector (00:05), before day open (01:00)
+        OnCalendar=*-*-* 00:12:00 UTC
+        # second try after a one-off failure; after success it does nothing
+        OnCalendar=*-*-* 01:20:00 UTC
+        Unit=iwe-integration-review-night.service
+        # a night missed is not repeated in the day: the morning message says so
+        Persistent=false
+        AccuracySec=30s
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-integration-review-night.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE nightly integration review by Claude with read-only file tools (WP-561 F117)
+        After=network.target
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/python3 %h/IWE/DS-my-strategy/scripts/integration-review-night.py
+        Environment=HOME=%h
+        Environment=PATH=%h/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin
+        # the strategy repo's commit hooks refuse to guess the governance repo
+        Environment=IWE_WORKSPACE=%h/IWE
+        Environment=IWE_GOVERNANCE_REPO=DS-my-strategy
+        # two model answers of up to 25 minutes, inputs and publication
+        TimeoutStartSec=3900
+        KillMode=control-group
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
     "iwe-maintenance-cycle.timer" = {
       wantedBy = [ "timers.target" ];
       text = ''
