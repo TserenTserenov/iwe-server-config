@@ -67,6 +67,13 @@
 #                                      # WP-484 Ф261: drop ONE live semaphore of the caller's
 #                                      # own conversation when another live copy of the same
 #                                      # work (harness + wp + slug) stays; never the last one.
+#   reclaim [--agent <agent>] [--session-id <guard id>]
+#                                      # WP-561 (pilot decision 24.12): a conversation takes back
+#                                      # its OWN mark that the sweep set aside as dead, within
+#                                      # 3 days of the sweep. Refuses a foreign mark, one changed
+#                                      # since the sweep, one released by `heal`, a work already
+#                                      # continued by a later session, a missing working copy and
+#                                      # an exclusive owner of a shared checkout.
 #   retire-semaphore-artifact <path> --reason "<why>" [--i-confirm-no-live-owner]
 #                                      # WP-530 Ф90: record (append-only, bound to
 #                                      # exact path + sha256) that an INACTIVE
@@ -19480,6 +19487,216 @@ if [ "$CMD" = "retire-semaphore-artifact" ]; then
   exit 0
 fi
 
+# --- RECLAIM (WP-561, pilot decision 24.12.2026) ---
+# The sweep proves death from the recorded pid, so a conversation whose process
+# was restarted could lose the mark of unfinished work. This is the inverse of
+# _quarantine_dead_interactive, for the conversation that opened the mark only.
+RECLAIM_MAX_AGE_SEC=259200  # 3 days, the pilot's limit: not an environment setting
+
+_reclaim_select() {  # <harness id> <agent> <wanted guard id or ""> -> "<quarantine path>\t<sha256>\t<opened epoch>"
+  python3 - "$SESSION_DIR" "$ZOMBIE_REGISTRY" "$RECLAIM_MAX_AGE_SEC" "$(uname -n)" \
+    "$DEAD_INTERACTIVE_SUFFIX" "$ZOMBIE_EVENT_SOURCE" "$1" "$2" "$3" <<'PY_RECLAIM'
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+root, registry, max_age, host, suffix, sweep_source, harness, agent, wanted = sys.argv[1:]
+root = Path(root)
+quarantined_name = re.compile(r"(?P<open>.+\.open)" + re.escape(suffix) + r"(?:-[0-9]+)?")
+
+
+def refuse(text):
+    raise SystemExit("reclaim: " + text)
+
+
+def header(raw):
+    """Fields above the claims; a repeated key is dropped as ambiguous."""
+    lines = raw.decode("utf-8").splitlines()
+    if lines and lines[0] == "---":
+        lines = lines[1:]
+    found = {}
+    for line in lines:
+        if line == "---":
+            break
+        key, sep, value = line.partition(": ")
+        if sep:
+            found[key] = None if key in found else value.strip()
+    return {key: value for key, value in found.items() if value}
+
+
+def records():
+    for path in sorted(root.glob("*.open*")):
+        if path.name.endswith(".lease") or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            raw = path.read_bytes()
+            yield path, raw, header(raw)
+        except (OSError, UnicodeError):
+            print(f"reclaim: запись {path.name} не прочитана, пропущена", file=sys.stderr)
+
+
+def opened(fields):
+    return fields.get("opened_at") or fields.get("created_at") or ""
+
+
+def place(path):
+    """One value for every spelling: IWE_ROOT may carry a double slash or a symlink."""
+    return os.path.realpath(path)
+
+
+everything = list(records())
+own = [r for r in everything if r[2].get("harness_session_id") == harness]
+lost = [
+    r for r in own
+    if quarantined_name.fullmatch(r[0].name) and r[2].get("agent") == agent
+    and (not wanted or r[2].get("session_id") == wanted)
+]
+if not lost:
+    refuse("у этой беседы нет отметки, снятой уборкой" + (f", с кодом {wanted}" if wanted else ""))
+
+# The sweep records the exact bytes it set aside: that ties a mark to its removal
+# time and proves nobody edited it since.
+swept = {}
+try:
+    with open(registry, encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                print("reclaim: нечитаемая строка реестра уборки пропущена", file=sys.stderr)
+                continue
+            if not isinstance(event, dict) or event.get("action") != "quarantined":
+                continue
+            snapshot = re.search(r":snapshot=([0-9a-f]{64})$", str(event.get("reason", "")))
+            if snapshot and event.get("source") == sweep_source:
+                try:
+                    swept[(place(event.get("semaphore")), snapshot.group(1))] = event.get("recorded_at")
+                except (OSError, TypeError, ValueError):
+                    print("reclaim: запись реестра уборки с негодным путём пропущена", file=sys.stderr)
+except FileNotFoundError:
+    refuse("нет реестра уборки, время снятия не доказать")
+
+now = dt.datetime.now(dt.timezone.utc)
+fit, reasons = [], []
+for path, raw, fields in lost:
+    open_name = quarantined_name.fullmatch(path.name).group("open")
+    label = f"{fields.get('session_id', path.name)} ({fields.get('wp', 'без РП')})"
+    digest = hashlib.sha256(raw).hexdigest()
+    stamp = swept.get((place(root / open_name), digest))
+    problem = ""
+    if not stamp:
+        problem = "в реестре уборки нет записи о снятии именно этой отметки (снята иначе или изменена после)"
+    else:
+        age = (now - dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds()
+        if not 0 <= age <= int(max_age):
+            problem = f"снята больше {int(max_age) // 3600} ч назад"
+    if not problem and fields.get("host", host) != host:
+        problem = f"открыта на другой машине ({fields['host']})"
+    if not problem and any(
+        r[0].name == open_name or r[0].name.startswith((open_name + ".closed", open_name + ".recover"))
+        or (r[0] != path and r[0].name.endswith((".recovery-pending", ".recovered"))
+            and r[0].name.startswith(open_name))
+        for r in everything
+    ):
+        problem = "сессия с этим кодом уже открыта, закрыта или восстанавливается"
+    if not problem:
+        later = [r for r in own if r[0] != path and r[2].get("wp") == fields.get("wp")
+                 and r[2].get("agent") == agent and opened(r[2]) > opened(fields)]
+        if later:
+            problem = f"работу продолжила более поздняя сессия {later[-1][2].get('session_id', later[-1][0].name)}"
+    if not problem and "canonical_owner" in fields:
+        problem = "сессия была единственным владельцем общей копии, такие отметки открывают заново"
+    copy = fields.get("isolated_worktree")
+    if not problem and copy:
+        holder = [r for r in everything
+                  if r[0].name.endswith(".open") and "isolated_worktree" in r[2]
+                  and place(r[2]["isolated_worktree"]) == place(copy)]
+        if holder:
+            problem = f"рабочую копию уже занимает сессия {holder[0][2].get('session_id', holder[0][0].name)}"
+        elif not Path(copy, ".git").exists():
+            problem = f"рабочей копии больше нет ({copy})"
+    if problem:
+        reasons.append(f"  {label}: {problem}")
+    else:
+        fit.append((path, digest, fields, label))
+
+if not fit:
+    refuse("вернуть нельзя:\n" + "\n".join(reasons)
+           + "\nОткрой новую сессию: session-guard.sh open --wp WP-N --agent " + agent
+           + ' --slug <новый slug> --task "<задача>"')
+if len(fit) > 1:
+    refuse("снято несколько отметок этой беседы, назови одну через --session-id:\n"
+           + "\n".join("  " + item[3] for item in fit))
+path, digest, fields, _ = fit[0]
+try:
+    epoch = int(dt.datetime.fromisoformat(opened(fields).replace("Z", "+00:00")).timestamp())
+except ValueError:
+    refuse("в отметке нет разбираемого времени открытия")
+print(f"{path}\t{digest}\t{epoch}")
+PY_RECLAIM
+}
+
+if [ "$CMD" = "reclaim" ]; then
+  AGENT="${AGENT:-claude-code}"
+  [ "$AGENT" != claude ] || AGENT="claude-code"
+  for ((i = 0; i < ${#SG_CMD_ARGS[@]}; i += 2)); do
+    case "${SG_CMD_ARGS[$i]}" in
+      --agent|--session-id) ;;
+      *) fail "reclaim принимает только --agent и --session-id" 1 ;;
+    esac
+  done
+  [ -z "$SESSION_ID_ARG" ] || [[ "$SESSION_ID_ARG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$ ]] \
+    || fail "reclaim: недопустимый --session-id" 1
+  RECLAIM_HARNESS=$(_runtime_harness_session_id "$AGENT") || fail "reclaim: номер беседы повреждён" 1
+  [ -n "$RECLAIM_HARNESS" ] \
+    || fail "reclaim: номер беседы неизвестен, свою отметку не доказать; открой новую сессию" 1
+
+  # Same fence as release-duplicate: admission first (no parallel open or sweep
+  # decision), then the exact session lock. The choice is repeated under it.
+  acquire_scheduled_admission_lock
+  RECLAIM_PICK=$(_reclaim_select "$RECLAIM_HARNESS" "$AGENT" "$SESSION_ID_ARG") || exit 1
+  RECLAIM_FROM="${RECLAIM_PICK%%$'\t'*}"
+  RECLAIM_OPEN="${RECLAIM_FROM%"${RECLAIM_FROM##*.open}"}"
+  acquire_session_transition_lock "$RECLAIM_OPEN"
+  [ "$(_reclaim_select "$RECLAIM_HARNESS" "$AGENT" "$SESSION_ID_ARG")" = "$RECLAIM_PICK" ] \
+    || fail "reclaim: отметка изменилась во время проверки; повтори" 1
+  IFS=$'\t' read -r _ RECLAIM_SHA RECLAIM_EPOCH <<< "$RECLAIM_PICK"
+  RECLAIM_SID=$(_unique_record_field "$RECLAIM_FROM" session_id) \
+    || fail "reclaim: в отметке нет однозначного session_id" 1
+  _pilot_release_caller_owns "$RECLAIM_FROM" "$AGENT" \
+    || fail "reclaim: отметка $RECLAIM_SID открыта не этой беседой" 1
+  _local_release_mutation_allowed "$RECLAIM_FROM" || fail "reclaim: local result is intentionally retained" 7
+  [ "$(_close_delivery_state "$RECLAIM_FROM" "$RECLAIM_SID" || true)" = "none" ] \
+    || fail "reclaim: закрытие сессии $RECLAIM_SID уже начато; возврат не сделан" 1
+  # `renew` would not extend a session writing in a frozen checkout for free; a
+  # reclaimed one must not either.
+  if [ -z "$(_semaphore_last_field "$RECLAIM_FROM" isolated_worktree)" ]; then
+    RECLAIM_WT=$(_semaphore_last_field "$RECLAIM_FROM" governance_worktree)
+    for _frozen in ${FROZEN_CANONICAL_PATHS[@]+"${FROZEN_CANONICAL_PATHS[@]}"}; do
+      [ -z "$RECLAIM_WT" ] || [ ! "$RECLAIM_WT" -ef "$_frozen" ] \
+        || fail "reclaim: сессия $RECLAIM_SID писала в общую копию ($RECLAIM_WT), прямая запись туда заморожена; открой новую сессию" 1
+    done
+  fi
+  _rename_owned_semaphore_cas "$RECLAIM_FROM" "$RECLAIM_OPEN" "$RECLAIM_SHA" \
+    || fail "reclaim: переименование отклонено, отметка изменилась; ничего не возвращено" 1
+  _note_file_renew_lease "$RECLAIM_OPEN"  # current owner pid + a full lease
+  ZOMBIE_EVENT_SOURCE="session-guard.sh reclaim"
+  append_zombie_event "reclaimed_by_own_conversation:snapshot=$RECLAIM_SHA" "$RECLAIM_OPEN" \
+    "$RECLAIM_EPOCH" "$(( $(date +%s) - RECLAIM_EPOCH ))" "reclaimed" \
+    || echo "WARN: отметка возвращена, но запись в $ZOMBIE_REGISTRY не сделана" >&2
+  release_session_transition_lock \
+    || fail "reclaim: отметка возвращена, но exact session lock не освободился" 1
+  release_scheduled_admission_lock \
+    || fail "reclaim: отметка возвращена, но admission lock не освободился" 1
+  RECLAIM_COPY=$(_semaphore_session_worktree "$RECLAIM_OPEN")
+  echo "Session RECLAIMED: $(basename -- "$RECLAIM_OPEN") ($(_semaphore_last_field "$RECLAIM_OPEN" wp)); права на коммит на $((LEASE_SEC / 60)) мин; рабочая копия: ${RECLAIM_COPY:-нет отдельной}"
+  exit 0
+fi
+
 # --- RELEASE-DUPLICATE (WP-484 Ф261, Ф267 п.1) ---
 # Drops ONE live semaphore when other live semaphores carry the same work, from
 # ANY conversation and without the pilot's word: the permission comes from the
@@ -21437,4 +21654,4 @@ if [ "$CMD" = "post-merge-check" ]; then
   exit 0
 fi
 
-fail "Unknown command: $CMD (use: open, close, audit, renew, note-file, note-commit, recover-orphaned, retire-semaphore-artifact, release-duplicate, heal, markers, owner-status, pre-commit-check, post-merge-check)"
+fail "Unknown command: $CMD (use: open, close, audit, renew, note-file, note-commit, recover-orphaned, retire-semaphore-artifact, release-duplicate, reclaim, heal, markers, owner-status, pre-commit-check, post-merge-check)"

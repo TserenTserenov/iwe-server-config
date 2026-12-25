@@ -15,6 +15,7 @@ SUFFIX=orphaned-dead-interactive
 mkdir -p "$TEST_ROOT/DS-strategy" "$SESSION_DIR" "$TEST_ROOT/bin"
 git -C "$TEST_ROOT/DS-strategy" init -q
 ln -s "$ROOT_DIR/scripts" "$TEST_ROOT/scripts"
+ln -s . "$TEST_ROOT/same-root"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_ROOT/bin/iwe-tg"
 chmod +x "$TEST_ROOT/bin/iwe-tg"
 
@@ -36,8 +37,8 @@ mark() {  # <id> <conversation> [wp] [opened_at] [copy]
     printf 'pid: %s\nhost: %s\n---\nfile: claimed/%s.md\n' "$DEAD_PID" "$(uname -n)" "$1"
   } > "$SESSION_DIR/claude-code-$1.open"
 }
-sweep() {
-  bash "$GUARD" audit --cleanup-orphans --quarantine-dead-interactive > "$TEST_ROOT/audit.out" 2>&1 || true
+sweep() {  # spells the root unlike reclaim does: through a symlink, with a double slash
+  IWE_ROOT="$TEST_ROOT/same-root/" bash "$GUARD" audit --cleanup-orphans --quarantine-dead-interactive > "$TEST_ROOT/audit.out" 2>&1 || true
 }
 reclaim() {  # <conversation> [args...]
   local conversation="$1"; shift
@@ -75,11 +76,13 @@ mark closing conv-closing
 mark delivering conv-delivering
 printf 'close_delivery_version: isolate-push/v2\n' >> "$SESSION_DIR/claude-code-delivering.open"
 mark extra conv-extra
+mark moved conv-moved
+mark renamed conv-renamed
 mark owner conv-owner
 awk '/^pid: / { print "canonical_owner: probe" } { print }' "$SESSION_DIR/claude-code-owner.open" > "$TEST_ROOT/owner" \
   && mv "$TEST_ROOT/owner" "$SESSION_DIR/claude-code-owner.open"
 sweep
-for id in own foreign edited old healed nocopy continued twin-a twin-b busy closing delivering extra owner; do
+for id in own foreign edited old healed nocopy continued twin-a twin-b busy closing delivering extra owner moved renamed; do
   [ -f "$SESSION_DIR/claude-code-$id.open.$SUFFIX" ] || fail "fixture: the sweep did not take $id: $(cat "$TEST_ROOT/audit.out")"
 done
 
@@ -108,13 +111,17 @@ refused "edited after the sweep" edited "изменена после" conv-edite
 rewrite_registry 'if "code-old.open" in e["semaphore"]: e["recorded_at"] = "2001-01-01T00:00:00Z"'
 refused "older than the limit" old "снята больше 72 ч" conv-old
 rewrite_registry 'if "code-healed.open" in e["semaphore"]: e["source"] = "session-guard.sh heal"'
+rewrite_registry 'if "code-moved.open" in e["semaphore"]: e["semaphore"] = "/elsewhere/claude-code-moved.open"'
+refused "swept in another directory" moved "нет записи о снятии" conv-moved
+rewrite_registry 'if "code-renamed.open" in e["semaphore"]: e["semaphore"] = e["semaphore"].replace("renamed", "other")'
+refused "swept under another name" renamed "нет записи о снятии" conv-renamed
 refused "released by heal" healed "снята иначе" conv-healed
 rm -r "$TEST_ROOT/copies/nocopy"
 refused "working copy gone" nocopy "рабочей копии больше нет" conv-nocopy
 mark later conv-continued WP-561 2000-01-02T00:00:00Z
 mv "$SESSION_DIR/claude-code-later.open" "$SESSION_DIR/claude-code-later.open.closed"
 refused "work continued by a later session" continued "более поздняя сессия later" conv-continued
-mark holder conv-other WP-561 2000-01-01T00:00:00Z "$TEST_ROOT/copies/shared"
+mark holder conv-other WP-561 2000-01-01T00:00:00Z "$TEST_ROOT/same-root//copies/shared"
 refused "copy held by a live session" busy "уже занимает сессия holder" conv-busy
 cp "$SESSION_DIR/claude-code-closing.open.$SUFFIX" "$SESSION_DIR/claude-code-closing.open.closed"
 refused "a close already began" delivering "закрытие сессии" conv-delivering
@@ -124,9 +131,16 @@ IWE_RECLAIM_MAX_AGE_SEC=9999999999 refused "the limit is not negotiable" old "с
 refused "already closed" closing "уже открыта, закрыта" conv-closing
 if OUT=$(CLAUDE_CODE_SESSION_ID="" bash "$GUARD" reclaim 2>&1); then fail "a caller without a conversation id passed"; fi
 
-# 4. Two lost marks: the caller names one, the other stays.
+# 4. Two lost marks: the caller names one, the other stays. Registry lines with
+# an unusable path are skipped, not fatal.
+SOURCE=$(grep -m1 'quarantined' "$REGISTRY" | python3 -c 'import json, sys; print(json.load(sys.stdin)["source"])')
+for unusable in null 7 '["x"]' '"a\u0000b"' '"\ud800"'; do
+  printf '{"action":"quarantined","source":"%s","semaphore":%s,"reason":"x:snapshot=%064d"}\n' \
+    "$SOURCE" "$unusable" 0 >> "$REGISTRY"
+done
 refused "ambiguous" twin-a "назови одну через --session-id" conv-twin
-reclaim conv-twin --session-id twin-b > /dev/null || fail "the named mark was refused"
+OUT=$(reclaim conv-twin --session-id twin-b) || fail "the named mark was refused: $OUT"
+grep -q 'негодным путём' <<< "$OUT" || fail "unusable registry lines went unreported"
 [ -f "$SESSION_DIR/claude-code-twin-b.open" ] || fail "the named mark did not come back"
 [ -f "$SESSION_DIR/claude-code-twin-a.open.$SUFFIX" ] || fail "the other mark moved too"
 
