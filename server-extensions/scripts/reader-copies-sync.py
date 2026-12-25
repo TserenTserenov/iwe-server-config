@@ -16,6 +16,7 @@ Contract:
     by sessions and the publication gateway: it is moved only under ds-commit.lock taken
     non-blocking (busy -> SKIP this tick). Manual `git checkout` takes no lock, so the branch is
     re-read right before and after the merge; the residual window is accepted, not closed.
+Each pass on the Mac also checks that the alarm about lagging copies still runs (alarm_watch.py).
 Exit code: 0 when every copy is current/moved/blocked-and-reported; 1 on a broken registry.
 """
 
@@ -208,6 +209,12 @@ def main():
         return 1
     host = args.host or repo_registry.host_id()
     root = Path(args.root)
+    if host == "mac" and not args.dry_run:  # the alarm runs on the Mac only
+        try:
+            import alarm_watch  # inside the boundary: a broken side module must not stop the copies
+            alarm_watch.check(root, log)
+        except Exception as error:  # the boundary of a side duty: the copies still have to move
+            log(f"проверка сторожа отставания не выполнена: {error!r}")
 
     lock_path = root / ".iwe-runtime" / "reader-copies-sync.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)

@@ -592,6 +592,20 @@ class GuardLagTest(unittest.TestCase):
         run(self.root, "checkout", "-q", "--detach")
         self.assertIn("new-gate.sh", self.message_after(46))
 
+    def test_branch_copy_lacks_main(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        run(self.root, "switch", "-q", "-c", "topic")
+        run(self.root, "update-ref", "refs/remotes/origin/topic", "HEAD")
+        run(self.root, "config", "branch.topic.remote", "origin")
+        run(self.root, "config", "branch.topic.merge", "refs/heads/topic")
+        since = (alarm.now_local() - dt.timedelta(minutes=46)).isoformat()
+        fetched = {(self.root, "refs/remotes/origin/topic"): alarm.now_local()}
+        with mock.patch.object(alarm.report, "broker_fetch_times", return_value=(fetched, "")):
+            text = self.message_with({"since": since, "relation": "x", "alerted": False,
+                                      "checks": {".claude/hooks/new-gate.sh": since}})
+        self.assertIn("копия без новых проверок из main", text)
+        self.assertIn("(порог 45): .claude/hooks/new-gate.sh", text)
+
     def test_long_list_is_cut(self):
         self.lag_by(*(f".claude/hooks/g{n}.sh" for n in range(7)))
         self.assertIn(".claude/hooks/g4.sh и ещё 2\n", self.message_after(46))

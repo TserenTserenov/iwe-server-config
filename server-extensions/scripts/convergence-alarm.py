@@ -32,7 +32,8 @@ Contract:
     registry threshold, and names the files. Agents working without their checks is the one urgent
     kind here (pilot 25.12.2026): it goes to the chat as a source of its own, everything else of this job
     goes to the digest (telegram-live-budget.conf): on 13.12 such a lag was reported after 6 h and without saying what had not arrived.
-    Not covered: a copy on a named branch that keeps up with its own upstream lacks main unnoticed.
+    Every copy is compared with origin/main, not with its own upstream: a copy on a named branch that
+    keeps up with that branch lacks the checks of main all the same.
   * RULE LIST (WP-592 F15): nothing rebuilds .claude/rules-registry.yaml after a merge in the rules pack;
     AR.351 was missing from it for five days without a word. The upstream list is compared with what the
     generator gives for the upstream pack; a difference is an episode of its own.
@@ -300,10 +301,10 @@ def shown(names):
     return ", ".join(names[:NAMES_SHOWN]) + (f" и ещё {more}" if more > 0 else "")
 
 
-def guards_behind(repo, upstream):
-    """Files of GUARD_PATHS changed by the upstream commits this copy lacks; a copy without a branch
-    has no upstream and is compared with the main one. None: git failed, the files are unknown."""
-    rc, out = run_git(repo, "diff", "diff", "--name-only", f"HEAD...{upstream or UPSTREAM_REF}", "--", *GUARD_PATHS)
+def guards_behind(repo, ref):
+    """Files of GUARD_PATHS changed by the commits of `ref` this copy lacks. None: git failed, the
+    files are unknown."""
+    rc, out = run_git(repo, "diff", "diff", "--name-only", f"HEAD...{ref}", "--", *GUARD_PATHS)
     return out.splitlines() if rc == 0 else None
 
 
@@ -583,7 +584,12 @@ def main():
             continue  # absent copies are the morning report's business
         relation, upstream, _ = report.relation(repo)
         label, limit = assess(relation, fetch_times.get((repo, upstream)), threshold, now)
-        guards = guards_behind(repo, upstream) if label.startswith(("behind", "diverged", "detached")) else []
+        guards = guards_behind(repo, UPSTREAM_REF)
+        if label == "equal":
+            if guards:  # level with its own branch, yet without the checks of main
+                label = "копия без новых проверок из main"
+            else:
+                guards = []  # nothing of main is missing, or the copy has no origin/main to compare with
         text = step(state, path, label, limit, now, guards)
         if path in SYNC_LOGS and path in state and "sync_log_bookmark" not in state[path]:
             state[path]["sync_log_bookmark"] = log_bookmark(root / SYNC_LOGS[path])

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
@@ -219,6 +220,32 @@ class SharedLockTest(CopyFixture):
             holder.wait()
             holder.stdout.close()
         self.assertEqual(head(self.copy), before)
+
+
+class AlarmWatchInMainTest(CopyFixture):
+    """The side check of the lag alarm (WP-592 F15) never costs the copies their pass."""
+
+    def run_main(self, check, *extra):
+        entries = [({}, {"path": "copy"})]
+        argv = ["reader-copies-sync.py", "--root", self.tmp.name, *extra]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(sync.repo_registry, "load", return_value=({}, [])), \
+                mock.patch.object(sync.repo_registry, "checkouts_of_class", return_value=entries), \
+                mock.patch("alarm_watch.check", check):
+            return sync.main()
+
+    def test_failing_check_does_not_stop_the_copies(self):
+        self.advance_origin()
+        check = mock.Mock(side_effect=RuntimeError("boom"))
+        self.assertEqual(self.run_main(check, "--host", "mac"), 0)
+        check.assert_called_once()
+        self.assertEqual(head(self.copy), head(self.origin))
+
+    def test_check_runs_neither_on_another_host_nor_dry(self):
+        check = mock.Mock()
+        self.run_main(check, "--host", "tsekh-1")
+        self.run_main(check, "--host", "mac", "--dry-run")
+        check.assert_not_called()
 
 
 if __name__ == "__main__":
