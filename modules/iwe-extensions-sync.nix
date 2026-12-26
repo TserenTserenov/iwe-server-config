@@ -54,6 +54,7 @@ in
       "d /home/${cfg.user}/IWE/.claude/rules-lazy 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/.claude/agents 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/.claude/detectors 0755 ${cfg.user} users -"
+      "d /home/${cfg.user}/IWE/.claude/bin 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/extensions 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/scripts 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/.claude/projects/-home-${cfg.user}-IWE/memory 0755 ${cfg.user} users -"
@@ -135,6 +136,15 @@ in
           ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
             ${src}/claude-detectors/ \
             /home/${cfg.user}/IWE/.claude/detectors/
+        fi
+
+        # WP-545 (26.12.2026): .claude/bin (guarded-rm) was never delivered; the
+        # server kept a 22.10 copy that cannot find rm on NixOS, so every guarded
+        # deletion was refused. Guarded like claude-agents.
+        if [ -d ${src}/claude-bin ]; then
+          ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
+            ${src}/claude-bin/ \
+            /home/${cfg.user}/IWE/.claude/bin/
         fi
 
         # Claude project-key на сервере кодирует Linux-путь (-home-...), не
