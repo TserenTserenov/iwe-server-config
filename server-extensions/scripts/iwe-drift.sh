@@ -213,6 +213,27 @@ dir_newest_mtime_days_ago() {
     echo $(( (now - newest) / 86400 ))
 }
 
+# Time (epoch seconds) of the last commit that touched a workspace path; empty when git does not know it.
+# The configuration repository stores memory/ protocols under .claude/memory-canon/.
+commit_time() {
+    local path="$1" root ref candidate committed
+    path="${path%/}"
+    root=$(activity_git_root)
+    ref=HEAD
+    git -C "$root" rev-parse -q --verify origin/main >/dev/null 2>&1 && ref=origin/main
+    for candidate in "$path" ".claude/memory-canon/${path#memory/}"; do
+        committed=$(git -C "$root" log -1 --format=%ct "$ref" -- "$candidate" 2>/dev/null) || committed=""
+        if [ -n "$committed" ]; then
+            echo "$committed"
+            return
+        fi
+    done
+}
+
+# Files delivered from the nix store carry the date 1970-01-01, which says nothing about
+# their age. Anything older than ~20 years here is such a placeholder, not a real date.
+IMPLAUSIBLE_AGE_DAYS=7300
+
 # YAML parsing (naive, only for the fixed format of this manifest)
 parse_manifest() {
     local manifest="$1"
@@ -301,12 +322,24 @@ collect() {
         src_age=$(dir_newest_mtime_days_ago "$src_path")
         dst_age=$(dir_newest_mtime_days_ago "$dst_path")
 
+        lag="?"
         if [ "$src_age" -lt 0 ] || [ "$dst_age" -lt 0 ]; then
-            lag="?"
             status="missing"
+        elif [ "$src_age" -gt "$IMPLAUSIBLE_AGE_DAYS" ] || [ "$dst_age" -gt "$IMPLAUSIBLE_AGE_DAYS" ]; then
+            # Take both dates from git: a file date and a commit date are not comparable.
+            local src_time dst_time
+            src_time=$(commit_time "$source")
+            dst_time=$(commit_time "$derived")
+            if [ -n "$src_time" ] && [ -n "$dst_time" ]; then
+                lag=$(( (src_time - dst_time) / 86400 ))
+            else
+                status="unavailable"
+            fi
         else
             # lag = dst_age - src_age (positive = derived is behind)
             lag=$(( dst_age - src_age ))
+        fi
+        if [ "$lag" != "?" ]; then
             if [ "$lag" -lt 0 ]; then lag=0; fi
             if [ -z "$crit" ] || [ -z "$thresh" ]; then
                 status="ok"
