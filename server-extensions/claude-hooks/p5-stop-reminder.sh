@@ -1,14 +1,14 @@
 #!/bin/bash
 # p5-stop-reminder.sh
 # Event: Stop
-# Назначение: Real-time напоминание при срабатывании P5 (запрос разрешения).
+# Назначение: запись в журнал вопросов-разрешений агента (P5). Ответ не возвращает.
 # Архитектура: тонкая обёртка над .claude/detectors/detector_permission_request.sh.
-#   Детектор эмитит JSON-event (count + примеры). Враппер парсит count, при count>0
-#   возвращает Stop-decision=block с напоминанием → инжектится в следующий ход.
-# Принцип warn-before-block: action всегда block (это и есть напоминание, не запрет).
+#   Детектор эмитит JSON-event (count + сами вопросы). Враппер при count>0 пишет
+#   строку в gate_log.jsonl и событие AR.002 в rule-engine; агенту и пилоту — ничего.
+# До 26.12.2026 возвращал decision=block. Снято решением пилота (WP-605): из 74
+# возвратов лишних вопросов 4, 58 дали пилоту пустое второе сообщение, в одном
+# агент сделал то, на что только что просил разрешения.
 #
-# Защита от infinite loop: stop_hook_active в INPUT JSON (env-var не работает,
-# Claude Code запускает каждый хук в свежем subprocess).
 # Read-only кроме pass-through stdin/stdout.
 
 set -uo pipefail
@@ -20,9 +20,7 @@ if [ -z "$INPUT" ]; then
   exit 0
 fi
 
-# --- Infinite loop guard через stop_hook_active в INPUT ---
-# Если этот Stop-event сам инициирован прошлым decision:block — не блокируем
-# повторно, иначе ping-pong.
+# --- Повторный Stop после block другого хука: ход уже записан ---
 STOP_HOOK_ACTIVE=$(echo "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)
 if [ "$STOP_HOOK_ACTIVE" = "true" ]; then
   echo '{}'
@@ -39,7 +37,7 @@ fi
 
 # --- Изолировать ассистент-сообщения ПОСЛЕДНЕГО ХОДА ---
 # Детектор проектировался для сессионной агрегации (tail -30 строк JSONL).
-# Для real-time блок-на-Stop нам нужны assistant-сообщения текущего хода —
+# Для записи по одному ответу нам нужны assistant-сообщения текущего хода —
 # от последнего user-сообщения до конца транскрипта. Один ход может быть
 # разбит на несколько JSONL-записей (text / tool_use / text), tail -1 потерял
 # бы первую часть. Нужны все assistant-записи после последнего user.
@@ -111,9 +109,10 @@ LOG_ENTRY=$(jq -nc \
   --arg ts "$TIMESTAMP" \
   --arg sid "$SESSION_ID" \
   --arg count "$COUNT" \
+  --arg question "$FIRST_EX" \
   '{ts: $ts, gate: "p5-stop-reminder", session_id: $sid,
-    fired: true, action: "block", pattern: "P5",
-    count: ($count|tonumber)}' 2>/dev/null || true)
+    fired: true, action: "log", pattern: "P5",
+    count: ($count|tonumber), question: $question}' 2>/dev/null || true)
 [ -n "$LOG_ENTRY" ] && echo "$LOG_ENTRY" >> "$GATE_LOG" 2>/dev/null || true
 
 # --- WP-272 Ф2.5: интеграция с rule-engine (R23 audit F4) ---
@@ -123,9 +122,7 @@ LOG_ENTRY=$(jq -nc \
 # имеем единый источник для async-классификатора.
 RULE_ENGINE="$IWE_ROOT/.claude/hooks/rule-engine.sh"
 if [ -x "$RULE_ENGINE" ] && [ -n "$FIRST_EX" ]; then
-  # Сократить пример до 500 chars и safely escape для JSON
-  EX_TRUNC=$(printf '%s' "$FIRST_EX" | head -c 500)
-  RULE_CTX=$(printf '%s' "$EX_TRUNC" | python3 -c '
+  RULE_CTX=$(printf '%s' "$FIRST_EX" | python3 -c '
 import sys, json
 text = sys.stdin.read()
 print(json.dumps({"response_text": text, "source": "p5-stop-reminder", "count": '"$COUNT"'}, ensure_ascii=False))
@@ -135,13 +132,5 @@ print(json.dumps({"response_text": text, "source": "p5-stop-reminder", "count": 
   fi
 fi
 
-# --- Сформировать reason для block ---
-REASON="P5 (DP.FM.010): запрос разрешения у пользователя сработал ${COUNT} раз(а) в последнем ответе. Правило 6 CLAUDE.md / Правило 1 feedback_behaviour.md: действуй автономно — задание → выполни → отчитайся, не задавай вопросов «хотите?»/«продолжить?»/«записать?»/«применить?». Пилоту о замечании не пиши и прошлый ответ не повторяй: сделай шаг, о котором спрашивал, если он в поручении этой беседы и вне исключений автономности; иначе ничего не добавляй (пак, правило 6.4)."
-if [ -n "$FIRST_EX" ] && [ "$FIRST_EX" != "null" ]; then
-  REASON="${REASON} Пример: «${FIRST_EX}»."
-fi
-
-# --- Stop decision=block → reason инжектится в следующий turn ---
-jq -nc --arg r "$REASON" '{decision: "block", reason: $r}'
-
+echo '{}'
 exit 0

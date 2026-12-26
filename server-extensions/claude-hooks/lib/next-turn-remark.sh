@@ -7,9 +7,8 @@
 # the hook. A remark that only corrects style does not need the current turn:
 # it is stored here and the UserPromptSubmit hook (inject-communication-style.sh)
 # hands it to the agent at the start of the next turn; the pilot never sees it.
-# Guards that must keep the agent working (unfinished close, permission question
-# instead of the action, an exact "no access" phrase) still block and do not use
-# this channel.
+# Guards that must keep the agent working (unfinished close, an exact "no access"
+# phrase) still block and do not use this channel.
 #
 # Storage: one file per conversation, $STATE_DIR/next-turn-remarks-<session_id>.
 # One remark per line, each cut to NEXT_TURN_REMARK_MAX_CHARS characters, at most

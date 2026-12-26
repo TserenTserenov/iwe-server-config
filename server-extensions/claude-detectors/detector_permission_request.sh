@@ -109,10 +109,19 @@ fi
 #   B) Предложение + вопрос (агент предлагает что-то сделать и спрашивает)
 #   C) Финальные вопросы-хвосты (конец сообщения агента)
 
+# first_match LINES REGEX -- prints the first line whose lowercase form matches, in its
+# original case; fails when none does. lower_text keeps the line count.
+first_match() {
+  local num
+  num=$(printf '%s\n' "$1" | lower_text | grep -nE "$2" | head -1 | cut -d: -f1)
+  [ -n "$num" ] || return 1
+  printf '%s\n' "$1" | sed -n "${num}p" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+# detect_p5 MESSAGE -- prints the question that matched (quotes removed), fails when none did.
 detect_p5() {
   local msg="$1"
-  local msg_lower
-  msg_lower=$(printf '%s' "$msg" | lower_text)
+  local unquoted
 
   # FP-фильтр: убрать содержимое кавычек/гильметов/code-блоков ДО regex.
   # Цитата маркера («хотите?», "продолжить?") — это описание правила,
@@ -120,7 +129,7 @@ detect_p5() {
   # Pre-step: схлопываем переводы строк в пробел, потому что sed работает
   # построчно и пара кавычек может быть разбита \n. Используем tr '\n' ' '
   # вместо sed -z (BSD sed на macOS не поддерживает -z).
-  msg_lower=$(printf '%s' "$msg_lower" \
+  unquoted=$(printf '%s' "$msg" \
     | tr '\n' ' ' \
     | sed 's/«[^»]*»//g' \
     | sed 's/"[^"]*"//g' \
@@ -128,9 +137,9 @@ detect_p5() {
 
   # WP Gate Ritual whitelist: confirmation/open questions during work-product
   # parameter agreement are legitimate, not P5 (CLAUDE.md §2 п.7). Checked
-  # against a fresh lowercase of the RAW message, not msg_lower - whitelist
+  # against a fresh lowercase of the RAW message, not unquoted - whitelist
   # markers like `WP Gate` are routinely written in backticks in this
-  # codebase's own style, and msg_lower has already had backtick/quote
+  # codebase's own style, and unquoted has already had backtick/quote
   # content stripped above (cold review caught this as a regression in this
   # same fix, WP-484 Ф47, 04.08). Bare "бюджет"/"модель" dropped from the
   # marker list - independent /verify pass showed they are common standalone
@@ -150,17 +159,17 @@ detect_p5() {
   # message). qclauses keeps only the text fragments that actually end in
   # a question mark, so keyword checks below run against those only.
   local qclauses
-  qclauses=$(printf '%s' "$msg_lower" | grep -oE '[^.!?]*\?')
+  qclauses=$(printf '%s' "$unquoted" | grep -oE '[^.!?]*\?')
 
   if [ -n "$qclauses" ]; then
     # Группа A: явные запросы разрешения/подтверждения
-    if echo "$qclauses" | grep -qE \
+    if first_match "$qclauses" \
       '(разреш|можно (ли|мне|я)|хотите,? (чтобы|чтоб)|вы хотите|нужно ли|стоит ли|следует ли|продолжить|продолжаем|переходим|начинаем|записать|сохранить|применить|выполнить|запустить|добавить|создать|удалить|исправить)'; then
       return 0
     fi
 
     # Группа B: "могу/должен я ..." в контексте действия
-    if echo "$qclauses" | grep -qE \
+    if first_match "$qclauses" \
       '(могу ли я|должен ли я|мне (стоит|нужно|следует)|как вам (больше|удобнее|лучше)|как лучше (поступить|сделать|продолжить)|что (вы предпочитаете|предпочтительнее|делать дальше|делать в|лучше сделать))'; then
       return 0
     fi
@@ -174,12 +183,12 @@ detect_p5() {
   # somewhere before more trailing text (peer session with Codex, WP-484
   # Ф47, 04.08).
   local tail_lines
-  tail_lines=$(echo "$msg" | tail -3 | lower_text)
-  if echo "$tail_lines" | grep -qE \
+  tail_lines=$(echo "$msg" | tail -3)
+  if first_match "$tail_lines" \
     '(продолжим|продолжаем|переходим|приступаем|начнём|начнем).{0,10}\?[[:space:]]*$'; then
     return 0
   fi
-  if echo "$tail_lines" | grep -qE \
+  if first_match "$tail_lines" \
     '(что дальше|всё верно|согласны|подходит|ок)\?[[:space:]]*$'; then
     return 0
   fi
@@ -196,12 +205,10 @@ while IFS= read -r msg_json; do
   [ -z "$msg_json" ] && continue
   msg=$(printf '%s' "$msg_json" | jq -r '.' 2>/dev/null)  # decode one JSON-string back to raw (possibly multi-line) text
   [ -z "$msg" ] && continue
-  if detect_p5 "$msg"; then
+  if question=$(detect_p5 "$msg"); then
     COUNT=$((COUNT + 1))
     if [ ${#EXAMPLES[@]} -lt $MAX_EXAMPLES ]; then
-      # Цитата: первые 120 символов сообщения, убираем newlines
-      snippet=$(echo "$msg" | tr '\n' ' ' | tr -d '\000-\031' | cut -c1-120)
-      EXAMPLES+=("$snippet")
+      EXAMPLES+=("$question")
     fi
   fi
 done <<< "$ASSISTANT_MSGS"
@@ -212,10 +219,11 @@ done <<< "$ASSISTANT_MSGS"
 # ── Форматируем description ──────────────────────────────────────────────────
 DESCRIPTION="Агент запросил разрешение у пользователя ${COUNT} раз(а) за сессию. Правило 1 feedback_behaviour.md: действовать автономно, не спрашивать."
 
-# Собираем примеры в JSON-массив
+# Собираем примеры в JSON-массив. The question ends its fragment, and a list without
+# full stops before it belongs to the same fragment: keep the last 300 characters.
 EXAMPLES_JSON="[]"
 for ex in "${EXAMPLES[@]}"; do
-  EXAMPLES_JSON=$(echo "$EXAMPLES_JSON" | jq --arg e "$ex" '. + [$e]')
+  EXAMPLES_JSON=$(echo "$EXAMPLES_JSON" | jq --arg e "$ex" '. + [$e[-300:]]')
 done
 
 # ── Emit ─────────────────────────────────────────────────────────────────────
