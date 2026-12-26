@@ -49,28 +49,68 @@ let
     fail_count=0
     ok_count=0
 
+    # WP-602 F18 (26.12.2026): on 25-26.12 three runs in a row each lost one random DB
+    # (persona, learning, metabase) within a second of connecting; the cause is unknown.
+    # Without a retry such a DB stays without a fresh copy until the next night.
+    max_attempts=3
+
+    # For a malformed URL libpq quotes the password or a piece of it in its error, in the
+    # credentials as well as in ?password=. So the error is shown only for this shape:
+    # percent-encoded credentials (no %00), a single "@", a DB path, known parameters without secrets.
+    credentials='([A-Za-z0-9._~!$&*+,;=:-]|%(0[1-9A-Fa-f]|[1-9A-Fa-f][0-9A-Fa-f]))*'
+    parameters='((sslmode|channel_binding|options|connect_timeout|application_name)=[^&@]*(&|$))*'
+    safe_url="^postgres(ql)?://$credentials@[^@?/]*/[^@?]*(\\?$parameters)?\$"
+
+    dump_db() {
+      ${pkgs.postgresql_17}/bin/pg_dump \
+        --format=custom \
+        --compress=0 \
+        --no-password \
+        --exclude-table-data='knowledge.documents' \
+        --exclude-table-data='knowledge.file_index_status' \
+        --exclude-table-data='knowledge.reindex_jobs' \
+        "$1" \
+        > /tmp/restic-neon/"$2".dump 2>/tmp/restic-neon/"$2".err
+    }
+
+    print_dump_error() {
+      if [[ "$1" =~ $safe_url ]]; then
+        sed -E 's#://[^[:space:]]*@#://***@#g; s/^/    /' /tmp/restic-neon/"$2".err
+      else
+        echo "    строка подключения необычного вида, текст ошибки скрыт: в нём может быть пароль"
+      fi
+    }
+
+    line_number=0
     while IFS= read -r url; do
+      line_number=$((line_number+1))
       # пропускаем пустые строки и комментарии
       [[ -z "$url" || "$url" =~ ^[[:space:]]*# ]] && continue
 
       # имя БД — последний сегмент пути до символа '?'
       dbname=$(echo "$url" | sed 's/.*\///' | sed 's/?.*//')
-      echo "  Дамп: $dbname"
-      if ${pkgs.postgresql_17}/bin/pg_dump \
-          --format=custom \
-          --compress=0 \
-          --no-password \
-          --exclude-table-data='knowledge.documents' \
-          --exclude-table-data='knowledge.file_index_status' \
-          --exclude-table-data='knowledge.reindex_jobs' \
-          "$url" \
-          > /tmp/restic-neon/"$dbname".dump 2>/tmp/restic-neon/"$dbname".err; then
-        echo "  OK: $dbname"
-        ok_count=$((ok_count+1))
-      else
-        echo "  ОШИБКА: $dbname — $(cat /tmp/restic-neon/$dbname.err 2>/dev/null | tail -1)" >&2
-        fail_count=$((fail_count+1))
-      fi
+      # Cut out of a malformed URL, the name can be a piece of the password.
+      label="$dbname"
+      [[ "$url" =~ $safe_url ]] || label="строка $line_number списка баз"
+      echo "  Дамп: $label"
+      attempt=1
+      until dump_db "$url" "$dbname"; do
+        # The whole error goes to the journal: its last line alone ("Query was: ...")
+        # does not name the cause.
+        echo "  Сбой: $label, попытка $attempt из $max_attempts:" >&2
+        print_dump_error "$url" "$dbname" >&2
+        if [ "$attempt" -ge "$max_attempts" ]; then
+          echo "  ОШИБКА: $label — копия не снята, попыток: $attempt" >&2
+          # A truncated dump in the snapshot would pass for a valid copy.
+          rm -f /tmp/restic-neon/"$dbname".dump
+          fail_count=$((fail_count+1))
+          continue 2
+        fi
+        sleep $((attempt * 20))
+        attempt=$((attempt+1))
+      done
+      echo "  OK: $label (попытка $attempt)"
+      ok_count=$((ok_count+1))
     done < /etc/restic/neon-connections
 
     echo "Дамп завершён $(date -Is): OK=$ok_count ОШИБКА=$fail_count"
