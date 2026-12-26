@@ -109,6 +109,23 @@ let
     exec "$notify" --source "$1" -- "$2"
   '';
 
+  # WP-467 Ф5: одна среда asyncpg и одно отображение Neon-переменных для
+  # адаптера и сверки. Reference DSN получается из subscription без записи в лог.
+  wp467Runner = name: pkgs.writeShellScript "wp467-${name}" ''
+    set -euo pipefail
+    export SUBSCRIPTION_DB_URL="''${NEON_SUBSCRIPTION_URL:?}"
+    export LEARNING_DB_URL="''${NEON_LEARNING_URL:?}"
+    REFERENCE_DB_URL="$(${pythonForIWE}/bin/python3 -c 'import os, urllib.parse; u=urllib.parse.urlsplit(os.environ["NEON_SUBSCRIPTION_URL"]); print(urllib.parse.urlunsplit(u._replace(path="/reference")))')"
+    export REFERENCE_DB_URL
+    exec ${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/wp467-f4-entitlements-${name}.py
+  '';
+
+  wp467Cycle = pkgs.writeShellScript "wp467-entitlements-cycle" ''
+    set -euo pipefail
+    ${wp467Runner "adapter"}
+    ${wp467Runner "reconcile"}
+  '';
+
   # gnutar: day_open_materialize_inputs unpacks `git archive` with tar. Without
   # it iwe-night-cycle-verify-day failed silently every morning (15, 17, 18.11)
   # as "не смог прочитать current/DayPlan … с сервера" (WP-484 F313).
@@ -2757,6 +2774,30 @@ in
       };
       path = commonPath;
       environment = commonEnv;
+    };
+
+    # WP-467 Ф5: один последовательный цикл исключает перекрытие адаптера и
+    # сверки. Код 2 при расхождении идёт в общий админский OnFailure.
+    systemd.services."wp467-entitlements-cycle" = {
+      description = "WP-467 — адаптер и сверка проекции прав";
+      restartIfChanged = false;
+      unitConfig = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        ExecStartPre = verifiedSyncPre "DS-my-strategy" "main" "DS-my-strategy";
+        ExecStart = "${wp467Cycle}";
+        TimeoutStartSec = 900;
+      };
+      path = commonPath;
+      environment = commonEnv;
+    };
+
+    systemd.timers."wp467-entitlements-cycle" = {
+      wantedBy = [ "timers.target" ];
+      description = "WP-467 — обновление и сверка прав каждые 15 минут";
+      timerConfig = {
+        OnCalendar = "*-*-* *:00,15,30,45:00 Europe/Moscow";
+        Persistent = true;
+      };
     };
 
   };
