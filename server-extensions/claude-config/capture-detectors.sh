@@ -16,6 +16,8 @@
 
 CAPTURE_BUS_VERSION=1
 CAPTURE_COST_LEVEL="${CAPTURE_COST_LEVEL:-free}"
+# Whole seconds one detector may run before capture-bus.sh stops it (0 = no limit).
+CAPTURE_DETECTOR_TIMEOUT_SECONDS="${CAPTURE_DETECTOR_TIMEOUT_SECONDS:-30}"
 
 DETECTORS=(
   "incident|.claude/detectors/detector_incident.sh|agent_incident|free|true|PostToolUse,Stop"

@@ -47,6 +47,21 @@ export CAPTURE_CWD="$CWD"
 export CAPTURE_TOOL_FILE="$TOOL_FILE"
 export CAPTURE_SESSION_ID="$SESSION_ID"
 
+# A hung detector must not block the whole hook (template issue #339).
+# macOS coreutils installs the command as gtimeout.
+DETECTOR_TIMEOUT_SECONDS="${CAPTURE_DETECTOR_TIMEOUT_SECONDS:-30}"
+TIMEOUT_CMD=""
+if command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_CMD="gtimeout"
+elif command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_CMD="timeout"
+else
+  log_jsonl "$LOG_FILE" \
+    detector="capture-bus" \
+    status=detector_warn \
+    reason="timeout command unavailable (CAPTURE_DETECTOR_TIMEOUT_SECONDS=${DETECTOR_TIMEOUT_SECONDS}s)"
+fi
+
 for entry in "${DETECTORS[@]}"; do
   IFS='|' read -r name path event_type cost_class enabled triggers <<< "$entry"
 
@@ -74,15 +89,31 @@ for entry in "${DETECTORS[@]}"; do
   # Запускаем детектор
   start_ns=$(perl -MTime::HiRes=time -e 'printf "%d\n", time()*1000000000' 2>/dev/null || echo 0)
 
-  if detector_out=$(echo "$INPUT" | "$detector_path" 2>/tmp/capture_detector_err.$$); then
+  detector_cmd=("$detector_path")
+  if [ -n "$TIMEOUT_CMD" ]; then
+    # -k: a detector that ignores TERM gets KILL two seconds later.
+    detector_cmd=("$TIMEOUT_CMD" -k 2 "$DETECTOR_TIMEOUT_SECONDS" "$detector_path")
+  fi
+  started_at=$SECONDS
+
+  if detector_out=$(echo "$INPUT" | "${detector_cmd[@]}" 2>/tmp/capture_detector_err.$$); then
     :
   else
+    detector_rc=$?
     err=$(cat /tmp/capture_detector_err.$$ 2>/dev/null | head -c 500)
     rm -f /tmp/capture_detector_err.$$
+    reason="${err:-nonzero_exit}"
+    # 124 = stopped by TERM, 137 = by KILL; a detector may also exit with either
+    # code on its own, so the elapsed time has to confirm the timeout.
+    if [ -n "$TIMEOUT_CMD" ] && [[ "$detector_rc" == 124 || "$detector_rc" == 137 ]] \
+      && [ "$DETECTOR_TIMEOUT_SECONDS" -gt 0 ] \
+      && [ $((SECONDS - started_at)) -ge "$DETECTOR_TIMEOUT_SECONDS" ]; then
+      reason="timeout (${DETECTOR_TIMEOUT_SECONDS}s)"
+    fi
     log_jsonl "$LOG_FILE" \
       detector="$name" \
       status=detector_error \
-      reason="${err:-nonzero_exit}"
+      reason="$reason"
     continue
   fi
   rm -f /tmp/capture_detector_err.$$
