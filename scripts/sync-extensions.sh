@@ -19,6 +19,7 @@
 #   ~/IWE/.claude/agents/                                     → server-extensions/claude-agents/
 #   ~/IWE/.claude/detectors/                                  → server-extensions/claude-detectors/
 #   ~/IWE/.claude/bin/                                        → server-extensions/claude-bin/
+#   ~/IWE/.claude/config/                                     → server-extensions/claude-config/
 #   memory/*.md с explicit delivery: managed + delivery_authority: root-repository
 #                                                              → server-extensions/memory/ (см. classify-memory.py)
 #
@@ -37,7 +38,7 @@ fi
 
 echo "Синхронизация в $DST/..."
 
-mkdir -p "$DST"/{scripts,extensions,claude-skills,claude-scripts,claude-hooks,claude-lib,claude-rules,claude-rules-lazy,claude-agents,claude-detectors,claude-bin,memory}
+mkdir -p "$DST"/{scripts,extensions,claude-skills,claude-scripts,claude-hooks,claude-lib,claude-rules,claude-rules-lazy,claude-agents,claude-detectors,claude-bin,claude-config,memory}
 
 # ROOT_COMMIT_SHA — читается iwe-extensions-sync.nix activation script для
 # iwe-release.json (version-handshake, WP-484). Пишется здесь, не в Nix,
@@ -110,6 +111,10 @@ rsync -a --delete "$SOURCE_ROOT/.claude/detectors/"        "$DST/claude-detector
 # WP-545 (26.12.2026): .claude/bin (guarded-rm) was never delivered -- tsekh-1 kept
 # a 22.10 copy without the NixOS rm path, so every guarded deletion was refused.
 rsync -a --delete "$SOURCE_ROOT/.claude/bin/"              "$DST/claude-bin/"
+
+# WP-545 (26.12.2026): .claude/config (detector list, guarded-rm roots) was never
+# delivered, so changes made in the source did not reach tsekh-1.
+rsync -a --delete "$SOURCE_ROOT/.claude/config/"           "$DST/claude-config/"
 
 # Memory: classify-memory.py решает, что managed (см. модуль для критерия
 # и обоснования — hardcoded-список из 9 имён был тем же классом дыры, что

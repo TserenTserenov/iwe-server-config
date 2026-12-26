@@ -25,7 +25,8 @@ mkdir -p \
   "$SOURCE/.claude/rules-lazy" \
   "$SOURCE/.claude/agents" \
   "$SOURCE/.claude/detectors" \
-  "$SOURCE/.claude/bin"
+  "$SOURCE/.claude/bin" \
+  "$SOURCE/.claude/config"
 printf 'snapshot-script\n' > "$SOURCE/scripts/from-snapshot.sh"
 printf 'snapshot-extension\n' > "$SOURCE/extensions/from-snapshot.txt"
 printf 'snapshot-skill\n' > "$SOURCE/.claude/skills/demo/SKILL.md"
@@ -34,6 +35,7 @@ printf 'snapshot-claude-script\n' > "$SOURCE/.claude/scripts/tool.sh"
 printf 'snapshot-subagent\n' > "$SOURCE/.claude/agents/demo-agent.md"
 printf 'snapshot-detector\n' > "$SOURCE/.claude/detectors/detector_demo.sh"
 printf 'snapshot-bin\n' > "$SOURCE/.claude/bin/demo-tool"
+printf 'snapshot-config\n' > "$SOURCE/.claude/config/demo-config.sh"
 printf 'snapshot-instructions\n' > "$SOURCE/CLAUDE.md"
 printf 'snapshot-agent-instructions\n' > "$SOURCE/AGENTS.md"
 printf 'snapshot-agent-blocks\n' > "$SOURCE/AGENTS-agent-blocks.md"
@@ -44,6 +46,7 @@ git -C "$SOURCE" config user.name test
 git -C "$SOURCE" add -- scripts/from-snapshot.sh extensions/from-snapshot.txt \
   .claude/skills/demo/SKILL.md .claude/hooks/hook.sh .claude/scripts/tool.sh \
   .claude/agents/demo-agent.md .claude/detectors/detector_demo.sh .claude/bin/demo-tool \
+  .claude/config/demo-config.sh \
   CLAUDE.md AGENTS.md AGENTS-agent-blocks.md
 git -C "$SOURCE" commit -qm fixture
 EXPECTED_SHA=$(git -C "$SOURCE" rev-parse HEAD)
@@ -82,6 +85,7 @@ test "$(cat "$FIXTURE_REPO/server-extensions/claude-scripts/tool.sh")" = snapsho
 test "$(cat "$FIXTURE_REPO/server-extensions/claude-agents/demo-agent.md")" = snapshot-subagent
 test "$(cat "$FIXTURE_REPO/server-extensions/claude-detectors/detector_demo.sh")" = snapshot-detector
 test "$(cat "$FIXTURE_REPO/server-extensions/claude-bin/demo-tool")" = snapshot-bin
+test "$(cat "$FIXTURE_REPO/server-extensions/claude-config/demo-config.sh")" = snapshot-config
 test "$(cat "$FIXTURE_REPO/server-extensions/CLAUDE.md")" = snapshot-instructions
 test "$(cat "$FIXTURE_REPO/server-extensions/AGENTS.md")" = snapshot-agent-instructions
 test "$(cat "$FIXTURE_REPO/server-extensions/AGENTS-agent-blocks.md")" = snapshot-agent-blocks
