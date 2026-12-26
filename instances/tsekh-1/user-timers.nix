@@ -1049,6 +1049,41 @@
         WantedBy=default.target
       '';
     };
+    "iwe-repositories-registry-check.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE daily check of the repositories registry against GitHub (WP-604)
+
+        [Timer]
+        OnCalendar=*-*-* 02:20:00 Europe/Nicosia
+        Unit=iwe-repositories-registry-check.service
+        Persistent=true
+        AccuracySec=1min
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-repositories-registry-check.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE repositories registry check (WP-604, no messages of its own)
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/python3 %h/IWE/DS-my-strategy/scripts/repositories-registry.py watch
+        Environment=PATH=/run/current-system/sw/bin:/usr/bin:/bin
+        Environment=PYTHONDONTWRITEBYTECODE=1
+        TimeoutStartSec=300
+        KillMode=control-group
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
     "iwe-secretary.timer" = {
       wantedBy = [ "timers.target" ];
       text = ''
