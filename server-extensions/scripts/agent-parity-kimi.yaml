@@ -1,0 +1,8 @@
+# Kimi profile of the weekly parity probes (WP-592 F14): the default agent, project instructions
+# included, without tools. `kimi --print` approves every tool call by itself.
+version: 1
+agent:
+  extend: default
+  name: "agent-parity-probe"
+  tools: []
+  subagents: {}
