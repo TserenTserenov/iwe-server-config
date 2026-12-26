@@ -55,6 +55,7 @@ in
       "d /home/${cfg.user}/IWE/.claude/agents 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/.claude/detectors 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/.claude/bin 0755 ${cfg.user} users -"
+      "d /home/${cfg.user}/IWE/.claude/config 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/extensions 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/IWE/scripts 0755 ${cfg.user} users -"
       "d /home/${cfg.user}/.claude/projects/-home-${cfg.user}-IWE/memory 0755 ${cfg.user} users -"
@@ -145,6 +146,14 @@ in
           ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
             ${src}/claude-bin/ \
             /home/${cfg.user}/IWE/.claude/bin/
+        fi
+
+        # WP-545 (26.12.2026): .claude/config (detector list, guarded-rm roots) was
+        # never delivered, so changes made in the source did not reach the server.
+        if [ -d ${src}/claude-config ]; then
+          ${pkgs.rsync}/bin/rsync -a --checksum --delete --chown=${cfg.user}:users \
+            ${src}/claude-config/ \
+            /home/${cfg.user}/IWE/.claude/config/
         fi
 
         # Claude project-key на сервере кодирует Linux-путь (-home-...), не
