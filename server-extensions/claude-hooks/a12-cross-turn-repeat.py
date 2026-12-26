@@ -121,9 +121,19 @@ def _queued_prompt(row):
     att = row.get("attachment")
     if _a12._role(row) != "attachment" or not isinstance(att, dict):
         return None
-    if att.get("type") != "queued_command" or not isinstance(att.get("prompt"), str):
+    if att.get("type") != "queued_command":
         return None
-    return att["prompt"]
+    prompt = att.get("prompt")
+    if isinstance(prompt, list):  # the shape of a pilot message (WP-605, 26.12.2026)
+        return "\n".join(b.get("text") or "" for b in prompt if isinstance(b, dict))
+    return prompt if isinstance(prompt, str) else None
+
+
+def _typed_by_human(row):
+    """The harness marks who wrote a record; the mark beats any wrapper text pasted into it."""
+    attachment = row.get("attachment")
+    origins = (row.get("origin"), attachment.get("origin") if isinstance(attachment, dict) else None)
+    return any(isinstance(o, dict) and o.get("kind") == "human" for o in origins)
 
 
 def _is_service_text(text):
@@ -152,6 +162,8 @@ def _is_harness_message(row):
 
 def opener_kind(row):
     """'human' | 'service' | 'unknown' for a record that carries text, else None."""
+    if _typed_by_human(row) and not _has_tool_result(row):
+        return "human"
     queued = _queued_prompt(row)
     if queued is not None:
         if not queued.strip():

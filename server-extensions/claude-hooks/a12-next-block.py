@@ -42,11 +42,17 @@ from pathlib import Path
 from lib.background_wake import TASK_ID, pending
 from lib.kimi_background import KIMI_TASK_ID, pending_kimi_task
 
-_SPEC = importlib.util.spec_from_file_location(
-    "a12_unsolicited_close", Path(__file__).parent / "a12-unsolicited-close.py"
-)
-_a12 = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_a12)
+
+def _load_sibling(module_name, file_name):
+    """Import a neighbour hook whose hyphenated file name rules out a plain import."""
+    spec = importlib.util.spec_from_file_location(module_name, Path(__file__).parent / file_name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_a12 = _load_sibling("a12_unsolicited_close", "a12-unsolicited-close.py")
+_repeat = _load_sibling("a12_cross_turn_repeat", "a12-cross-turn-repeat.py")
 
 NEXT_LINE_RE = re.compile(r"^Дальше:\s*(.*)$")
 
@@ -60,9 +66,13 @@ LETTER_RE = re.compile(r"[A-Za-zА-Яа-яЁё]")
 
 def final_assistant_lines(rows, limit=3):
     """Last `limit` non-empty lines of the assistant's final-turn text."""
-    last_user = max((i for i, r in enumerate(rows) if _a12._role(r) == "user"), default=-1)
+    # A queued notification or pilot message is an attachment record, not a user one.
+    last_input = max(
+        (i for i, r in enumerate(rows) if _a12._role(r) == "user" or _repeat.opener_kind(r)),
+        default=-1,
+    )
     texts = []
-    for row in rows[last_user + 1:]:
+    for row in rows[last_input + 1:]:
         if _a12._role(row) == "assistant":
             texts.extend(_a12._text_blocks(row))
     lines = [ln.strip() for ln in "\n".join(texts).splitlines() if ln.strip()]
@@ -141,31 +151,32 @@ def this_chat_place_line(next_line):
     return None
 
 
-# РП-605 Ф6 (05.11.2026, пир-сессия 2026-11-05-04-wp605-next-dup): the style guard's
-# block comes back as an isMeta user record "Stop hook feedback:". It resets
-# `last_user`, so the rewrite is analysed alone and, with the new block text that
-# says "do not repeat the line", it would be flagged MISSING although the line was
-# already shown. A line shown in the reply just before the feedback counts.
-FEEDBACK_PREFIX = "stop hook feedback:"
+# РП-605 (05.11 and 26.12.2026): a turn opened by a service record (guard feedback, a
+# background-task notification, a helper's message) must not repeat a "Дальше:" line the
+# pilot has already seen, so its absence there is not a fault. The walk goes back over a
+# chain of such turns and stops at the pilot's message or at a record of unknown origin.
+def _segment_next_line(rows):
+    """Text of the "Дальше:" line among the last 3 non-empty assistant lines, else None."""
+    texts = [t for row in rows if _a12._role(row) == "assistant" for t in _a12._text_blocks(row)]
+    lines = [ln.strip() for ln in "\n".join(texts).splitlines() if ln.strip()]
+    return next((m.group(1) for ln in lines[-3:] if (m := NEXT_LINE_RE.match(ln))), None)
 
 
-def shown_before_guard_feedback(rows):
-    """True if the last user record is guard feedback and the reply shown right
-    before it ended with a "Дальше:" line (no other record in between)."""
-    last_user = max((i for i, r in enumerate(rows) if _a12._role(r) == "user"), default=-1)
-    if last_user < 1:
-        return False
-    texts = _a12._text_blocks(rows[last_user])
-    if not texts or not texts[0].lstrip().lower().startswith(FEEDBACK_PREFIX):
-        return False
-    shown = []
-    for row in reversed(rows[:last_user]):
-        if _a12._role(row) == "user":
-            break
-        if _a12._role(row) == "assistant":
-            shown = _a12._text_blocks(row) + shown
-    lines = [ln.strip() for ln in "\n".join(shown).splitlines() if ln.strip()]
-    return any(NEXT_LINE_RE.match(ln) for ln in lines[-3:])
+def line_still_valid(rows):
+    """True if service records alone separate this reply from a shown "Дальше:" line that
+    still holds."""
+    end = None  # None until the opener of the current turn is found
+    for i in range(len(rows) - 1, -1, -1):
+        kind = _repeat.opener_kind(rows[i])
+        if kind is None:
+            continue
+        shown = _segment_next_line(rows[i + 1:end]) if end is not None else None
+        if shown is not None:
+            return not I_LINE_RE.search(shown) or promise_pending(shown, rows)
+        if kind != "service":
+            return False
+        end = i
+    return False
 
 
 # A12_NEXT_I_NO_WAKE (РП-605 Ф7, 24.11.2026, решение пилота, journal mode first):
@@ -247,11 +258,12 @@ def _started_ids(row, tool_names):
     return found
 
 
-def has_wake_source(rows):
-    """True if a started background task is not finished, or a wake-up alarm is set."""
+def wake_state(rows):
+    """(ids of running background tasks, ids of finished ones, whether an alarm is set)."""
     # Records are replayed in order, so a resumed agent (same id started again after it
     # finished) counts as pending again: the last event of each id wins.
-    pending = set()
+    running = set()
+    finished = set()
     tool_names = {}
     humans = [i for i, r in enumerate(rows) if _a12._human_text(r) is not None]
     alarm_from = humans[-2] if len(humans) >= 2 else 0
@@ -271,10 +283,29 @@ def has_wake_source(rows):
                 elif name in (WAKEUP_TOOL, CRON_TOOL) and i >= alarm_from:
                     wakeup_set = True
         if role == "user":
-            pending |= _started_ids(row, tool_names)
+            started = _started_ids(row, tool_names)
+            running |= started
+            finished -= started
         if role in ("user", "attachment") or "attachment" in row:
-            pending -= _done_ids(json.dumps(row, ensure_ascii=False))
-    return bool(pending) or cron_alive or wakeup_set
+            done = _done_ids(json.dumps(row, ensure_ascii=False))
+            running -= done
+            finished |= done
+    return running, finished, cron_alive or wakeup_set
+
+
+def has_wake_source(rows):
+    """True if a started background task is not finished, or a wake-up alarm is set."""
+    running, _, alarm = wake_state(rows)
+    return bool(running) or alarm
+
+
+def promise_pending(shown, rows):
+    """False once the shown "я" promise is fulfilled or broken: nothing will wake the agent,
+    or every task the line names has finished while only unrelated ones still run."""
+    running, finished, alarm = wake_state(rows)
+    if any(i in shown for i in finished) and not any(i in shown for i in running):
+        return False
+    return bool(running) or alarm
 
 
 def i_without_wake_line(next_line, rows, agent="", session_id="", kimi_journal=""):
@@ -354,7 +385,7 @@ def detect(path, agent="", session_id="", kimi_journal=""):
     tail = final_assistant_lines(rows)
     next_line = next((m.group(1) for ln in tail if (m := NEXT_LINE_RE.match(ln))), None)
     if next_line is None:
-        return not shown_before_guard_feedback(rows), None, None, None, None, None
+        return not line_still_valid(rows), None, None, None, None, None
     if not LETTER_RE.search(next_line):
         return False, next_line, None, None, None, None
     return (

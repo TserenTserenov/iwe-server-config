@@ -64,6 +64,28 @@ next_turn_remark_add "$STATE" "../evil" "x"
 check "session id cannot leave the state dir" \
   "$([ -f "$STATE/next-turn-remarks-..evil" ] && [ ! -e "$TMP/lib/next-turn-remarks-evil" ] && echo yes || echo no)" "$(ls -a "$STATE")"
 
+# --- 1b. a turn opened by a background-task notification gets the "do not repeat" note ---
+inject_note() { # $1 prompt
+  mkdir -p "$TMP/note/proj" "$TMP/note/home"
+  jq -n --arg p "$1" '{session_id: "note", prompt: $p}' \
+    | env HOME="$TMP/note/home" CLAUDE_PROJECT_DIR="$TMP/note/proj" bash "$HOOKS/inject-communication-style.sh" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.additionalContext // empty'
+}
+got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>')
+check "notification turn gets the note and no style part" \
+  "$([[ "$got" == *"Ваш шаг прежний"* && "$got" == *"Главное правило стиля"* && "$got" != *"стиль IWE: часть"* ]] && echo yes || echo no)" "$got"
+got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>\nпочему ты повторил строку?')
+check "pilot's words after a pasted notification get no note" \
+  "$([[ -n "$got" && "$got" != *"Этот ход начал не пилот"* ]] && echo yes || echo no)" "$got"
+mkdir -p "$TMP/note/proj/.claude/state"
+next_turn_remark_add "$TMP/note/proj/.claude/state" note "отложенное замечание"
+got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>')
+check "deferred remark is delivered on a notification turn" \
+  "$([[ "$got" == *"отложенное замечание"* ]] && echo yes || echo no)" "$got"
+got=$(inject_note "что значит <task-notification>?")
+check "pilot's message gets no note" \
+  "$([[ -n "$got" && "$got" != *"Этот ход начал не пилот"* ]] && echo yes || echo no)" "$got"
+
 # --- 2. delivery by the UserPromptSubmit hook ---
 PROJ="$TMP/inject/proj"
 mkdir -p "$PROJ/.claude/state" "$TMP/inject/home"

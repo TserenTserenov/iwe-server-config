@@ -8,7 +8,7 @@ What is checked (WP-7 F309, rewritten after WP-605 F6 replaced the WP-603
 wording of A12 on 2026-10-23, commit 72d1a3035):
   1. CLAUDE.md and AGENTS.md carry exactly one current A12 paragraph with its
      key clauses, and AGENTS.md matches the generator byte for byte.
-  2. The pack (source of truth) carries the full rule, register rule 6.1-6.7.
+  2. The pack (source of truth) carries the full rule, register rule 6.1-6.5.
   3. The style hook really outputs the rule: the hook runs in an isolated
      HOME and project folder, first with only the fallback snapshot
      (.claude/styles/s0-core.md, no PACK-rhetoric dispatcher), then with the
@@ -30,9 +30,9 @@ from pathlib import Path
 
 A12_MARKER = "**A12 (БЛОКИРУЮЩЕЕ, все агенты, любая сессия)**"
 CORE_CLAUSES = {
-    "one line per turn": "одной на весь ход, в конце последнего сообщения",
-    "line format": "Два варианта, чей ход: «вы» или «я»",
-    "two readings fail": "два прочтения — нарушение",
+    "one line per turn": "ответ пилоту заканчивай одной строкой",
+    "line format": "«Дальше: вы: …» или «Дальше: я: …»",
+    "no repeat of a shown line": "строку не повторяй: сообщи результат и добавь «Ваш шаг прежний»",
     "pointer names the register list": "(полный текст — пак, регистр 6)",
 }
 PACK_FILE = "PACK-digital-platform/pack/digital-platform/02-domain-entities/communication-style-base.md"

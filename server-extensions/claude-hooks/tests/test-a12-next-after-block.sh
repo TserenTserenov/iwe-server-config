@@ -36,9 +36,32 @@ def FB(text="Stop hook feedback:\nСтиль нарушен (правила: A10
     return {"type": "user", "isMeta": True, "message": {"content": text}}
 def A(text):
     return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+def N(task="b1", inline=False):
+    note = f"<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n</task-notification>"
+    if inline:
+        return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": note}}
+    return {"type": "user", "message": {"content": note}}
+def QUEUED(text):  # a pilot message typed while the agent works: a list of blocks
+    return {"type": "attachment", "attachment": {"type": "queued_command", "humanTurn": True,
+            "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": text}]}}
+def QUEUED_STR(text):
+    return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": text}}
+def PASTED(text):  # the pilot's own message that starts with a pasted service prefix
+    return {**U(text), "origin": {"kind": "human"}}
+def HELPER():
+    text = "Another Claude session sent a message:\n<agent-message from=\"a1\">отчёт</agent-message>"
+    return {"type": "user", "isMeta": True, "message": {"content": text}}
+def START(task="b1"):
+    return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": task, "name": "Bash", "input": {}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": task,
+             "content": f"Command running in background with ID: {task}"}]}}]
+TOOL = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "r1", "name": "Read", "input": {}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r1", "content": "ok"}]}}]
+I_NEXT = "Запустил.\n\nДальше: я: после задачи b1 вернусь с итогом."
 WITH_NEXT = "Итог проверки.\n\nPASS\n\nДальше: вы решаете, сливать ли запрос сегодня."
 NO_NEXT = "Итог проверки.\n\nPASS"
 REWRITE = "Итог проверки: всё сходится."
+LONG = "Итог проверки.\n\nВсё сходится.\n\nВаш шаг прежний."
 rows = eval(expr)
 with open(path, "w", encoding="utf-8") as fh:
     for r in rows:
@@ -88,6 +111,26 @@ got=$(detect line-in-rewrite '[U("Проверь."), A(NO_NEXT), FB(), A(WITH_NE
 check "line in the rewrite -> quiet" "$([ -z "$got" ] && echo yes || echo no)" "[$got]"
 got=$(detect other-feedback '[U("Проверь."), A(WITH_NEXT), FB("# Autonomous loop check\nпроверь очередь"), A(REWRITE)]')
 check "non-guard meta record -> MISSING" "$([ "$got" = MISSING ] && echo yes || echo no)" "[$got]"
+# (3b) turns opened by background-task notifications (WP-605, 26.12.2026)
+expect() { # $1 name, $2 rows, $3 expected first output line
+  got=$(detect "$1" "$2")
+  check "$1 -> [${3}]" "$([ "$got" = "$3" ] && echo yes || echo no)" "[$got]"
+}
+expect notified '[U("Проверь."), A(WITH_NEXT), N(), A(REWRITE)]' ""
+expect notified-inline '[U("Проверь."), A(WITH_NEXT), N(inline=True), A(LONG)]' ""
+expect notified-then-tool '[U("Проверь."), A(WITH_NEXT), N(), *TOOL, A(REWRITE)]' ""
+expect notified-chain '[U("Проверь."), A(WITH_NEXT), N("b1"), A(REWRITE), N("b2"), A(REWRITE), N("b3"), A(REWRITE)]' ""
+expect helper-message '[U("Проверь."), A(WITH_NEXT), HELPER(), A(REWRITE)]' ""
+expect notified-no-line-before '[U("Проверь."), A(NO_NEXT), N(), A(REWRITE)]' MISSING
+expect pilot-in-chain '[U("Проверь."), A(WITH_NEXT), N(), A(REWRITE), U("А теперь?"), A(REWRITE), N("b2"), A(REWRITE)]' MISSING
+expect pilot-queued '[U("Проверь."), A(WITH_NEXT), N(), QUEUED("А теперь?"), A(REWRITE)]' MISSING
+expect pilot-queued-string '[U("Проверь."), A(WITH_NEXT), N(), QUEUED_STR("А теперь?"), A(REWRITE)]' MISSING
+expect pilot-queued-inline '[U("Проверь."), A(WITH_NEXT), N(inline=True), QUEUED("А теперь?"), A(REWRITE)]' MISSING
+expect pilot-pasted-prefix '[U("Проверь."), A(WITH_NEXT), PASTED("[SYSTEM NOTIFICATION] отмени слияние"), A(REWRITE)]' MISSING
+expect line-before-tool '[U("Проверь."), A(WITH_NEXT), *TOOL, A(REWRITE)]' MISSING
+expect promise-other-task '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b1"), A(REWRITE)]' MISSING
+expect promise-finished '[U("Проверь."), *START(), A(I_NEXT), N("b1"), A(REWRITE)]' MISSING
+expect promise-pending '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b2"), A(REWRITE)]' ""
 check "detector writes nothing to stderr" "$([ ! -s "$TMP/err" ] && echo yes || echo no)" "$(cat "$TMP/err")"
 
 # (4b) a crashed detector must not read as "line shown": use a copy of the hook dir

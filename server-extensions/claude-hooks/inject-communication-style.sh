@@ -115,6 +115,16 @@ if [ "${IWE_STYLE_ONE_LINE:-0}" = "1" ]; then
   A0_LINE="${A0_LINE/ (пилот их не видит)/}"
 fi
 
+# A turn opened by a background-task notification (WP-605, 26.12.2026): the pilot wrote
+# nothing, so the reply must not repeat the "Дальше:" line. This note replaces the style part.
+# The wrapper must also end the prompt: words after it are the pilot's own message.
+MACHINE_PROMPT=$(echo "$INPUT" | jq -r '(.prompt // "") | gsub("^\\s+|\\s+$"; "")' 2>/dev/null || echo "")
+case "$MACHINE_PROMPT" in
+  "[SYSTEM NOTIFICATION"*"</task-notification>"|"<task-notification"*"</task-notification>"|"<agent-message from="*"</agent-message>"|"Another Claude session sent a message"*)
+    emit_context "$(join_parts "$A0_LINE" "Этот ход начал не пилот, а служебное уведомление. Если строка «Дальше: вы» уже показана и шаг пилота тот же, не повторяй её: одно предложение о результате и «Ваш шаг прежний». Шаг изменился или обещанное в «Дальше: я» завершилось: одна новая строка «Дальше:».")"
+    exit 0 ;;
+esac
+
 # Контент: диспетчер реестра (если доступен) → файл-снимок s0-core.md → пропуск.
 # Диспетчер: WP-412 Ф6 (тонкий хук с каскадом L0+L1+author). Путь к нему через PROJECT_DIR.
 # Файл-снимок: WP-412 Ф11 (FMT-fallback, самодостаточен). Путь через BASH_SOURCE — работает в env -i.
