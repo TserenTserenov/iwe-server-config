@@ -363,6 +363,42 @@
         UMask=0077
       '';
     };
+    "iwe-knowledge-filter.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=WP-170 F22 — pre-sort of Extractor captures after the 09:00 and 21:00 feeds
+
+        [Timer]
+        OnCalendar=*-*-* 09:30:00 Europe/Nicosia
+        OnCalendar=*-*-* 21:30:00 Europe/Nicosia
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-knowledge-filter.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=WP-170 F22 — two models judge new Extractor captures, marks are published
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=/home/tseren/IWE/DS-my-strategy
+        Environment=HOME=/home/tseren
+        Environment=PATH=/home/tseren/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin
+        Environment=IWE_WORKSPACE=/home/tseren/IWE
+        Environment=IWE_GOVERNANCE_REPO=DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/bash /home/tseren/IWE/DS-my-strategy/scripts/knowledge-filter-daily.sh
+        # 150 records: 38 model calls, 4 at a time, up to 600 s each
+        TimeoutStartSec=7200
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
     "iwe-mcp-healthcheck.timer" = {
       wantedBy = [ "timers.target" ];
       text = ''
