@@ -8331,10 +8331,31 @@ is_append_safe_session_path() { # <repo-relative path>
   esac
 }
 
-session_scope_dirty_paths() { # <semaphore> — prints only dirty registered paths
+# Mailbox files changed in the session's own governance worktree whose text is not on origin/main. A letter
+# to another WP is written by wp-inbox.sh, which registers nothing, so a close used to leave it in a copy
+# that nobody opens again (WP-545 Ф41: six letters found that way). Only origin/main counts here: the
+# addressee does not read other branches. A committed letter is caught by the HEAD checks of close.
+_unsent_mailbox_lines() { # <own governance worktree>
+  local repo="$1" status line path
+  if ! status=$(git -c core.quotePath=false -C "$repo" status --porcelain --no-renames --untracked-files=all -- 'inbox/WP-*/INBOX.md'); then
+    echo "  inbox/WP-*/INBOX.md: git status не прочитал рабочую копию $repo"
+    return 0
+  fi
+  [ -n "$status" ] || return 0
+  # Own fetch: the once-per-close refresh covers the sessions repository, not this one.
+  timeout 3 git -C "$repo" fetch origin --quiet 2>/dev/null \
+    || echo "  ⚠️  git fetch перед сверкой писем не удался -- сверяю с последней известной origin/main" >&2
+  while IFS= read -r line; do
+    path="${line:3}"
+    git -C "$repo" cat-file blob "refs/remotes/origin/main:$path" 2>/dev/null | cmp -s - "$repo/$path" && continue
+    printf '  %s: %s\n' "$path" "$line"
+  done <<< "$status"
+}
+
+session_scope_dirty_paths() { # <semaphore> — prints only dirty registered paths and unsent mailboxes
   local semaphore="$1" registered_path status scope_repo_dir sessions_repo_dir runner_card checked_dir
   local runner_owner runner_wp runner_slug
-  local canonical_fallback=0 canonical_fallback_warned=0
+  local canonical_fallback=0 canonical_fallback_warned=0 own_copy=false
   # The ORZ snapshot names the worktree that owns this session's GOVERNANCE
   # work (WP cards, code). Checking the canonical checkout here makes
   # unrelated current work look like this session's dirt and permanently
@@ -8359,9 +8380,12 @@ session_scope_dirty_paths() { # <semaphore> — prints only dirty registered pat
   # second candidate, no dirname().
   sessions_repo_dir=$(grep '^orz_sessions_dir: ' "$semaphore" 2>/dev/null | head -1 | cut -d' ' -f2- || true)
   [ -n "$sessions_repo_dir" ] || sessions_repo_dir="$ORZ_DIR"
+  [ "$scope_repo_dir" -ef "$IWE_ROOT/$GOV_REPO" ] || own_copy=true
   while IFS= read -r registered_path; do
     registered_path="${registered_path#file: }"
     [ -n "$registered_path" ] || continue
+    # Mailboxes of an own copy, registered or not, are checked below against origin/main.
+    if $own_copy; then case "$registered_path" in inbox/WP-*/INBOX.md) continue ;; esac; fi
     is_append_safe_session_path "$registered_path" && continue
     # The runner writes its terminal state after the last commit/push.  That
     # self-update is the proof close reads below, so treating the completed
@@ -8426,6 +8450,7 @@ session_scope_dirty_paths() { # <semaphore> — prints only dirty registered pat
       printf '  %s: %s\n' "$registered_path" "$status_line"
     done <<< "$status"
   done < <(grep '^file: ' "$semaphore" | sort -u)
+  if $own_copy; then _unsent_mailbox_lines "$scope_repo_dir"; fi
 }
 
 
@@ -15232,6 +15257,9 @@ print(json.dumps(event, ensure_ascii=False))
   if [ -n "$SCOPE_DIRTY" ]; then
     echo "Session CLOSE: в зарегистрированной области остались незакоммиченные файлы:" >&2
     printf '%s\n' "$SCOPE_DIRTY" >&2
+    case "$SCOPE_DIRTY" in
+      */INBOX.md:*) echo "INBOX.md в списке — письма или отметки в ящиках РП: пока они не на origin/main, адресат их не увидит." >&2 ;;
+    esac
     fail "Сначала зафиксируй и отправь перечисленные файлы. Семафор остаётся активным." 7
   fi
 
@@ -16069,9 +16097,16 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
       2>&1 || echo "cancel-session (happy path) не прошёл — terminal close уже завершён" >&2
   elif [ "$POST_CLOSE_CANCEL_MODE" = "forced" ]; then
     if [ -n "$POST_CLOSE_FORCED_RUN_ID" ] && [ "$POST_CLOSE_FORCED_RUN_ID" != "$CALLER_RUN_ID_ARG" ]; then
+      # An isolated session's accepted card left with its copy: only the archive
+      # holds it, so cancel can never find it (WP-484 Ф346). Its journal is
+      # retired instead, against the .closed receipt written above.
+      POST_CLOSE_FORCED_ACTION=(cancel "$POST_CLOSE_FORCED_RUN_ID")
+      [ -e "$IWE_ROOT/$GOV_REPO/inbox/agent/tasks/RUN-$POST_CLOSE_FORCED_RUN_ID.md" ] \
+        || POST_CLOSE_FORCED_ACTION=(retire-abandoned "$POST_CLOSE_FORCED_RUN_ID" --closed-session "$SESSION_ID" \
+             --actor session-guard --reason "forced close accepted this run and removed its copy")
       (cd "$IWE_ROOT/$GOV_REPO" && python3 "$IWE_ROOT/$GOV_REPO/scripts/process-runner.py" \
-        cancel "$POST_CLOSE_FORCED_RUN_ID") 2>&1 \
-        || echo "адресный cancel принятой карточки не прошёл — terminal close уже завершён" >&2
+        "${POST_CLOSE_FORCED_ACTION[@]}") 2>&1 \
+        || echo "адресная отмена принятой карточки (${POST_CLOSE_FORCED_ACTION[0]}) не прошла — terminal close уже завершён" >&2
     fi
     (cd "$IWE_ROOT/$GOV_REPO" && python3 "$IWE_ROOT/$GOV_REPO/scripts/process-runner.py" \
       cancel-session quick-close "$SESSION_ID" "${POST_CLOSE_EXCLUDE_ARGS[@]+"${POST_CLOSE_EXCLUDE_ARGS[@]}"}") 2>&1 \

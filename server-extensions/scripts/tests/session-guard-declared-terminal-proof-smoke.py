@@ -477,10 +477,11 @@ class DeclaredTerminalProofTests(unittest.TestCase):
         ).replace("\n---\n", "\n  verify-r23:\n    verdict: pass\n---\n")
         helpers = ["_unique_record_field", "_terminal_card_snapshot_sha",
                    "is_append_safe_session_path", "_untracked_matches_published",
-                   "session_scope_dirty_paths"]
+                   "_unsent_mailbox_lines", "session_scope_dirty_paths"]
         script = "\n".join(function_source(name) for name in helpers)
         script += "\nsemaphore_governance_worktree() { printf '%s\\n' " + shlex.quote(str(repo)) + "; }\n"
         script += "ORZ_DIR=" + shlex.quote(str(repo)) + "\n"
+        script += "IWE_ROOT=" + shlex.quote(str(self.root)) + "\nGOV_REPO=shared-checkout\n"
         script += "session_scope_dirty_paths " + shlex.quote(str(semaphore))
         card.write_text(source)
         result = self.shell(script)
