@@ -224,6 +224,7 @@ in
     # ===== Независимая очистка старых копий (не зависит от успеха backup) =====
     systemd.services."restic-prune-neon-dbs" = {
       description = "restic forget --prune для neon-dbs (независимо от backup)";
+      unitConfig.OnFailure = "iwe-failure-alert@%n.service";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       environment = {
@@ -243,6 +244,7 @@ in
 
     systemd.services."restic-prune-local-files" = {
       description = "restic forget --prune для local-files (независимо от backup)";
+      unitConfig.OnFailure = "iwe-failure-alert@%n.service";
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       environment = {
