@@ -884,10 +884,11 @@ in
       # WP-484 (14.12): run note-review and session-prep in a throwaway worktree
       # of origin/main (strategist.sh isolated mode, WP-530 Ф72) instead of the
       # frozen canonical DS-my-strategy checkout. session-prep got its path
-      # allowlist in DS-ai-systems#68; week-review is still direct.
+      # allowlist in DS-ai-systems#68, week-review in WP-545 Ф41 (26.12): its
+      # direct weekly commit used to stop the checkout sync every Monday.
       environment = commonEnv // {
         ANTHROPIC_BASE_URL = "https://iwe-llm-proxy-production.up.railway.app";
-        STRATEGIST_ISOLATED_SCENARIOS = "note-review,session-prep";
+        STRATEGIST_ISOLATED_SCENARIOS = "note-review,session-prep,week-review";
       };
     };
 
