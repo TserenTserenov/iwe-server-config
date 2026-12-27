@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -183,6 +184,33 @@ class AgentAdmissionTest(unittest.TestCase):
         self.assertTrue(options.codex_witness)
         self.assertIsNone(options.transcript)
         self.assertEqual(options.session, CODEX_ID)
+
+    def test_refusal_offers_kimi_no_deferral(self):
+        self.inbox.stop()
+        entry = {"id": "7", "urgent": False, "summary": "письмо"}
+        for agent, offered in (("kimi", False), ("codex", True)):
+            with self.subTest(agent=agent), \
+                    mock.patch.object(aa.ia, "server_head", return_value="sha"), \
+                    mock.patch.object(aa.ia, "server_entries", return_value=("fp", [entry])), \
+                    mock.patch.object(aa.ia, "session_baseline", return_value=(7, "semaphore")), \
+                    mock.patch.object(aa.ia, "decision_parser"), \
+                    mock.patch.object(aa.ia, "deferral_status", return_value=(False, "")):
+                verdict = aa.inbox_verdict(self.root, self.runtime, self.root, KIMI_ID, "WP-592",
+                                           ["wp: WP-592"], "правка", agent=agent)
+                self.assertEqual(verdict["decision"], "deny")
+                self.assertIn("Что делать:", verdict["message"])
+                self.assertEqual("--inbox-deferred" in verdict["message"], offered)
+
+    def test_unread_mailbox_text_offers_the_deferral_only_where_it_is_accepted(self):
+        for name, transcript, codex_witness, offered in (
+            ("claude", "/tmp/t.jsonl", False, True), ("codex", None, True, True), ("kimi", None, False, False),
+        ):
+            with self.subTest(name):
+                opts = types.SimpleNamespace(blocked="правка", gov_repo="/gov", root=self.root, session="s",
+                                             transcript=transcript, codex_witness=codex_witness)
+                for text in (aa.ia.read_error_message(opts, "592", "нет связи", []),
+                             aa.ia.entries_message(opts, "592", [], [], "", [])):
+                    self.assertEqual("--inbox-deferred" in text, offered)
 
     def test_reminder_without_record_would_deny(self):
         self.codex_wp("reminder")

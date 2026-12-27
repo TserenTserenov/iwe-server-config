@@ -1340,7 +1340,13 @@ def quote_in_transcript(runtime_dir, session, transcript, quote, wp, fingerprint
     return True
 
 
-def _ways_out(num, root, copies, session):
+def _deferral_possible(opts):
+    """Kimi has neither a conversation log nor a witness of the pilot's words, so its
+    deferral is never accepted (WP-592 I-47)."""
+    return opts.transcript is not None or getattr(opts, "codex_witness", False)
+
+
+def _ways_out(num, root, copies, session, *, can_defer):
     """How to get admitted. WP-561 F103 (pilot decision 05.12): the agent triages
     the mailbox first and never asks the pilot for the deferral phrase; the
     deferral stays available only when the pilot decides it himself."""
@@ -1367,6 +1373,8 @@ def _ways_out(num, root, copies, session):
         "Если отказ пришёл на штатную команду открытия или разбора — это дефект проверки: "
         "сообщите пилоту и запишите его в журнал беседы, не просите у пилота отсрочку."
     )
+    if not can_defer:
+        return [triage, defect]
     deferral = (
         f"Отсрочка — только по собственному решению пилота (его строка «Разбор ящика РП-{num} отложить», "
         f'не ваша просьба; {DEFERRAL_RULE.format(num=num)}): bash {declare} WP-{num} --inbox-deferred "<цитата пилота>".'
@@ -1397,7 +1405,7 @@ def entries_message(opts, num, entries, copies, note, urgent):
         f"До допуска разрешены только чтение и сам разбор: {ALLOWLIST_TEXT}; Edit и Write только "
         f"карточки inbox/WP-{num}/WP-{num}.md и inbox/WP-{num}/INBOX.md."
     )
-    lines.extend(_ways_out(num, opts.root, copies, opts.session))
+    lines.extend(_ways_out(num, opts.root, copies, opts.session, can_defer=_deferral_possible(opts)))
     if note:
         lines.append(note)
     return "\n".join(lines)
@@ -1416,7 +1424,7 @@ def read_error_message(opts, num, reason, copies):
                 f"разрешены только чтение и сам разбор: {ALLOWLIST_TEXT}."
             ),
             "Когда сервер прочитается:",
-            *_ways_out(num, opts.root, copies, opts.session),
+            *_ways_out(num, opts.root, copies, opts.session, can_defer=_deferral_possible(opts)),
         ]
     )
 
@@ -1605,14 +1613,13 @@ def evaluate(opts, num):
     for copy in copies:
         if locally_accounted(copy, num, blocking, parser):
             return {"decision": "allow", "basis": "marked_in_session_copy", "notice": notice}
-    codex_witness = getattr(opts, "codex_witness", False)
-    if opts.transcript is None and not codex_witness:
+    if not _deferral_possible(opts):
         admitted, note = False, ""
     else:
         admitted, note = deferral_status(
             opts.runtime_dir, opts.session, opts.wp,
             lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking),
-            opts.transcript, codex_witness=codex_witness,
+            opts.transcript, codex_witness=getattr(opts, "codex_witness", False),
         )
     if admitted:
         return {"decision": "allow", "basis": "deferred_by_pilot", "notice": notice}

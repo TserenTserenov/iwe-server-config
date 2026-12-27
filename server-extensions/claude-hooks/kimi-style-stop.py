@@ -4,14 +4,18 @@
 """Kimi Stop hook: route the just-finished reply through the shared style check
 (РП-388 Ф21).
 
-Kimi's Stop payload carries no reply text (only hook_event_name, session_id,
-cwd, stop_hook_active), so the text is read from the session journal: the text
-blocks of the last assistant message. Two homes, one hook (WP-592 F6, 25.11):
+The reply text is read from the session journal, the text blocks of the last
+assistant message: the terminal Kimi sends no text in its Stop payload (only
+hook_event_name, session_id, cwd, stop_hook_active). Kimi Code does send response_text,
+but one source serves both. Two homes, one hook (WP-592 F6, 25.11):
   - Kimi CLI from a terminal: ~/.kimi/sessions/<workspace>/<session_id>/context.jsonl,
     one message per row;
   - Kimi Code in VS Code: $KIMI_CODE_HOME (default ~/.kimi-code)/sessions/
     <wd_...>/<session_id>/agents/main/wire.jsonl, the message wrapped in an
-    "agent.message.appended" event; session_id equals the folder name. The check itself is the shared core behind
+    "agent.message.appended" event; session_id equals the folder name.
+Kimi Code also runs Stop when a helper agent finishes, with the session_id of the
+main conversation and the helper's own agent_id; those calls are skipped (WP-592 F20).
+The check itself is the shared core behind
 style-check-text.sh -- this file is the Kimi-side thin entry, not a third
 reimplementation (same shape as .codex/hooks/style_check_stop.py).
 
@@ -56,6 +60,7 @@ def find_journal(session_id: str) -> str:
     return ""
 
 
+MAIN_AGENT = "main"
 LOOP_EVENT = "context.append_loop_event"
 
 
@@ -135,6 +140,9 @@ def main() -> int:
     except ValueError:
         return 0
     if not isinstance(payload, dict):
+        return 0
+    # Before the marker below: a helper's end must not consume the main agent's rewrite marker.
+    if (payload.get("agent_id") or MAIN_AGENT) != MAIN_AGENT:
         return 0
 
     session_id = str(payload.get("session_id") or "")

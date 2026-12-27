@@ -32,6 +32,11 @@ from background_wake import Registration, pending, state_directory
 from kimi_background import pending_kimi_task
 
 
+def loop_event(kind, turn="2", **fields):
+    return {"type": "context.append_loop_event", "agentId": "main",
+            "event": {"type": kind, "turnId": turn, "step": 1, **fields}}
+
+
 class WakeTest(unittest.TestCase):
     def setUp(self):
         # macOS Unix-domain socket paths are short. Its default TMPDIR is long.
@@ -239,6 +244,87 @@ time.sleep(20)
         stopped = stop()
         self.assertEqual(stopped.returncode, 2)
         self.assertIn("запуск", stopped.stderr)
+
+    def code_journal(self, *rows, tail=""):
+        journal = self.home / ".kimi-code/sessions/wd" / f"session_{SESSION}" / "agents/main/wire.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows) + tail)
+        return journal
+
+    def kimi_code_stop(self, agent_id):
+        call = {"hook_event_name": "Stop", "session_id": f"session_{SESSION}", "agent_id": agent_id,
+                "stop_hook_active": False}
+        with patch.dict(os.environ):
+            os.environ.pop("KIMI_CODE_HOME", None)
+            return subprocess.run([sys.executable, str(KIMI_STOP)], text=True, capture_output=True,
+                                  input=json.dumps(call), timeout=15)
+
+    def style_checks(self):
+        log = self.home / ".claude/logs/style-checks-total.log"
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def test_end_of_a_kimi_helper_is_not_a_reply_of_kimi(self):
+        self.code_journal(
+            loop_event("content.part", part={"type": "text", "text": "Дальше: я: сообщу результат."}),
+            loop_event("step.begin"))
+        marker = self.home / ".claude/state" / f"kimi-a12-returned-session_{SESSION}"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+
+        self.assertEqual(self.kimi_code_stop("agent-3").returncode, 0)
+        self.assertEqual(self.style_checks(), 0)
+        self.assertTrue(marker.exists(), "a helper consumed the marker of the main agent")
+
+        marker.unlink()
+        self.assertEqual(self.kimi_code_stop("main").returncode, 2)
+        self.assertEqual(self.style_checks(), 1)
+
+    def test_kimi_code_task_is_confirmed_by_the_journal_and_the_live_process(self):
+        job_id = "bash-ab12cdef"
+        worker = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(worker.wait)
+        self.addCleanup(worker.kill)
+        now_ms = time.time() * 1000
+
+        def started(**changes):
+            return {"type": "task.started", "agentId": "main", "info": {
+                "taskId": job_id, "kind": "process", "status": "running", "detached": True,
+                "pid": worker.pid, "startedAt": now_ms, **changes}}
+
+        reply = loop_event("content.part", part={
+            "type": "text", "text": f"Дальше: я: после завершения задачи {job_id} сообщу итог."})
+        filler = [loop_event("content.part", turn="1", part={"type": "text", "text": "x" * 1000})] * 3000
+        ended = {"type": "task.terminated", "info": {"taskId": job_id, "status": "completed"}}
+
+        journal = self.code_journal(started(), *filler, reply)
+        self.assertTrue(pending_kimi_task(journal, SESSION, job_id))
+        self.assertFalse(pending_kimi_task(journal, OTHER, job_id))
+        self.assertFalse(pending_kimi_task(journal, SESSION, "bash-aaaaaaaa"))
+        self.assertEqual(self.kimi_code_stop("main").returncode, 0)
+
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        zombie = subprocess.Popen(["true"], stdout=subprocess.PIPE)
+        self.addCleanup(zombie.wait)
+        self.addCleanup(zombie.stdout.close)
+        zombie.stdout.read()  # returns when the process exits; it stays unreaped until wait()
+        lost = {"type": "context.append_message", "message": {
+            "role": "user", "content": [], "origin": {"kind": "task", "taskId": job_id, "status": "lost"}}}
+        for name, rows, tail in (
+            ("finished", [started(), ended, reply], ""),
+            ("lost by Kimi while its process lives", [started(), lost, reply], ""),
+            ("dead process", [started(pid=gone.pid), reply], ""),
+            ("zombie", [started(pid=zombie.pid), reply], ""),
+            ("row that is not an object", [started(), ended, [job_id]], ""),
+            ("number taken by another process", [started(startedAt=now_ms - 3_600_000), reply], ""),
+            ("torn last row", [started(), reply], '{"type": "task.termin'),
+            ("question to the pilot", [started(kind="question", pid=None), reply], ""),
+        ):
+            with self.subTest(name):
+                journal = self.code_journal(*rows, tail=tail)
+                self.assertFalse(pending_kimi_task(journal, SESSION, job_id))
+        self.code_journal(started(), ended, reply)
+        self.assertEqual(self.kimi_code_stop("main").returncode, 2)
 
 
 if __name__ == "__main__":
