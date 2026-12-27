@@ -548,6 +548,9 @@ NOT_VERIFIED_TESTS=()
 # Paths whose own test failed (WP-530, bug-2026-09-16): excluded from this
 # tick's commit below instead of cancelling the whole batch for everyone else.
 FAILED_PATHS=()
+# "<path><TAB><test file name>" per failed test: the full output stays on the
+# Mac, so without the name the server side could not tell what to fix.
+FAILED_TESTS=()
 # WP-530 Ф90 follow-up (07.10.2026, found live while delivering Ф90 itself):
 # this operator's shell exports IWE_ROOT/IWE_GOVERNANCE_REPO/IWE_SESSIONS_ROOT
 # for everyday interactive use, and that ambient env silently overrides every
@@ -626,6 +629,7 @@ for rel_path in "${CHANGED_PATHS[@]}"; do
       echo "GATE FAIL: $test_file (для $rel_path)" >> "$GATE_LOG"
       GATE_FAILED=true
       FAILED_PATHS+=("$rel_path")
+      FAILED_TESTS+=("$rel_path"$'\t'"$(basename "$test_file")")
     fi
   done <<< "$found_tests"
 done
@@ -693,12 +697,18 @@ if [ "$GATE_FAILED" = true ]; then
   # "8ab2455" while its session-guard.sh was the 31.10 one. The list next to the
   # SHA keeps the receipt honest; a clean tick removes it below.
   printf '%s\n' "${FAILED_PATHS[@]}" | sort -u > server-extensions/ROOT_COMMIT_EXCLUDED
+  printf '%s\n' "${FAILED_TESTS[@]}" | sort -u > server-extensions/ROOT_COMMIT_EXCLUDED_TESTS
+  FAILED_TEST_NAMES=()
+  while IFS= read -r test_name; do
+    FAILED_TEST_NAMES+=("$test_name")
+  done < <(printf '%s\n' "${FAILED_TESTS[@]}" | cut -f2 | sort -u)
+  FAILED_TESTS_BRIEF=$(file_list_brief "${#FAILED_TEST_NAMES[@]}" "${FAILED_TEST_NAMES[@]:0:3}")
 elif $NOTIFY_LIB_AVAILABLE; then
   # The gate ran clean this tick -- test-gate's own cross-tick recovery point
   # (see why it's excluded from ALERT_CLASSES above).
   clear_test_gate_incident
 fi
-[ "$GATE_FAILED" = true ] || rm -f server-extensions/ROOT_COMMIT_EXCLUDED
+[ "$GATE_FAILED" = true ] || rm -f server-extensions/ROOT_COMMIT_EXCLUDED server-extensions/ROOT_COMMIT_EXCLUDED_TESTS
 # Не удалять, если постоянное сохранение выше явно отказало (GATE_FAILED=true
 # и GATE_LOG_PERSISTED_PATH=="") -- это единственный оставшийся экземпляр
 # полного вывода в таком случае.
@@ -725,8 +735,8 @@ if ! changed_paths > "$DELIVERED_TMP"; then
   exit 1
 fi
 while IFS= read -r -d '' p; do
-  # The held-back list describes a delivery; on its own it is not one.
-  [ "$p" = server-extensions/ROOT_COMMIT_EXCLUDED ] && continue
+  # The held-back lists describe a delivery; on their own they are not one.
+  case "$p" in server-extensions/ROOT_COMMIT_EXCLUDED|server-extensions/ROOT_COMMIT_EXCLUDED_TESTS) continue ;; esac
   DELIVERED_PATHS+=("$p")
 done < "$DELIVERED_TMP"
 rm -f "$DELIVERED_TMP"
@@ -744,8 +754,8 @@ if [ "${#DELIVERED_PATHS[@]}" -eq 0 ]; then
   FAILED_BRIEF=$(file_list_brief "${#FAILED_UNIQ[@]}" "${FAILED_TOP3[@]}")
   # No "intervention only if a 🆘 arrives" here: the digest prints this base
   # text even after the 🆘 went out (18.11), and then contradicts it.
-  alert test-gate "🚨 sync-extensions-auto: тестовый гейт нашёл провал во всех ${FILE_COUNT} изменённых файлах (${FAILED_BRIEF}) — доставлять на этом тике нечего. Сторож продолжит попытки по расписанию." \
-    "Доставка расширений на сервер: ${FAILED_BRIEF} не проходит тесты и не доезжает до сервера"
+  alert test-gate "🚨 sync-extensions-auto: тестовый гейт нашёл провал во всех ${FILE_COUNT} изменённых файлах (${FAILED_BRIEF}) — доставлять на этом тике нечего. Упавшие тесты: ${FAILED_TESTS_BRIEF}. Сторож продолжит попытки по расписанию." \
+    "Доставка расширений на сервер: ${FAILED_BRIEF} не проходит тесты (${FAILED_TESTS_BRIEF}) и не доезжает до сервера"
   exit 0
 fi
 FILE_COUNT=${#DELIVERED_PATHS[@]}
@@ -763,8 +773,8 @@ if [ "$GATE_FAILED" = true ]; then
   EXCLUDED_BRIEF=$(file_list_brief "${#EXCLUDED_UNIQ[@]}" "${EXCLUDED_TOP3[@]}")
   DELIVERED_TOP3=("${DELIVERED_PATHS[@]:0:3}")
   DELIVERED_BRIEF=$(file_list_brief "$FILE_COUNT" "${DELIVERED_TOP3[@]}")
-  alert test-gate "⚠️ Доставка расширений на сервер: не прошли тесты и пока не доставлены ${#EXCLUDED_UNIQ[@]} файл(ов) (${EXCLUDED_BRIEF}); остальные ${FILE_COUNT} (${DELIVERED_BRIEF}) доставлены. Следующая попытка по расписанию." \
-    "Доставка расширений на сервер: ${EXCLUDED_BRIEF} не проходит тесты и не доезжает до сервера, остальные файлы доставляются"
+  alert test-gate "⚠️ Доставка расширений на сервер: не прошли тесты и пока не доставлены ${#EXCLUDED_UNIQ[@]} файл(ов) (${EXCLUDED_BRIEF}); остальные ${FILE_COUNT} (${DELIVERED_BRIEF}) доставлены. Упавшие тесты: ${FAILED_TESTS_BRIEF}. Следующая попытка по расписанию." \
+    "Доставка расширений на сервер: ${EXCLUDED_BRIEF} не проходит тесты (${FAILED_TESTS_BRIEF}) и не доезжает до сервера, остальные файлы доставляются"
 fi
 
 # Pathspec на commit (не только на add) — если параллельная сессия уже держит
