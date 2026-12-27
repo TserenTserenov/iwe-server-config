@@ -1175,7 +1175,7 @@ def locally_accounted(copy, num, entries, parser):
     )
 
 
-def deferral_status(runtime_dir, session, wp, fingerprints, transcript, *, codex_witness=False):
+def deferral_status(runtime_dir, session, wp, fingerprints, transcript, *, prompt_witness=False):
     """(admitted, note): the deferral record of this conversation for this WP.
 
     fingerprints: callable -> the inbox fingerprints that still cover every
@@ -1205,8 +1205,8 @@ def deferral_status(runtime_dir, session, wp, fingerprints, transcript, *, codex
     quote = deferral.get("quote")
     verified = False
     if isinstance(quote, str):
-        if codex_witness:
-            verified = quote_in_codex_witness(
+        if prompt_witness:
+            verified = quote_in_prompt_witness(
                 runtime_dir, session, wp, fingerprint, quote, deferral.get("recorded_at"),
             )
         elif transcript is not None:
@@ -1251,8 +1251,8 @@ def read_json_object(path):
         return {}
 
 
-def quote_in_codex_witness(runtime_dir, session, wp, fingerprint, quote, recorded_at):
-    """Use the pilot prompt current when the deferral was recorded, without reading the chat."""
+def quote_in_prompt_witness(runtime_dir, session, wp, fingerprint, quote, recorded_at):
+    """Use the Codex or Kimi pilot prompt current when the deferral was recorded."""
     if not deferral_phrase(quote, wp) or not is_witness_timestamp(recorded_at):
         return False
     path = os.path.join(runtime_dir, "pilot-witness", session + ".jsonl")
@@ -1341,9 +1341,8 @@ def quote_in_transcript(runtime_dir, session, transcript, quote, wp, fingerprint
 
 
 def _deferral_possible(opts):
-    """Kimi has neither a conversation log nor a witness of the pilot's words, so its
-    deferral is never accepted (WP-592 I-47)."""
-    return opts.transcript is not None or getattr(opts, "codex_witness", False)
+    """Claude uses its transcript; Codex and Kimi use their prompt-witness journals."""
+    return opts.transcript is not None or getattr(opts, "prompt_witness", False)
 
 
 def _ways_out(num, root, copies, session, *, can_defer):
@@ -1619,7 +1618,7 @@ def evaluate(opts, num):
         admitted, note = deferral_status(
             opts.runtime_dir, opts.session, opts.wp,
             lambda: covering_fingerprints(opts, num, sha, fingerprint, baseline, arrived, blocking),
-            opts.transcript, codex_witness=getattr(opts, "codex_witness", False),
+            opts.transcript, prompt_witness=getattr(opts, "prompt_witness", False),
         )
     if admitted:
         return {"decision": "allow", "basis": "deferred_by_pilot", "notice": notice}

@@ -76,6 +76,13 @@ class AgentAdmissionTest(unittest.TestCase):
                        harness_session_id=CODEX_ID, ritual_verdict=f"{verdict} 2026-12-01",
                        isolated_worktree="/tmp/copy")
 
+    def test_kimi_uses_the_prompt_witness_journal(self):
+        self.inbox.stop()
+        with mock.patch.object(aa.ia, "evaluate", return_value=dict(ALLOW_INBOX)) as evaluate:
+            aa.inbox_verdict(self.root, self.runtime, os.path.join(self.runtime, "sessions"),
+                             KIMI_ID, "WP-592", [], "изменение", agent="kimi")
+        self.assertTrue(evaluate.call_args.args[0].prompt_witness)
+
     def test_read_passes_without_session_and_is_not_logged(self):
         call = {"session_id": CODEX_ID, "cwd": "/", "tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}}
         self.assertEqual(self.check("codex", call)["outcome"], "allow")
@@ -181,14 +188,14 @@ class AgentAdmissionTest(unittest.TestCase):
             self.assertEqual(self.check("codex", write_call(CODEX_ID))["outcome"], "allow")
             self.assertEqual(self.check("codex", write_call(CODEX_ID))["basis"], "inbox_urgent_arrival")
         options = evaluate.call_args.args[0]
-        self.assertTrue(options.codex_witness)
+        self.assertTrue(options.prompt_witness)
         self.assertIsNone(options.transcript)
         self.assertEqual(options.session, CODEX_ID)
 
-    def test_refusal_offers_kimi_no_deferral(self):
+    def test_refusal_offers_deferral_where_prompt_witness_exists(self):
         self.inbox.stop()
         entry = {"id": "7", "urgent": False, "summary": "письмо"}
-        for agent, offered in (("kimi", False), ("codex", True)):
+        for agent, offered in (("kimi", True), ("codex", True)):
             with self.subTest(agent=agent), \
                     mock.patch.object(aa.ia, "server_head", return_value="sha"), \
                     mock.patch.object(aa.ia, "server_entries", return_value=("fp", [entry])), \
@@ -202,12 +209,12 @@ class AgentAdmissionTest(unittest.TestCase):
                 self.assertEqual("--inbox-deferred" in verdict["message"], offered)
 
     def test_unread_mailbox_text_offers_the_deferral_only_where_it_is_accepted(self):
-        for name, transcript, codex_witness, offered in (
-            ("claude", "/tmp/t.jsonl", False, True), ("codex", None, True, True), ("kimi", None, False, False),
+        for name, transcript, prompt_witness, offered in (
+            ("claude", "/tmp/t.jsonl", False, True), ("codex", None, True, True), ("kimi", None, True, True),
         ):
             with self.subTest(name):
                 opts = types.SimpleNamespace(blocked="правка", gov_repo="/gov", root=self.root, session="s",
-                                             transcript=transcript, codex_witness=codex_witness)
+                                             transcript=transcript, prompt_witness=prompt_witness)
                 for text in (aa.ia.read_error_message(opts, "592", "нет связи", []),
                              aa.ia.entries_message(opts, "592", [], [], "", [])):
                     self.assertEqual("--inbox-deferred" in text, offered)
@@ -451,7 +458,7 @@ class CodexInboxDeferralTest(unittest.TestCase):
 
     def admits(self, fingerprint):
         return aa.ia.deferral_status(
-            self.runtime, CODEX_ID, "WP-522", lambda: {fingerprint}, None, codex_witness=True,
+            self.runtime, CODEX_ID, "WP-522", lambda: {fingerprint}, None, prompt_witness=True,
         )[0]
 
     def test_recorded_deferral_survives_later_prompt_for_same_snapshot(self):

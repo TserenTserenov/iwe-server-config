@@ -16,7 +16,7 @@ the agent's own open session semaphore instead and never reads a transcript:
      conversation and WP (declare-intent.sh --ritual, not older than 72 h);
      the record is the agent's word, the same limit as for Claude;
   5. the inbox -> inbox_admission.evaluate on this very semaphore and its copy;
-     Codex can substantiate a deferral from its trusted pilot prompt record.
+     Codex and Kimi substantiate a deferral from their trusted pilot prompt records.
 
 The conversation id comes only from the hook input (Codex: thread id, matched to
 harness_session_id; Kimi: session_id, matched to kimi_conversation_id, which a
@@ -241,7 +241,7 @@ def inbox_verdict(root, runtime_dir, sessions_dir, conversation, wp, lines, bloc
         runtime_dir=runtime_dir, sessions_dir=sessions_dir, blocked=blocked,
         inbox_script=os.path.join(root, "scripts", "wp-inbox.sh"),
         semaphore_lines=lines, copies=[copy] if copy else [],
-        codex_witness=agent == "codex",
+        prompt_witness=agent in ("codex", "kimi"),
     )
     return ia.evaluate(opts, wp[3:])
 
