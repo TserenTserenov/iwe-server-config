@@ -157,15 +157,28 @@ def changed_files(text: str) -> list:
     return sorted(files)
 
 
+def submitted_commits(claim: dict, home: str) -> str:
+    return " ".join(sha if repo == home else f"<папка {repo}>@{sha}" for repo, sha in claim["submission"].items())
+
+
+def unseen(claim: dict, submit: str, home: str) -> str:
+    """Published is not received. Records of older versions have no such field and stay silent."""
+    evident = claim.get("seen") and claim.get("seen_for") == claim["submission"]
+    if "seen" not in claim or evident or not claim["submission"]:
+        return ""
+    return (f"{claim['phase']} сдана и опубликована, но не сказано, где и кем результат увиден у получателя. "
+            f"Проверь и повтори: {submit} --commit {submitted_commits(claim, home)} --seen \"где и кем увидено\"")
+
+
 def finish_claim(command: ClaimCommand, claim: dict, session: str, home: str, deadline: float) -> str:
     """Reminder about one claim of this session; '' when nothing is left to do."""
     submit = command.by_hand("submit", session, claim)
     if claim["state"] == IN_WORK:
         return (f"{claim['phase']} осталась за этой сессией. Готова — сдай: {submit} --commit <коммит>; "
                 f"не закончена — сними: {command.by_hand('release', session, claim)}")
-    if claim.get("published"):
-        return ""
     submission = claim["submission"]
+    if claim.get("published"):
+        return unseen(claim, submit, home)
     if list(submission) == [home]:
         try:
             left = deadline - time.monotonic()
@@ -177,9 +190,9 @@ def finish_claim(command: ClaimCommand, claim: dict, session: str, home: str, de
             return (f"{claim['phase']} сдана, опубликованный номер не записан ({error}); "
                     f"повтори: {submit} --commit {submission[home]}")
         if again.get("claim", {}).get("published"):
-            return ""
-    commits = " ".join(sha if repo == home else f"<папка {repo}>@{sha}" for repo, sha in submission.items())
-    return f"{claim['phase']} сдана, но опубликованного номера нет. После публикации повтори: {submit} --commit {commits}"
+            return unseen({**claim, **again["claim"]}, submit, home)
+    return (f"{claim['phase']} сдана, но опубликованного номера нет. "
+            f"После публикации повтори: {submit} --commit {submitted_commits(claim, home)}")
 
 
 def is_service(file: str, home: str) -> bool:

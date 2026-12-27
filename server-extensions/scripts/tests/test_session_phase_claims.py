@@ -28,7 +28,7 @@ if __name__ == "__main__":
         time.sleep(90)
     if sys.argv[1] == "submit":
         (gov / "submit.args").write_text(" ".join(sys.argv[1:]))
-        table = {"claim": {"published": json.loads((gov / "published.json").read_text())}}
+        table = {"claim": {"published": json.loads((gov / "published.json").read_text()), **table.get("answer", {})}}
     print(json.dumps(table))
 '''
 
@@ -128,6 +128,26 @@ class PhaseClaims(unittest.TestCase):
         self.assertIn(f"--session sess-a --claim c1 --commit {'b' * 40}", (self.gov / "submit.args").read_text())
         (self.gov / "published.json").write_text("null")
         self.assertIn("опубликованного номера нет", self.close()[1])
+
+    def test_close_unseen(self):
+        sent = {"gov": "b" * 40, "pack": "d" * 40}
+        done = {"submission": sent, "published": {"gov": "c" * 40, "pack": "e" * 40}}
+        self.table(claim("сдана", seen=None, **done), sessions=["sess-a"])
+        record, text = self.close()
+        self.assertEqual(record["outcome"], "reminded")
+        self.assertIn(f"--commit {'b' * 40} <папка pack>@{'d' * 40} --seen", text)
+        self.table(claim("сдана", seen="о прежней сдаче", seen_for={"gov": "0" * 40}, **done), sessions=["sess-a"])
+        self.assertIn("--seen", self.close()[1])
+        empty = {"submission": None, "seen": None}
+        for kw in ({"seen": "пилот открыл", "seen_for": sent}, {}, empty):  # {} — written without the field
+            self.table(claim("сдана", **{**done, **kw}), sessions=["sess-a"])
+            self.assertEqual(self.close()[1], "")
+
+    def test_close_unseen_after_number(self):  # the number is written here, the warning must survive
+        one = claim("сдана", submission={"gov": "b" * 40}, seen=None)
+        (self.gov / "table.json").write_text(json.dumps({"claims": [one], "sessions": ["sess-a"], "answer": {"seen": None}}))
+        (self.gov / "published.json").write_text(json.dumps({"gov": "c" * 40}))
+        self.assertIn("--seen", self.close()[1])
 
     def test_close_two_repos(self):
         self.table(claim("сдана", submission={"gov": "b" * 40, "pack": "d" * 40}), sessions=["sess-a"])
