@@ -969,13 +969,17 @@
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=IWE nightly integration review, 00:12 and 01:20 UTC (WP-561 F117)
+        Description=IWE nightly integration review, 00:12 and 01:20 UTC, 06:08 local (WP-561 F117)
 
         [Timer]
         # after the fact collector (00:05), before day open (01:00)
         OnCalendar=*-*-* 00:12:00 UTC
         # second try after a one-off failure; after success it does nothing
         OnCalendar=*-*-* 01:20:00 UTC
+        # third try after the weekly Claude limit resets (Sunday 06:00 local time; both
+        # night tries failed on it 27.12). Local time like the 07:00 morning message, so
+        # summer time does not put it after the message; the program stops at 06:40 local
+        OnCalendar=*-*-* 06:08:00 Europe/Helsinki
         Unit=iwe-integration-review-night.service
         # a night missed is not repeated in the day: the morning message says so
         Persistent=false
