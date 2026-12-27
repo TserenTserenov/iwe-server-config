@@ -122,6 +122,12 @@ git -C "$S1_REPO" show --stat HEAD | grep -q "foo.sh" \
 [ "$(git -C "$S1_REPO" show HEAD:server-extensions/ROOT_COMMIT_EXCLUDED 2>&1)" = "server-extensions/scripts/bar.sh" ] \
   && ok "смешанный тик: коммит несёт список задержанных файлов (только bar.sh)" \
   || bad "смешанный тик: список задержанных файлов" "$(git -C "$S1_REPO" show HEAD:server-extensions/ROOT_COMMIT_EXCLUDED 2>&1)"
+[ "$(git -C "$S1_REPO" show HEAD:server-extensions/ROOT_COMMIT_EXCLUDED_TESTS 2>&1)" = "server-extensions/scripts/bar.sh"$'\t'"bar-smoke.sh" ] \
+  && ok "смешанный тик: коммит несёт имя упавшего теста" \
+  || bad "смешанный тик: имя упавшего теста" "$(git -C "$S1_REPO" show HEAD:server-extensions/ROOT_COMMIT_EXCLUDED_TESTS 2>&1)"
+grep -F "ALERT[test-gate]" "$WORKDIR/tick.out" | grep -qF "Упавшие тесты: bar-smoke.sh." \
+  && ok "смешанный тик: алерт называет упавший тест" \
+  || bad "смешанный тик: алерт называет упавший тест" "$(grep -F 'ALERT[test-gate]' "$WORKDIR/tick.out")"
 
 # WP-538 (06.10): полный вывод провалившегося теста сохраняется постоянно.
 # 26.10 (WP-568): алерт пилоту путь к нему больше не содержит — только
@@ -144,6 +150,7 @@ make_source_file "$S1_SRC" bar 0
 echo "bar fixed" > "$S1_REPO/server-extensions/scripts/bar.sh"
 run_tick "$S1_REPO" "$S1_SRC"
 ! git -C "$S1_REPO" cat-file -e HEAD:server-extensions/ROOT_COMMIT_EXCLUDED 2>/dev/null \
+  && ! git -C "$S1_REPO" cat-file -e HEAD:server-extensions/ROOT_COMMIT_EXCLUDED_TESTS 2>/dev/null \
   && [ "$(git -C "$S1_REPO" show HEAD:server-extensions/scripts/bar.sh)" = "bar fixed" ] \
   && ok "чистый тик после частичного: bar доставлен, список задержанных удалён" \
   || bad "чистый тик: список задержанных удалён" "$(git -C "$S1_REPO" show --stat HEAD)"
@@ -211,6 +218,9 @@ grep -F "ALERT[test-gate]" "$WORKDIR/tick.out" | grep -qF "bar.sh" \
 [ -n "$S2_PERSISTED" ] && ! grep -F "ALERT[test-gate]" "$WORKDIR/tick.out" | grep -qF "$S2_PERSISTED" \
   && ok "все файлы провалились: алерт test-gate не тащит путь к логу в Telegram" \
   || bad "все файлы провалились: алерт без пути к логу" "$(grep -F 'ALERT[test-gate]' "$WORKDIR/tick.out")"
+grep -F "ALERT[test-gate]" "$WORKDIR/tick.out" | grep -qF "Упавшие тесты: bar-smoke.sh." \
+  && ok "все файлы провалились: алерт называет упавший тест" \
+  || bad "все файлы провалились: алерт называет упавший тест" "$(grep -F 'ALERT[test-gate]' "$WORKDIR/tick.out")"
 grep -F "ALERT[test-gate]" "$WORKDIR/tick.out" | grep -qF "продолжит попытки по расписанию" \
   && ok "все файлы провалились: алерт честно говорит, что делать (без обещания времени тика)" \
   || bad "все файлы провалились: алерт с «что делать»" "$(grep -F 'ALERT[test-gate]' "$WORKDIR/tick.out")"
