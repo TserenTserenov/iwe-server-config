@@ -65,6 +65,14 @@ out=$(run "$T/h7")
 { grep -q "checkout=unknown" <<<"$out" && ! grep -q "⚠️" <<<"$out"; } \
   && ok "root unknown to the clone: unknown, no warning" || bad "unknown root: $out"
 
+# The memory state is the one the delivery recorded, not a constant.
+grep -q "memory=unknown" <<<"$out" && ok "receipt without a memory state: unknown" || bad "no memory state: $out"
+host "$T/h8"
+printf '{"root_commit": "%s", "memory_verify_status": "diverged"}\n' "$NEW" > "$T/h8/.iwe-runtime/iwe-release.json"
+out=$(run "$T/h8")
+{ grep -q "memory=diverged" <<<"$out" && grep -q "память на этом хосте разошлась" <<<"$out" && ! grep -q "runtime=" <<<"$out"; } \
+  && ok "diverged memory is reported" || bad "diverged memory: $out"
+
 mkdir -p "$T/h5"
 out=$(run "$T/h5")
 grep -q "release=unknown" <<<"$out" && ok "no receipt, no git: unknown" || bad "bare root: $out"

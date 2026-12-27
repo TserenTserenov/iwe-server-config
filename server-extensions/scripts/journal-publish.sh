@@ -77,6 +77,7 @@ check_file() {  # <relative path>
 }
 
 FILES=()
+SKIPPED=()
 for path in "$@"; do
   [ -e "${path}" ] || [ -L "${path}" ] || fail "нет такого файла или папки: ${path}"
   rel=$(relative_of "${path}") || exit 1
@@ -87,7 +88,10 @@ for path in "$@"; do
     while IFS= read -r -d '' file; do
       sub="${file#"${REPO_REAL}"/}"
       case "/${sub}" in */.*) continue ;; esac  # dot files, e.g. adapter .err logs
-      printf '%s' "${sub}" | grep -Eq "${EXT_RE}" || continue
+      if ! printf '%s' "${sub}" | grep -Eq "${EXT_RE}"; then
+        SKIPPED+=("${sub}")
+        continue
+      fi
       check_file "${sub}"
       FILES+=("${sub}")
     done < <(find "${REPO_REAL}/${rel}" -type f -print0 | sort -z)
@@ -96,6 +100,10 @@ for path in "$@"; do
     FILES+=("${rel}")
   fi
 done
+if [ "${#SKIPPED[@]}" -gt 0 ]; then
+  echo "journal-publish: не публикуются (не текстовый журнал .md .txt .json .jsonl .yaml .yml): ${#SKIPPED[@]}"
+  printf '  %s\n' "${SKIPPED[@]}"
+fi
 [ "${#FILES[@]}" -gt 0 ] || fail "в указанных путях нет файлов журнала"
 
 publish() {  # <sha>

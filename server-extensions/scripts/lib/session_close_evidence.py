@@ -357,7 +357,7 @@ def verify_paths(repo: Path, checkouts: set[Path], paths: set[str], remote: str,
 
 def report_filled(path: Path) -> None:
     text = proof.snapshot(path).decode()
-    match = re.search(r"(?m)^#{1,2} Главный инсайт\s*\n([^#]*)(?:^#|\Z)", text)
+    match = re.search(r"(?ms)^#{1,2} Главный инсайт[ \t\r]*\n(.*?)(?=^#{1,6} |\Z)", text)
     require(match is not None and bool(match.group(1).strip()), "session report is missing its insight")
 
 

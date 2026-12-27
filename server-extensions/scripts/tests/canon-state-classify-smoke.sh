@@ -18,7 +18,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 REPO="$WORK/repo"
 mkdir -p "$REPO/inbox/agent/tasks" "$REPO/current" "$REPO/docs"
-git -C "$WORK" init -q "$REPO"
+git -C "$WORK" init -q -b main "$REPO"
 git -C "$REPO" config user.email test@test.local
 git -C "$REPO" config user.name test
 
@@ -63,11 +63,23 @@ echo "changed, not published anywhere" > "$REPO/docs/Strategy.md"
 CLASS=$(canon_state_path_class "docs/Strategy.md" "origin/main" "$CONTRACT")
 check "настоящая правка классифицирована как real" "real" "$CLASS"
 
+# Класс 4: letters — ящик РП с письмом, которого нет на origin, хотя allowlist
+# автоматики (inbox/WP-*/*.md) его покрывает.
+printf 'sync\tsync.sh\tinbox/WP-*/*.md\n' > "$REPO/../letters-contract.conf"
+mkdir -p "$REPO/inbox/WP-1"
+echo "letter" > "$REPO/inbox/WP-1/INBOX.md"
+CLASS=$(canon_state_path_class "inbox/WP-1/INBOX.md" "origin/main" "$REPO/../letters-contract.conf")
+check "ящик РП с новым письмом классифицирован как letters" "letters" "$CLASS"
+CLASS=$(canon_state_path_class "inbox/WP-1/WP-1.md" "origin/main" "$REPO/../letters-contract.conf")
+check "карточка РП рядом остаётся automation" "automation" "$CLASS"
+
 # Сквозная проверка canon_state(): при двух реальных дырках (RUN-карточка +
 # правка Strategy.md) итог должен отличить одну от другой, не слить их в
 # одно число.
 STATE_OUT=$(canon_state "$REPO")
 QUEUE_N=$(echo "$STATE_OUT" | grep '^paths_queue:' | awk '{print $2}')
+LETTERS_N=$(echo "$STATE_OUT" | grep '^paths_letters:' | awk '{print $2}')
+check "canon_state() насчитал ровно 1 ящик с письмом" "1" "$LETTERS_N"
 REAL_N=$(echo "$STATE_OUT" | grep '^paths_real:' | awk '{print $2}')
 check "canon_state() насчитал ровно 1 служебную карточку" "1" "$QUEUE_N"
 check "canon_state() насчитал ровно 1 настоящую правку" "1" "$REAL_N"

@@ -66,43 +66,6 @@ print(json.dumps({"applies": True, "ritual_status": status, "total_records": tot
 PY
 }
 
-# ritual_prompt_names_wp TRANSCRIPT_PATH -> "yes"/"no"/"error": does the
-# MOST RECENT user message in the transcript explicitly name a WP
-# (РП-NNN / WP-NNN pattern)? Narrow, zero-ambiguity signal for the
-# hard-block path (ritual-hard-gate.sh, РП-484 Ф182, 13.10.2026): when the
-# pilot names the WP themselves, which WP it is is no longer a judgment
-# call, so a synchronous PreToolUse deny is safe there without first
-# building the full pre-ritual bookkeeping allowlist a broader hard block
-# would need. Scoped to the LATEST user message only (not the whole
-# session): cold-review (13.10.2026) found that scanning every prior user
-# message arms the gate for every subsequent tool call once ANY message
-# ever mentioned a WP, including calls wholly unrelated to that WP --
-# narrowing to "what the pilot is asking right now" matches the pilot's own
-# framing ("если я номер не называю") and shrinks blast radius to the
-# current request. "error" on parse failure is a distinct outcome from
-# "no" -- see ritual_block_present_now below for why that distinction
-# matters to the caller.
-ritual_prompt_names_wp() {
-  local transcript_path="$1"
-  RITUAL_LIB_DIR="$RITUAL_LIB_DIR" TRANSCRIPT_PATH="$transcript_path" python3 <<'PY' 2>/dev/null || echo "error"
-import os, re, sys
-
-sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
-import ritual_signature as rs
-
-try:
-    pattern = re.compile(r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-\u2010\u2011\u2013\u2014] ?)?\d+\b", re.IGNORECASE)  # РП-561, РП561, РП №561; not «РП 1» (WP-561 F92, 04.12)
-    last_user_text = ""
-    for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
-        if rs.role_of(r) != "user" or r.get("isMeta") or r.get("isCompactSummary"):
-            continue
-        last_user_text = rs.message_text(r)
-    print("yes" if (last_user_text and pattern.search(last_user_text)) else "no")
-except Exception:
-    print("error")
-PY
-}
-
 # ritual_block_present_now TRANSCRIPT_PATH -> "yes"/"no"/"error": does an
 # assistant message ANYWHERE in the transcript so far already contain the
 # Ritual signature? No nontriviality threshold (unlike ritual_detect_status)
@@ -141,14 +104,14 @@ except Exception:
 PY
 }
 
-# ritual_prompt_wp_number TRANSCRIPT_PATH -> "WP-NNN" or "" (empty on no
-# match or parse error — fail-open, same discipline as ritual_prompt_names_wp
-# above). Same scope/pattern as ritual_prompt_names_wp (latest user message
-# only), but returns the actual number instead of yes/no — needed by
-# session-handoff-gate.sh (РП-484 Ф197, 16.10) to know WHICH WP's last
-# session to check, not just that some WP was named. Multiple distinct
-# numbers in one message → first match (same ambiguity the Ritual template
-# itself leaves to the agent's judgment call, this gate does not referee it).
+# ritual_prompt_wp_number TRANSCRIPT_PATH -> "WP-NNN" or "" (no match or an
+# unreadable transcript: fail-open): the WP named in the pilot's LATEST own
+# message. Only the latest one: scanning the whole session would arm the gate
+# for every later call once any message mentioned a WP (cold review
+# 13.10.2026). "Own" is decided by is_pilot_message: tool results and
+# background-task notifications are "user" records too, and the first tool
+# result of a turn used to erase the number (WP-170 Ф22, 27.12.2026).
+# Several numbers in one message → the first one; this gate does not referee.
 ritual_prompt_wp_number() {
   local transcript_path="$1"
   RITUAL_LIB_DIR="$RITUAL_LIB_DIR" TRANSCRIPT_PATH="$transcript_path" python3 <<'PY' 2>/dev/null || echo ""
@@ -156,14 +119,14 @@ import os, re, sys
 
 sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
 import ritual_signature as rs
+from inbox_admission import is_pilot_message
 
 try:
-    pattern = re.compile(r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-\u2010\u2011\u2013\u2014] ?)?(\d+)\b", re.IGNORECASE)  # same forms as above
+    pattern = re.compile(r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-\u2010\u2011\u2013\u2014] ?)?(\d+)\b", re.IGNORECASE)  # РП-561, РП561, РП №561; not «РП 1» (WP-561 F92, 04.12)
     last_user_text = ""
     for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
-        if rs.role_of(r) != "user" or r.get("isMeta") or r.get("isCompactSummary"):
-            continue
-        last_user_text = rs.message_text(r)
+        if is_pilot_message(r):
+            last_user_text = rs.message_text(r)
     m = pattern.search(last_user_text) if last_user_text else None
     print(f"WP-{int(m.group(1))}" if m else "")  # РП-0561 is WP-561
 except Exception:

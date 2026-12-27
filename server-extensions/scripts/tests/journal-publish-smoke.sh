@@ -65,10 +65,13 @@ check "без аргументов: код 2" 2 "${RC}"
 mkdir -p "${SESSIONS}/2026-12/04/peer"
 echo t1 > "${SESSIONS}/2026-12/04/peer/01-writer.md"
 echo t2 > "${SESSIONS}/2026-12/04/peer/report.md"
+echo x > "${SESSIONS}/2026-12/04/peer/table.csv"
+echo x > "${SESSIONS}/2026-12/04/peer/.02-peer.err"
 OUT=$(run "${SESSIONS}/2026-12/04/peer"); RC=$?
 check "папка пир-сессии опубликована целиком" "t1 t2" \
   "$(git -C "${ORIGIN}" show main:2026-12/04/peer/01-writer.md 2>/dev/null) $(git -C "${ORIGIN}" show main:2026-12/04/peer/report.md 2>/dev/null)"
-
+check "непринятый файл назван, служебный с точкой нет" "  2026-12/04/peer/table.csv" "$(printf '%s\n' "${OUT}" | grep '^  ')"
+check "число непринятых файлов названо" yes "$(printf '%s' "${OUT}" | grep -q 'не публикуются.*: 1$' && echo yes || echo no)"
 
 # Third review 04.12: everything that is not a journal is refused.
 refused() {  # <desc> <path...>

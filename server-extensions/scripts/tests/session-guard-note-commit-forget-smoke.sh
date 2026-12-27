@@ -108,6 +108,27 @@ check "published foreign claim (no claimed file touched): forget succeeds" "0" "
 check "published foreign claim: claim removed" "0" "$(claims "$SHA_FOREIGN")"
 check "own published claim survives the foreign forget" "1" "$(claims "$SHA_PUBLISHED")"
 
+# --- the server cannot be asked: "not verified" is not "not published" ----------
+echo four > "$WORK/four.txt"
+git -C "$WORK" add four.txt
+git -C "$WORK" commit -q -m four
+SHA_OFFLINE=$(git -C "$WORK" rev-parse HEAD)
+printf 'file: four.txt\n' >> "$SEM"
+guard note-commit "$SHA_OFFLINE" --repo work-repo --agent fixture --slug forget >/dev/null 2>&1
+guard note-commit "$SHA_FOREIGN" --repo work-repo --agent fixture --slug forget >/dev/null 2>&1
+git -C "$WORK" remote set-url origin "$TEST_ROOT/no-such-origin"
+cp "$SEM" "$TEST_ROOT/sem-before"
+OUT=$(guard note-commit --forget "$SHA_OFFLINE" --repo work-repo --agent fixture --slug forget 2>&1); RC=$?
+check "server unreachable: refused" "1" "$RC"
+check "server unreachable: the reason is named" "1" "$(grep -c 'сервер не ответил' <<<"$OUT")"
+check "server unreachable: semaphore untouched" "0" "$(cmp -s "$SEM" "$TEST_ROOT/sem-before"; echo $?)"
+guard note-commit --forget "$SHA_FOREIGN" --repo work-repo --agent fixture --slug forget >/dev/null 2>&1; RC=$?
+check "server unreachable, foreign commit: forget still succeeds" "0" "$RC"
+git -C "$WORK" remote set-url origin "$ORIGIN"
+guard note-commit --forget "$SHA_OFFLINE" --repo work-repo --agent fixture --slug forget >/dev/null 2>&1; RC=$?
+check "server back, commit unpublished: forget succeeds" "0" "$RC"
+check "server back, commit unpublished: claim removed" "0" "$(claims "$SHA_OFFLINE")"
+
 # --- ordinary note-commit still requires state=none (gate unchanged) -----------
 # Remove the proven claim via the one withdrawal path that does not itself
 # depend on the gate under test (git): confirms the refusal above wasn't a

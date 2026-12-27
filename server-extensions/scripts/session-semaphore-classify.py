@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Classify stale session semaphores (.open files without a live owner pid)
-as A (published, safe candidate) / needs-review (no commit refs or an
-unresolved commit) / fresh (younger than 24h, needs pilot's own word
+as A (published, safe candidate) / needs-review (no commit refs, an
+unresolved commit or one that never left this machine) / fresh (younger than 24h, needs pilot's own word
 regardless of classification). Read-only - never renames or deletes.
 """
 import argparse
@@ -37,18 +37,40 @@ def find_repo_map(iwe_root: Path) -> dict[str, list[Path]]:
     return repo_map
 
 
+def republished(repo_path: Path, sha: str) -> bool:
+    """The publish gate rebases, so a delivered commit usually lives on the
+    server under a new sha: ask git for a commit with the same change."""
+    result = subprocess.run(
+        ["git", "-C", str(repo_path), "cherry", "refs/remotes/origin/main", sha, f"{sha}^"],
+        capture_output=True, text=True,
+    )
+    return result.returncode == 0 and result.stdout.startswith("- ")
+
+
 def commit_exists(repo_map: dict[str, list[Path]], repo_name: str, sha: str) -> str:
     candidates = repo_map.get(repo_name)
     if not candidates:
         return "repo-unknown"
+    verdict = "missing"
     for repo_path in candidates:
         result = subprocess.run(
             ["git", "-C", str(repo_path), "cat-file", "-e", f"{sha}^{{commit}}"],
             capture_output=True, text=True,
         )
-        if result.returncode == 0:
+        if result.returncode != 0:
+            continue
+        # The object being here proves nothing about the server. Remote-tracking
+        # refs do, as of the last fetch; stale ones only err towards review, so
+        # no fetch here (read-only, dozens of repos, must work offline).
+        published = subprocess.run(
+            ["git", "-C", str(repo_path), "for-each-ref", "--count=1",
+             "--contains", sha, "refs/remotes"],
+            capture_output=True, text=True,
+        )
+        if (published.returncode == 0 and published.stdout.strip()) or republished(repo_path, sha):
             return "found"
-    return "missing"
+        verdict = "local-only"
+    return verdict
 
 
 def _receipt_commits(text: str) -> list[tuple[str, str]]:
@@ -135,10 +157,13 @@ def classify(sem: dict, repo_map: dict[str, list[Path]]) -> dict:
         reason = "no commit references in semaphore - check the WP card for unfinished work"
     elif missing:
         klass = "needs-review"
-        reason = f"{len(missing)}/{len(checks)} referenced commits not found in their repo"
+        local = sum(1 for c in missing if c[2] == "local-only")
+        reason = f"{len(missing)}/{len(checks)} referenced commits not confirmed on a remote"
+        if local:
+            reason += f", {local} of them are only on this machine as of the last fetch (never pushed, or changed while being published)"
     else:
         klass = "A"
-        reason = f"all {len(checks)} referenced commits found on origin"
+        reason = f"all {len(checks)} referenced commits are on a remote, same sha or same change (as of the last fetch)"
 
     return {**sem, "class": klass, "reason": reason, "age_hours": age, "checks": checks}
 

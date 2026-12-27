@@ -420,6 +420,17 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         (self.reports / self.report).unlink()
         self.refused()
 
+    def test_insight_may_mention_an_issue_number(self) -> None:
+        report = self.base / "report.md"
+        report.write_text("# Сессия\n\n## Главный инсайт\n\nЗапрос #656 доехал.\n\n## Достигнуто\n\nДа.\n",
+                          encoding="utf-8")
+        close.report_filled(report)
+        report.write_bytes("# Сессия\r\n\r\n## Главный инсайт\r\n#656 доехал.\r\n".encode())
+        close.report_filled(report)
+        report.write_text("# Сессия\n\n## Главный инсайт\n\n## Достигнуто\n\nЗапрос #656.\n", encoding="utf-8")
+        with self.assertRaises(proof.ProofError):
+            close.report_filled(report)
+
     def test_published_empty_insight_blocks(self) -> None:
         sha = self.publish(self.reports, self.report, "# Session\n\n## Главный инсайт\n\n## Достигнуто\nDone\n")
         self.sem.write_text(self.sem.read_text().replace(self.report_sha, sha))

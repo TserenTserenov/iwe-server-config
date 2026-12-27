@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/iwe-version.sh — one-line delivery receipt for version-handshake.
 #
-# Prints: IWE release=<sha12> checkout=<ok|stale|unknown> runtime=<ok> memory=<ok>
+# Prints: IWE release=<sha12> checkout=<ok|stale|unknown> memory=<ok|diverged|fatal|no-manifest|unknown>
 # and, when the root scripts lag behind the iwe-local-config main branch known
 # on this host or the last delivery held files back, one more line saying so.
 #
@@ -42,6 +42,7 @@ excluded=""
 if [ -f "$RELEASE_JSON" ]; then
     root_commit=$(json_field root_commit)
     config_revision=$(json_field config_revision)
+    memory_status=$(json_field memory_verify_status)
     # Files the last sync held back behind a failing test: they are older than
     # root_commit, so the receipt names them (iwe-server-config, Ф282 measure 2).
     excluded=$(python3 -c "import json,sys; print(' '.join(json.load(open(sys.argv[1])).get('root_commit_excluded') or []))" \
@@ -49,8 +50,9 @@ if [ -f "$RELEASE_JSON" ]; then
 elif [ "$(git -C "$IWE_ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$IWE_ROOT" && pwd -P)" ]; then
     root_commit=$(git -C "$IWE_ROOT" rev-parse HEAD)
     config_revision="git-checkout"
+    memory_status="unknown"
 else
-    echo "IWE release=unknown checkout=unknown runtime=unknown memory=unknown (no $RELEASE_JSON — Mac host, or server never ran nixos-rebuild)"
+    echo "IWE release=unknown checkout=unknown memory=unknown (no $RELEASE_JSON — Mac host, or server never ran nixos-rebuild)"
     exit 0
 fi
 
@@ -66,15 +68,16 @@ if [ -n "$EXPECTED_ORIGIN_SHA" ] && [ "$root_commit" != "unknown" ]; then
     fi
 fi
 
-# runtime/memory status come from the same activation run that wrote
-# root_commit — if activation completed without iweExtensionsVerify raising
-# (see iwe-extensions-sync.nix), both are ok by construction; the release
-# file wouldn't exist otherwise (verify runs before the file is written).
-echo "IWE release=${root_commit:0:12} checkout=${checkout_status} runtime=ok memory=ok"
+# The memory check of the last activation does not stop it: the receipt is
+# written with "diverged" too (see iwe-extensions-sync.nix).
+echo "IWE release=${root_commit:0:12} checkout=${checkout_status} memory=${memory_status}"
 
 if [ "$checkout_status" = "stale" ]; then
     echo "  ⚠️  Корневые скрипты этого хоста на ${root_commit:0:12}, а основная ветка iwe-local-config на ${EXPECTED_ORIGIN_SHA:0:12}: обработчики закрытия могут оказаться новее охранника."
     echo "  root_commit=${root_commit} expected_origin_sha=${EXPECTED_ORIGIN_SHA} config_revision=${config_revision}" >&2
+fi
+if [ "$memory_status" = "diverged" ]; then
+    echo "  ⚠️  Последняя доставка: память на этом хосте разошлась с общей."
 fi
 if [ -n "$excluded" ]; then
     echo "  ⚠️  Последняя доставка задержала файлы с непрошедшим тестом, они старше ${root_commit:0:12}: ${excluded}"

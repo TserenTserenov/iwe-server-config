@@ -38,14 +38,15 @@ PY
 # Строит изолированный IWE_ROOT с .iwe-runtime/sessions/<name>.open +
 # MC-sessions/<folder>/report.md -- та же пара файлов, которую реальный
 # wp-session-journal-gaps.py читает со своего сканера (parse_semaphore +
-# report_status), только в песочнице, не в боевых данных.
+# report_status), только в песочнице, не в боевых данных. Время открытия --
+# сейчас: сканер видит только последние 7 дней.
 make_sandbox_session() {  # make_sandbox_session <root> <wp> <folder> <has_report:yes|no>
   local root="$1" wp="$2" folder="$3" has_report="$4"
   mkdir -p "$root/.iwe-runtime/sessions" "$root/MC-sessions/$folder"
   cat > "$root/.iwe-runtime/sessions/sem-$(basename "$folder").closed" <<EOF
 wp: $wp
 session_id: $(basename "$folder")
-opened_at: 2026-10-16T07:00:00Z
+opened_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 file: $folder/report.md
 EOF
   [ "$has_report" = "yes" ] && echo "# report" > "$root/MC-sessions/$folder/report.md"
@@ -118,6 +119,41 @@ check "already-confirmed: allows without re-scanning" allow "$(decision_of "$(ru
 P9="$TMP_DIR/p9"; mkdir -p "$P9/.claude/state"
 printf '\xff\xfe\x00invalid utf-8 garbage\x80\x81' > "$P9/t.jsonl"
 check "unreadable transcript: fails open (allows)" allow "$(decision_of "$(run_hook "$P9" "$P9/t.jsonl" sess-9 Edit)")"
+
+# === the pilot's own latest message decides, not other "user" records ===
+# rows: JSON lines appended after the pilot's message (WP-170 Ф22, 27.12.2026)
+ACK='{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"ls"}}]}}'
+RESULT='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"ok"}]}}'
+own_message_case() {  # <n> <want> <description> <pilot text> [extra json row...]
+  local n="$1" want="$2" desc="$3" text="$4" p="$TMP_DIR/own$1"; shift 4
+  mkdir -p "$p/.claude/state"
+  make_sandbox_session "$p" "WP-900" "2026-10/16/wp900-session-a" "yes"
+  write_transcript "$p/t.jsonl" "$text"
+  [ $# -eq 0 ] || printf '%s\n' "$@" >> "$p/t.jsonl"
+  check "$desc" "$want" "$(decision_of "$(run_hook "$p" "$p/t.jsonl" "own-$n" Edit)")"
+}
+own_message_case 1 deny "ответ программы не стирает названный РП" "продолжи РП-900" "$ACK" "$RESULT"
+own_message_case 2 allow "ответ «да» без номера: правило молчит" "продолжи РП-900" "$ACK" "$RESULT" \
+  '{"type":"user","message":{"content":"да"}}'
+own_message_case 3 allow "номер из уведомления фоновой задачи не слово пилота" "сделай без номера" \
+  '{"type":"user","origin":{"kind":"task-notification"},"message":{"content":"готово: РП-900"}}'
+own_message_case 4 allow "номер из сводки сжатия не слово пилота" "сделай без номера" \
+  '{"type":"user","isCompactSummary":true,"message":{"content":"работали над РП-900"}}'
+own_message_case 5 allow "запись помощника не слово пилота" "сделай без номера" \
+  '{"type":"user","isSidechain":true,"message":{"content":"проверь РП-900"}}'
+
+# === reading the report after other tool calls satisfies the gate ===
+P10="$TMP_DIR/p10"; mkdir -p "$P10/.claude/state"
+make_sandbox_session "$P10" "WP-900" "2026-10/16/wp900-session-a" "yes"
+write_transcript "$P10/t.jsonl" "продолжи РП-900" "$P10/MC-sessions/2026-10/16/wp900-session-a/report.md"
+printf '%s\n' "$RESULT" >> "$P10/t.jsonl"
+check "отчёт прочитан, затем ответ программы: allows" allow "$(decision_of "$(run_hook "$P10" "$P10/t.jsonl" sess-10 Edit)")"
+check "и отметка записана" yes "$([ -f "$P10/.claude/state/handoff-confirmed-sess-10-WP-900" ] && echo yes || echo no)"
+
+# === a subagent cannot satisfy the requirement, so it is not asked ===
+check "вызов помощника: allows" allow "$(decision_of "$(
+  printf '{"session_id":"sess-1","agent_id":"a1","transcript_path":"%s","tool_name":"Edit","tool_input":{"file_path":"/tmp/x.md"}}' "$P1/t.jsonl" |
+    CLAUDE_PROJECT_DIR="$P1" IWE_ROOT="$P1" IWE_SCRIPTS="$HOME/IWE/scripts" IWE_SESSIONS_ROOT="$P1/MC-sessions" bash "$HOOK")")"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

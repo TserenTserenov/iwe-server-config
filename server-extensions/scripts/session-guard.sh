@@ -17436,22 +17436,33 @@ if [ "$CMD" = "note-commit" ]; then
   if [ "$FORGET_UNPROVABLE_FLAG" = "1" ]; then
     # Batch sibling of --forget below: scans every existing commit claim
     # instead of one named by the caller, reusing the same per-claim proof
-    # check (same accepted limitation -- a transient fetch/network failure
-    # folds into "unprovable" the same way a genuinely unpublished claim
-    # does, see the --forget comment further down). Printing the list before
+    # check. A claim whose server could not be asked (rc 3) is kept and named:
+    # offline, every claim of the session would otherwise go at once. Printing the list before
     # removal is the safeguard a wider blast radius needs (peer-session
     # consensus, kimi+codex, 2026-10-22, РП-484 Ф198-А).
     [ -z "$COMMIT_SHA" ] \
       || fail "note-commit --forget-unprovable: позиционный <sha> не принимается — команда сама находит заявки без доказательства" 1
     NC_ALL_CLAIMS=$(sed -n 's/^commit: //p' "$SEM_FILE")
     NC_UNPROVABLE=()
+    NC_UNCHECKED=()
     if [ -n "$NC_ALL_CLAIMS" ]; then
       while IFS= read -r nc_claim; do
         [ -n "$nc_claim" ] || continue
         nc_others=$(printf '%s\n' "$NC_ALL_CLAIMS" | { grep -vxF "$nc_claim" || true; } | jq -R . | jq -s -c .)
-        _claimed_commits_have_publish_proof "$SEM_FILE" "$nc_others" >/dev/null 2>&1 \
-          || NC_UNPROVABLE+=("$nc_claim")
+        nc_rc=0
+        _claimed_commits_have_publish_proof "$SEM_FILE" "$nc_others" >/dev/null 2>&1 || nc_rc=$?
+        case "$nc_rc" in
+          0) ;;
+          3) NC_UNCHECKED+=("$nc_claim") ;;
+          *) NC_UNPROVABLE+=("$nc_claim") ;;
+        esac
       done <<<"$NC_ALL_CLAIMS"
+    fi
+    if [ "${#NC_UNCHECKED[@]}" -gt 0 ]; then
+      echo "note-commit --forget-unprovable: сервер не ответил, публикация не проверена, заявки оставлены:" >&2
+      printf '  commit: %s\n' "${NC_UNCHECKED[@]}" >&2
+      [ "${#NC_UNPROVABLE[@]}" -gt 0 ] \
+        || fail "note-commit --forget-unprovable: ничего не снято; повтори, когда сервер доступен" 1
     fi
     if [ "${#NC_UNPROVABLE[@]}" -eq 0 ]; then
       echo "note-commit --forget-unprovable: все заявки имеют доказательство публикации — ничего не снято"
@@ -17771,11 +17782,9 @@ PY
   if [ "$FORGET_FLAG" = "1" ]; then
     # Only the target claim must lack independent publish proof: exclude
     # every OTHER raw claim so the shared proof-checker verifies just this
-    # one. exit 0 (proof found) -> refuse; exit 1 (no proof, or any other
-    # check failure) -> proceed. That second case folds two different
-    # meanings into one code (Ф209 "Осталое": no `unknown` status exists yet
-    # to tell "not published" from "could not verify") -- known, accepted,
-    # same limitation close --abandon-prepared already lives with.
+    # one. exit 0 (proof found) -> refuse; exit 3 (the server could not be
+    # asked) -> refuse too, "could not verify" is not "not published"; exit 1
+    # (no proof, unreadable commit or unknown repo) -> proceed.
     # grep -v exits 1 (not an error here) when the target is the only claim --
     # nothing left to exclude is a valid, expected case under set -e, not a
     # failure to mask with it (live, found running this script's own test).
@@ -17788,8 +17797,12 @@ PY
     # A published claim stays unremovable unless the commit is provably not this
     # session's work (WP-484 F257): note-commit after a refused commit once
     # claimed a foreign HEAD, and that claim blocked the close for good.
-    if _claimed_commits_have_publish_proof "$SEM_FILE" "$NC_FORGET_OTHER_CLAIMS" >/dev/null 2>&1 \
+    NC_PROOF_RC=0
+    _claimed_commits_have_publish_proof "$SEM_FILE" "$NC_FORGET_OTHER_CLAIMS" >/dev/null 2>&1 || NC_PROOF_RC=$?
+    if { [ "$NC_PROOF_RC" -eq 0 ] || [ "$NC_PROOF_RC" -eq 3 ]; } \
        && ! _commit_is_foreign_to_session "$SEM_FILE" "$NC_REPO_DIR" "$NC_FULL_SHA"; then
+      [ "$NC_PROOF_RC" -eq 0 ] \
+        || fail "note-commit --forget: сервер не ответил, публикация '$NC_ENTRY' не проверена; заявка не снята, повтори, когда сервер доступен" 1
       fail "note-commit --forget: '$NC_ENTRY' уже имеет независимое доказательство публикации; снятие запрещено" 1
     fi
     python3 - "$SEM_FILE" "$NC_REPO_NAME" "$NC_FULL_SHA" "$NC_STATE" <<'PY' || exit $?

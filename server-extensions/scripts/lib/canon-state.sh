@@ -16,6 +16,8 @@
 # не новый), и разбивку путей на классы:
 #   mirror     — содержимое побайтно равно origin (зеркало/фантом, ничего не
 #                потеряется)
+#   letters    — ящик РП (inbox/WP-*/INBOX.md), отличается от origin: в нём могут
+#                быть письма, которых нет на сервере, терять их нельзя
 #   automation — путь в allowlist известной прямой автоматики
 #                (scripts/automation-contract.conf), содержимое отличается от
 #                origin, но это не чья-то ручная работа
@@ -38,7 +40,7 @@ canon_state_owner() {
   awk -F'\t' -v r="$repo" '$1 == r { print $2; found=1; exit } END { if (!found) print "неизвестен" }' "$OWNERS_CONF"
 }
 
-# canon_state_path_class <path> <automation_contract_file> -- "mirror" | "queue" | "automation" | "real"
+# canon_state_path_class <path> <automation_contract_file> -- "mirror" | "queue" | "letters" | "automation" | "real"
 # Решение в этом порядке: сперва содержимое (мирор побеждает список путей —
 # если файл реально равен origin, не важно, кто его туда положил), потом
 # известный формат служебной очереди раннера (session-guard.sh, паттерн
@@ -61,6 +63,8 @@ canon_state_path_class() {
 
   case "$path" in
     inbox/agent/tasks/RUN-*.md) echo "queue"; return 0 ;;
+    # Before the allowlist: its inbox/WP-*/*.md also covers the mailboxes.
+    inbox/WP-*/INBOX.md) echo "letters"; return 0 ;;
   esac
 
   if [ -r "$contract_file" ]; then
@@ -105,13 +109,14 @@ canon_state() {
   fi
 
   local contract_file="$SCRIPT_DIR/../automation-contract.conf"
-  local mirror=0 queue=0 automation=0 real=0 real_paths=()
+  local mirror=0 queue=0 letters=0 automation=0 real=0 real_paths=()
   local path
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     case "$(canon_state_path_class "$path" "$remote_ref" "$contract_file")" in
       mirror) mirror=$((mirror + 1)) ;;
       queue) queue=$((queue + 1)) ;;
+      letters) letters=$((letters + 1)) ;;
       automation) automation=$((automation + 1)) ;;
       real) real=$((real + 1)); real_paths+=("$path") ;;
     esac
@@ -123,7 +128,7 @@ canon_state() {
     } | sort -u
   )
 
-  local total=$((mirror + queue + automation + real))
+  local total=$((mirror + queue + letters + automation + real))
   local owner; owner=$(canon_state_owner "$repo_name")
 
   cat <<EOF
@@ -136,6 +141,7 @@ owner: $owner
 paths_total: $total
 paths_mirror: $mirror
 paths_queue: $queue
+paths_letters: $letters
 paths_automation: $automation
 paths_real: $real
 real_paths: ${real_paths[*]:-}
@@ -143,9 +149,9 @@ EOF
 
   local human
   if [ "$incident_id" = "none" ]; then
-    human="${host}/${repo_name}: $total путей, застой не хронический (моложе порога), настоящей незакоммиченной работы похоже $real"
+    human="${host}/${repo_name}: $total путей, застой не хронический (моложе порога), ящиков РП с письмами, которых может не быть на сервере, $letters, настоящей незакоммиченной работы похоже $real"
   else
-    human="${host}/${repo_name}: известный инцидент ($age_h ч, владелец $owner) — $total путей (из них $mirror зеркал/фантомов, $queue служебных карточек очереди, $automation от других автоматизаций, $real похожи на настоящую работу)"
+    human="${host}/${repo_name}: известный инцидент ($age_h ч, владелец $owner) — $total путей (из них $mirror зеркал/фантомов, $queue служебных карточек очереди, $letters ящиков РП с письмами, которых может не быть на сервере, $automation от других автоматизаций, $real похожи на настоящую работу)"
   fi
   echo "CANON_STATE_HUMAN: $human"
 }

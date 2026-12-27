@@ -27,6 +27,14 @@ def make_repo(tmp: Path, name: str) -> tuple[Path, str]:
     return repo, sha
 
 
+def publish(repo: Path, refspec: str = "HEAD:refs/heads/main") -> None:
+    origin = repo.with_name(repo.name + "-origin.git")
+    if not origin.exists():
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", refspec], check=True)
+
+
 def iso_hours_ago(hours: float) -> str:
     when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -36,6 +44,7 @@ class TestClassify(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.repo, self.real_sha = make_repo(self.tmp, "myrepo")
+        publish(self.repo)
         self.repo_map = {"myrepo": [self.repo]}
 
     def write_semaphore(self, name: str, body: str) -> Path:
@@ -131,11 +140,63 @@ class TestClassify(unittest.TestCase):
         # (not the first one find_repo_map happens to record) must still
         # resolve as found, not "missing" because only the first was checked.
         other_repo, other_sha = make_repo(self.tmp, "collider-real")
+        publish(other_repo)
         colliding_map = {"shared-name": [self.tmp / "no-such-path", other_repo]}
         self.assertEqual(
             classify_mod.commit_exists(colliding_map, "shared-name", other_sha),
             "found",
         )
+
+    def commit(self, text: str) -> str:
+        (self.repo / "f.txt").write_text(text)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qam", text], check=True)
+        return subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def classify_commit(self, sha: str, repo_map=None) -> dict:
+        sem = classify_mod.parse_semaphore(self.write_semaphore(
+            "n.open",
+            f"---\nwp: WP-9\ncreated_at: {iso_hours_ago(72)}\n---\ncommit: myrepo {sha}\n",
+        ))
+        return classify_mod.classify(sem, repo_map or self.repo_map)
+
+    def test_unpushed_commit_is_not_published(self):
+        result = self.classify_commit(self.commit("never pushed"))
+        self.assertEqual(result["class"], "needs-review")
+        self.assertIn("1 of them are only on this machine", result["reason"])
+
+    def test_commit_on_a_side_branch_of_the_server_is_published(self):
+        sha = self.commit("feature")
+        publish(self.repo, "HEAD:refs/heads/feature")
+        self.assertEqual(self.classify_commit(sha)["class"], "A")
+
+    def test_commit_rebased_on_publish_is_published(self):
+        base = self.real_sha
+        sha = self.commit("mine")
+        git = ["git", "-C", str(self.repo)]
+        subprocess.run([*git, "checkout", "-q", "-b", "server", base], check=True)
+        (self.repo / "other.txt").write_text("someone else")
+        subprocess.run([*git, "add", "other.txt"], check=True)
+        subprocess.run([*git, "commit", "-qm", "theirs"], check=True)
+        subprocess.run([*git, "cherry-pick", sha], check=True, capture_output=True)
+        publish(self.repo, "HEAD:refs/heads/main")
+        subprocess.run([*git, "fetch", "-q", "origin"], check=True)
+        self.assertEqual(self.classify_commit(sha)["class"], "A")
+
+    def test_repo_without_a_remote_needs_review(self):
+        repo, sha = make_repo(self.tmp, "no-remote")
+        self.assertEqual(self.classify_commit(sha, {"myrepo": [repo]})["class"], "needs-review")
+
+    def test_unreachable_server_does_not_change_the_answer(self):
+        (self.tmp / "myrepo-origin.git").rename(self.tmp / "gone.git")
+        self.assertEqual(self.classify_commit(self.real_sha)["class"], "A")
+
+    def test_unpushed_copy_does_not_hide_a_published_one(self):
+        clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "remote", "remove", "origin"], check=True)
+        self.assertEqual(
+            self.classify_commit(self.real_sha, {"myrepo": [clone, self.repo]})["class"], "A")
 
 
 class TestFindRepoMap(unittest.TestCase):

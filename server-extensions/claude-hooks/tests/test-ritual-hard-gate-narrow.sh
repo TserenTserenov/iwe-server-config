@@ -198,7 +198,7 @@ check "ritual-checked marker (Stop hook's, absent status) does not disarm this g
 # === cold-review Critical #2 regression: a transcript that raises on read
 # (invalid UTF-8, not just a malformed JSON line -- read_transcript()
 # already tolerates those per-line) must fail OPEN (allow), not deny, in
-# BOTH ritual_prompt_names_wp and ritual_block_present_now. ===
+# both the WP lookup and ritual_block_present_now. ===
 P6="$TMP_DIR/p6"; mkdir -p "$P6/.claude/state"
 printf '\xff\xfe\x00invalid utf-8 garbage\x80\x81' > "$P6/t.jsonl"
 check "unreadable transcript: allows (fails open, not closed)" allow \

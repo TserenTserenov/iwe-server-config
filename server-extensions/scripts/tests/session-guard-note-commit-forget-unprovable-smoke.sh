@@ -8,8 +8,7 @@
 # и снимает их одним атомарным проходом, вместо цикла "forget по одному"
 # (живой инцидент 16.10, РП-562: 9 ручных вызовов за 3 сессии). Та же
 # per-claim проверка (_claimed_commits_have_publish_proof), что у одиночного
-# --forget -- тот же принятый предел (сетевой сбой фолда в "unprovable", как
-# и настоящее "не опубликовано", Ф209). Митигация шире охвата: список целей
+# --forget: сервер не ответил -- заявка остаётся и названа. Митигация шире охвата: список целей
 # печатается в stderr ДО снятия, не после.
 set -uo pipefail
 
@@ -114,6 +113,29 @@ OUT=$(guard note-commit --forget-unprovable --repo work-repo --agent fixture --s
 check "no unprovable claims left: exit 0" "0" "$RC"
 check "no unprovable claims left: no-op message" "1" "$(grep -c "ничего не снято" <<<"$OUT")"
 check "published claim still kept after no-op" "1" "$(claims "$SHA_PUBLISHED")"
+
+# --- one server is down: its claim stays and is named, the provable stray goes -
+DOWN="$TEST_ROOT/down-repo"
+git clone -q "$ORIGIN" "$DOWN" -b main
+git -C "$DOWN" config user.email test@test.local
+git -C "$DOWN" config user.name test
+echo down > "$DOWN/down.txt"
+git -C "$DOWN" add down.txt
+git -C "$DOWN" commit -q -m down
+SHA_DOWN=$(git -C "$DOWN" rev-parse HEAD)
+git -C "$DOWN" remote set-url origin "$TEST_ROOT/no-such-origin"
+guard note-commit "$SHA_DOWN" --repo down-repo --agent fixture --slug forget-unprovable >/dev/null 2>&1
+guard note-commit "$SHA_STRAY_ONE" --repo work-repo --agent fixture --slug forget-unprovable >/dev/null 2>&1
+down_claims() { grep -cxF "commit: down-repo $SHA_DOWN - -" "$SEM" || true; }
+check "down-repo claim recorded" "1" "$(down_claims)"
+OUT=$(guard note-commit --forget-unprovable --repo work-repo --agent fixture --slug forget-unprovable 2>&1); RC=$?
+check "mixed: succeeds" "0" "$RC"
+check "mixed: stray claim removed" "0" "$(claims "$SHA_STRAY_ONE")"
+check "mixed: unchecked claim kept" "1" "$(down_claims)"
+check "mixed: unchecked claim named" "1" "$(grep -c "^  commit: down-repo $SHA_DOWN" <<<"$OUT")"
+OUT=$(guard note-commit --forget-unprovable --repo work-repo --agent fixture --slug forget-unprovable 2>&1); RC=$?
+check "only unchecked claims left: non-zero" "1" "$RC"
+check "only unchecked claims left: kept" "1" "$(down_claims)"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

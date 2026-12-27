@@ -18,8 +18,11 @@
 #     не спроектирован allowlist -- тот же компромисс, которым объясняет
 #     свою узость сам ritual-hard-gate.sh.
 #   - Срабатывает ТОЛЬКО когда ПОСЛЕДНЕЕ сообщение пилота явно называет
-#     WP-NNN/РП-NNN -- та же узость, тот же resolved-номер, что и
-#     ritual_prompt_names_wp (зачем дублировать: см. ritual-detect.sh).
+#     WP-NNN/РП-NNN -- сообщение, набранное им самим, не ответ программы и не
+#     уведомление (см. ritual_prompt_wp_number в ritual-detect.sh).
+#   - Вызовы помощников (agent_id) не проверяются: журнал в их вызове
+#     принадлежит основной беседе, и собственное чтение отчёта помощником
+#     там не видно, требование стало бы невыполнимым.
 #   - Сканер (wp-session-journal-gaps.py) запускается этим ХУКОМ напрямую,
 #     не разбором, вызвал ли его агент сам -- факт вычисляется, не
 #     угадывается по тексту транскрипта.
@@ -53,6 +56,7 @@ case "$TOOL_NAME" in
   Write|Edit|MultiEdit) ;;
   *) exit 0 ;;
 esac
+[ -z "$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null)" ] || exit 0
 
 SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
