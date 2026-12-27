@@ -307,6 +307,7 @@ python3 ${GOV_REPO_ROOT:?}/scripts/day-close-weekstate-fill.py \
 `bash ~/IWE/scripts/day-close-step-log.sh start 3`
 
 - **DayPlan сегодняшнего дня** → `DC_CONTEXT=$(bash "$HOME/IWE/.iwe-runtime/day-close-interactive.sh" --context '<токен из шага 0.5>') || exit 1; eval "$DC_CONTEXT"; git -C "${GOV_REPO_ROOT:?}" mv "current/DayPlan $IWE_CLOSE_DATE.md" archive/day-plans/`. Если есть DayPlan'ы прошлых дней в `current/` (накопленный мусор) — заархивировать их тоже одной командой.
+- **Плана сегодня не было** (нет ни в `current/`, ни в `archive/day-plans/`; РП-484 Ф305) → `DC_CONTEXT=$(bash "$HOME/IWE/.iwe-runtime/day-close-interactive.sh" --context '<токен из шага 0.5>') || exit 1; eval "$DC_CONTEXT"; bash "${GOV_REPO_ROOT:?}/scripts/day-close-no-plan.sh" "$GOV_REPO_ROOT" "$IWE_CLOSE_DATE"`. Программа создаёт в архиве файл с пометкой `plan_kind: no-plan` и печатает его путь: без него следующий день не откроется. Включить этот путь в `DC_FILES` (15а–15в), «Итоги дня» на шаге 14а писать в него же. Пустой вывод при коде 0 — файл не нужен (день стратегирования, план уже в архиве) или рано: дата закрытия — сегодня, а утро ещё не прошло (закрытие после полуночи; причина в stderr, дату закрытия проверить).
 
 - **Done WP context files (WP-530 "Осталось после Ф9", 19.08 peer-session с Codex).** Голый `mv` обходил `wp-context-guarded-edit` (защиту от гонки, поставленную 17.08) — параллельная сессия, тронувшая тот же файл между чтением статуса и переносом, теряла свою правку молча. Для каждой реально существующей папки `inbox/WP-{N}/WP-{N}.md`, у которой `status: done` находится именно в первом YAML frontmatter-блоке файла (не в тексте карточки — иначе ложные совпадения на цитаты статуса), вызвать:
   ```bash
@@ -721,7 +722,7 @@ python3 $HOME/IWE/.claude/scripts/rule-classifier.py
 - [ ] **Трёхточечная синхронизация (поручение пилота 21.08):** Мак ↔ цех (tsekh-1) ↔ GitHub синхронизированы, за исключением работающих сейчас сессий. Проверка: `git -C ~/IWE/DS-my-strategy status -sb` (без ahead/behind) + `bash ~/IWE/DS-my-strategy/scripts/tsekh1-git-sync.sh --dry-run` (только читает: печатает последнее известное отставание и что синк сделал бы; ключа `--status` у скрипта нет — РП-484 И-21). На Цехе без Мака проверяются две точки (Цех ↔ GitHub); синхронность Мака отметить «не проверено с Цеха», это не провал пункта. «Deferred из-за живого семафора» — норма, если семафор свежий и сессия реально работает; протухший семафор при запушенном отчёте (отчёт есть, close не вызван) — аномалия: закрыть семафор до завершения Day Close. Молчащий сторож (machine/state/supervisor-*.json старше суток) — тоже аномалия, записать в «Требует внимания».
 - [ ] Linear sync: статусы соответствуют git. Пост-sync чек: кол-во active РП в REGISTRY = кол-во active issues в Linear
 - [ ] Repo CLAUDE.md: feat-коммиты → новые правила?
-- [ ] DayPlan сегодня → `archive/day-plans/` (старые DayPlan'ы в `current/` тоже)
+- [ ] DayPlan сегодня → `archive/day-plans/` (старые DayPlan'ы в `current/` тоже); плана не было в обычный день → там файл с `plan_kind: no-plan`
 - [ ] WP context: done → `mv inbox/ → archive/wp-contexts/`
 - [ ] Lesson Hygiene: новые уроки — файл + указатель в «Индексе», подзаголовка со словом «HOT» в «Индексе» нет
 - [ ] Draft-list: Pack обогащён → кандидат записан в draft-list.md?

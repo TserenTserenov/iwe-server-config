@@ -320,4 +320,7 @@ check "нет проверяющего скрипта: просьба не по�
 # 0.43.2 rc.1 finding N11: the exit code argument of die() leaked into the message ("…см. выше) 1").
 check "текст отказа не кончается кодом возврата" "no" "$([[ "$(printf '%s\n' "$err" | tail -1)" == *") 1" ]] && echo yes || echo no)"
 
+# Write commands never leave an entry in the frozen shared checkout (WP-545 Ф41).
+bash "$(dirname "$SCRIPT")/tests/wp-inbox-frozen-checkout-smoke.sh" || fail=1
+
 exit "$fail"

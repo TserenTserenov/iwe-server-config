@@ -45,6 +45,10 @@
 #                                              archive a WP while this finds any). Exit 0 none · 1 found ·
 #                                              2 unreadable input or an entry header it cannot parse.
 # Common flag: --repo DIR (default $IWE_WORKSPACE/$IWE_GOVERNANCE_REPO).
+# Write commands (add, mark, resolve) without --repo take $IWE_GOVERNANCE_REPO_PATH, then the
+# governance worktree the caller stands in, then the default. They refuse to write into the frozen
+# shared checkout (exit 1; on macOS only a warning): nobody publishes from it, so the entry never
+# reaches its addressee and stops the sync of that checkout (WP-545 Ф41).
 # Read commands (list, count, digest, pending) also take --rev REF: read the
 # mailbox as committed at REF (e.g. origin/main after a fetch) instead of the
 # working tree, which lags behind origin while the canonical checkout is frozen.
@@ -121,7 +125,8 @@ shift
 to="" wp="" from="" pointer="" summary="" id="" by="" rev="" all=0 delivery_id="" max_id="" max_id_set=0
 critical="" critical_set=0
 ask="" ask_set=0
-repo="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}"
+shared_repo="${IWE_WORKSPACE:-$HOME/IWE}/${IWE_GOVERNANCE_REPO:-DS-strategy}"
+repo=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --to) to="${2:-}"; shift 2 ;;
@@ -134,13 +139,71 @@ while [[ $# -gt 0 ]]; do
     --delivery-id) delivery_id="${2:-}"; shift 2 ;;
     --critical) critical="${2:-}"; critical_set=1; shift 2 ;;
     --ask) ask="${2:-}"; ask_set=1; shift 2 ;;
-    --repo) repo="${2:-}"; shift 2 ;;
+    --repo) repo="${2:-}"; [[ -n "$repo" ]] || die "--repo требует путь"; shift 2 ;;
     --rev) rev="${2:-}"; shift 2 ;;
     --all) all=1; shift ;;
     --max-id) max_id="${2:-}"; max_id_set=1; shift 2 ;;
     *) die "неизвестный флаг: $1" ;;
   esac
 done
+
+# The governance worktree the caller stands in (same repository as the shared checkout), or nothing.
+caller_worktree() {
+  local top common shared_common
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  shared_common=$(git -C "$shared_repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  [[ "$common" != "$shared_common" ]] || echo "$top"
+}
+
+# 0 = the mailboxes of $repo physically lie in the frozen shared checkout. The place decides, not the
+# path or the environment: an inherited GIT_DIR, a symlinked inbox or a missing IWE_GOVERNANCE_REPO must
+# not open the door. Only an empty IWE_FROZEN_CANONICAL_PATH lifts the freeze, as in session-guard.sh.
+# An install without the predicate file has no such checkout.
+is_frozen_checkout() (
+  lib="$(dirname "${BASH_SOURCE[0]}")/lib/sync-owned-canon.sh"
+  [[ -n "${IWE_FROZEN_CANONICAL_PATH-frozen}" && -f "$lib" ]] || exit 1
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR CDPATH
+  # shellcheck source=lib/sync-owned-canon.sh
+  . "$lib"
+  top=$(cd -P -- "$repo/inbox" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || exit 1
+  sync_owned_canon "$top"
+)
+
+# Governance worktree of the calling session, only when exactly one open session names it.
+session_worktree() {
+  local id="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}" found
+  [[ -n "$id" ]] || return 0
+  found=$(grep -lxF "harness_session_id: $id" "${IWE_WORKSPACE:-$HOME/IWE}"/.iwe-runtime/sessions/*.open 2>/dev/null \
+    | while IFS= read -r sem; do sed -n 's/^governance_worktree: //p' "$sem"; done | sort -u) || return 0
+  [[ -d "$found" ]] && echo "$found"
+  return 0
+}
+
+refuse_frozen_checkout() {
+  local hint
+  if [[ "$(uname -s)" == Darwin ]]; then
+    echo "wp-inbox: предупреждение: запись идёт в общую копию $repo; без публикации она не дойдёт до получателя. Лучше --repo <рабочая копия сессии>" >&2
+    return 0
+  fi
+  hint=$(session_worktree)
+  echo "wp-inbox: запись в общую копию $repo не сделана: оттуда её никто не публикует, до получателя она не дойдёт и остановит синхронизацию." >&2
+  if [[ -n "$hint" ]]; then
+    echo "   Повторите с --repo $(printf '%q' "$hint") (рабочая копия вашей сессии) и опубликуйте коммит." >&2
+  else
+    echo "   Повторите с --repo <рабочая копия сессии> и опубликуйте коммит. Копии нет: session-guard.sh open --isolate --wp WP-N --agent <агент> --task \"…\"." >&2
+  fi
+  exit 1
+}
+
+case "$cmd" in
+  add|mark|resolve)
+    [[ -n "$repo" ]] || repo="${IWE_GOVERNANCE_REPO_PATH:-$(caller_worktree)}"
+    [[ -n "$repo" ]] || repo="$shared_repo"
+    if is_frozen_checkout; then refuse_frozen_checkout; fi
+    ;;
+  *) [[ -n "$repo" ]] || repo="$shared_repo" ;;
+esac
 
 if [[ -n "$rev" ]]; then
   case "$cmd" in
@@ -287,6 +350,11 @@ folder=$(resolve_inbox_folder "$n")
 dir="$repo/inbox/$folder"
 card="$dir/$folder.md"
 box="$dir/INBOX.md"
+case "$cmd" in
+  add|mark|resolve)
+    # A link leads the entry into another checkout, past the check of the frozen one.
+    if [[ -L "$dir" || -L "$box" ]]; then die "ящик РП-$n в $repo — ссылка на другое место: запись не сделана" 1; fi ;;
+esac
 
 case "$cmd" in
   add)

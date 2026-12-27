@@ -8,7 +8,12 @@ outcome back from a closed list:
 
 Usage:
   postman.py deliver --to NAME --from FROM --pointer POINTER --summary SUMMARY
-                     [--delivery-id ID] [--critical WHY]
+                     [--delivery-id ID] [--critical WHY] [--repo DIR]
+
+--repo names the governance working copy the entry is written to; without it
+wp-inbox.sh picks the worktree the caller stands in. The frozen shared checkout is
+refused («отвергнуто»): «доставлено» there would be untrue (WP-545 F41). The sender's
+session still has to commit and publish the entry.
 
 --critical marks the entry urgent for the addressee's ongoing work (WP-561
 F103, pilot decision 06.12): it stops a running session of that WP until
@@ -63,6 +68,8 @@ def deliver_wp_inbox(command: list[str], parcel: dict) -> dict:
                      "--summary", parcel["summary"], "--delivery-id", parcel["delivery_id"]]
     if parcel.get("critical"):
         cmd += ["--critical", parcel["critical"]]
+    if parcel.get("repo"):
+        cmd += ["--repo", parcel["repo"]]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         out, err = proc.communicate(timeout=EXECUTOR_TIMEOUT_S)
@@ -77,16 +84,18 @@ def deliver_wp_inbox(command: list[str], parcel: dict) -> dict:
         return {"outcome": UNKNOWN, "reason": f"программа ящиков не ответила за {EXECUTOR_TIMEOUT_S} с; повтор с тем же идентификатором безопасен"}
     out, err = out.strip(), err.strip()
     if proc.returncode == 0:
-        m = re.match(r"^И-(\d+) (уже )?записана", out)
+        m = re.match(r"^И-(\d+) (уже )?записана(?: \(доставка [^)]*\))? в (.+)", out)
         if not m:
             return {"outcome": UNKNOWN, "reason": f"непонятный ответ программы ящиков: {out!r}"}
-        return {"outcome": DELIVERED, "reason": "", "entry": f"И-{m.group(1)}", "duplicate": bool(m.group(2))}
+        # The address book names the mailbox of the default checkout; the executor says where the entry went.
+        return {"outcome": DELIVERED, "reason": "", "entry": f"И-{m.group(1)}", "duplicate": bool(m.group(2)),
+                "address": m.group(3)}
     # wp-inbox.sh shares exit 1 between «busy» and «no card»; its messages tell them apart.
     if proc.returncode == 1 and "занят" in err:
         return {"outcome": TEMPORARY, "reason": err}
     if proc.returncode == 1 and "нет карточки" in err:
         return {"outcome": REJECTED, "reason": "адресат закрылся до доставки: " + err}
-    if proc.returncode == 2:
+    if proc.returncode == 2 or "запись в общую копию" in err or "ссылка на другое место" in err:
         return {"outcome": REJECTED, "reason": err}
     return {"outcome": UNKNOWN, "reason": f"код {proc.returncode}: {err}"}
 
@@ -133,7 +142,7 @@ def run(a) -> int:
                        "reason": "адресная книга неверна: " + "; ".join(problems)}, 2)
     parcel = {"to": a.to, "from": a.sender, "pointer": a.pointer, "summary": a.summary,
               "delivery_id": a.delivery_id or derive_delivery_id(a.to, a.sender, a.pointer, a.summary),
-              "critical": a.critical}
+              "critical": a.critical, "repo": a.repo}
     result = deliver(book, rows, parcel)
     return report(result, EXIT_CODES.get(result["outcome"], 1))
 
@@ -147,6 +156,7 @@ def main() -> int:
     ap.add_argument("--summary", required=True)
     ap.add_argument("--delivery-id")
     ap.add_argument("--critical", help="why the entry is urgent for the addressee's ongoing work")
+    ap.add_argument("--repo", help="governance working copy to write the entry to")
     ap.add_argument("--book", type=Path)
     ap.add_argument("--params", type=Path)
     a = ap.parse_args()

@@ -103,7 +103,16 @@ with tempfile.TemporaryDirectory() as ws:
     rc, out, err = deliver("WP-7", "--critical", "   ", summary="срочная без причины")
     expect("urgent without a reason rejected", rc == 1 and out.get("outcome") == "отвергнуто", f"{rc} {out} {err}")
 
+    # 10. A mailbox that is a symlink: the refusal is final, the link target stays untouched.
+    target = Path(ws) / "elsewhere.md"
+    box.rename(target)
+    box.symlink_to(target)
+    before = target.read_text(encoding="utf-8")
+    rc, out, err = deliver("WP-7", summary="по ссылке")
+    expect("symlinked box rejected", rc == 1 and out.get("outcome") == "отвергнуто", f"{rc} {out} {err}")
+    expect("symlinked box: target unchanged", target.read_text(encoding="utf-8") == before)
+
 if failures:
     print("\n".join(failures), file=sys.stderr)
     sys.exit(1)
-print("postman: все проверки прошли (9 групп)")
+print("postman: все проверки прошли (10 групп)")

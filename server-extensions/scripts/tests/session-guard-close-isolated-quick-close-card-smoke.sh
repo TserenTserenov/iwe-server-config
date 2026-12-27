@@ -50,13 +50,13 @@ cat > "$REPO/scripts/process-runner.py" <<'EOF'
 import json, os, pathlib, sys
 autocommit = os.environ.get("IWE_CARD_AUTOCOMMIT", "1")
 args = sys.argv[1:]
+log = os.environ.get("IWE_TEST_RUNNER_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(f"{os.getcwd()}\tautocommit={autocommit}\t{' '.join(args)}\n")
 if args[:1] == ["cancel-session"] and len(args) >= 3:
     owner = args[2]
     excluded = {args[i + 1] for i, arg in enumerate(args) if arg == "--exclude" and i + 1 < len(args)}
-    log = os.environ.get("IWE_TEST_RUNNER_LOG")
-    if log:
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(f"{os.getcwd()}\tautocommit={autocommit}\t{' '.join(args)}\n")
     cancelled = []
     for card in pathlib.Path("inbox/agent/tasks").glob("RUN-*.md"):
         text = card.read_text(encoding="utf-8")
@@ -497,6 +497,41 @@ grep -q '^status: cancelled$' "$PARKED_ARCHIVE/$PARKED_CARD" 2>/dev/null \
 grep -q "^${PARKED_WORKTREE}	autocommit=0	cancel-session quick-close cancel-parked-session --exclude quick-close-cancel-parked$" "$RUNNER_LOG" \
   || { echo "FAIL: copy sweep ran outside the copy, with autocommit, or without excluding the completed run" >&2; cat "$RUNNER_LOG" >&2; exit 1; }
 echo "PASS: close cancels the session's parked run in the copy and archives it"
+
+# WP-484 Ф346: a forced close accepts a waiting card and removes the copy with
+# it. `cancel` looks for the card in the canonical folder and never finds it, so
+# the run stayed "waiting" for good; the close must name its receipt and retire.
+prepare_isolated_session forced-waiting forced-waiting-session
+FORCED_WORKTREE="$CASE_WORKTREE"
+FORCED_CARD_NAME="RUN-quick-close-forced-waiting.md"
+git -C "$FORCED_WORKTREE" rm -q --cached "inbox/agent/tasks/$FORCED_CARD_NAME"
+git -C "$FORCED_WORKTREE" commit -qm "waiting card is not committed in production"
+cat > "$FORCED_WORKTREE/inbox/agent/tasks/$FORCED_CARD_NAME" <<'EOF'
+---
+process_id: quick-close
+run_id: quick-close-forced-waiting
+requested_slug: forced-waiting
+status: waiting
+current_step: blocked-witness-unavailable
+owner_session_id: forced-waiting-session
+results:
+  gather-session-facts:
+    wp: WP-484
+    commit_needed: false
+---
+EOF
+: > "$RUNNER_LOG"
+IWE_TEST_RUNNER_LOG="$RUNNER_LOG" /bin/bash "$GUARD" close --wp WP-484 --slug forced-waiting --agent fixture \
+  --force-no-reflection "fixture" > "$TEST_ROOT/forced.log" 2>&1 \
+  || { echo "FAIL: forced close refused a waiting card with nothing to commit" >&2; cat "$TEST_ROOT/forced.log" >&2; exit 1; }
+[ ! -e "$FORCED_WORKTREE" ] && [ -f "$CASE_SEM.closed" ] \
+  || { echo "FAIL: forced-waiting case did not close and remove the isolated worktree" >&2; exit 1; }
+grep -q "^${REPO}	autocommit=1	retire-abandoned quick-close-forced-waiting --closed-session forced-waiting-session --actor session-guard " "$RUNNER_LOG" \
+  || { echo "FAIL: the accepted run of a removed copy was not retired against its receipt" >&2; cat "$RUNNER_LOG" >&2; exit 1; }
+if grep -q '	cancel quick-close-forced-waiting$' "$RUNNER_LOG"; then
+  echo "FAIL: close still looks for the accepted card in the canonical folder" >&2; exit 1
+fi
+echo "PASS: forced close retires the accepted waiting run of the removed copy"
 
 # The runner writes each cancelled card as it goes: if it dies (timeout, error)
 # after a write, it reports nothing, and a retry no longer sees the card as
