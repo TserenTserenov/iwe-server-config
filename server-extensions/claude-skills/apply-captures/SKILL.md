@@ -97,11 +97,14 @@ decision_source: pilot   # ОБЯЗАТЕЛЬНО — единственное �
 # --- при accept ---
 edits_needed: no        # yes | no
 target_path: PACK-digital-platform/pack/.../02-domain-entities/DP.D.NNN.md
-# --- при reject ---
-reason: "дубликат PD.METHOD.006"
-pattern: "проверять существующие METHOD перед предложением нового"
+# --- при reject --- (свободный текст — только блочным скаляром `|`, см. Шаг 6)
+reason: |
+  дубликат PD.METHOD.006
+pattern: |
+  проверять существующие METHOD перед предложением нового
 # --- при defer ---
-reason: "ждёт ArchGate WP-245"
+reason: |
+  ждёт ArchGate WP-245
 defer_until: "после WP-245 Ф22"     # ОБЯЗАТЕЛЬНО — дата YYYY-MM-DD или событие
 ```
 
@@ -427,14 +430,18 @@ decisions:
   - candidate_id: 2
     decision: reject
     decision_source: pilot
-    reason: "<причина>"
+    reason: |
+      <свободная причина без кавычек и ограничений на внутренние кавычки>
   - candidate_id: 3
     decision: defer
     decision_source: pilot
-    reason: "<причина>"
+    reason: |
+      <свободная причина без кавычек и ограничений на внутренние кавычки>
     defer_until: "2099-01-01"
 ```
 ````
+
+Причины при `reject` и `defer` записываются только блочным скаляром `reason: |` с отступом текста на следующей строке. Внутренние кавычки не экранируются. Если после записи адресная сверка возвращает `invalid_yaml` (поле `line` — номер строки в файле отчёта) или иную ошибку разбора — **СТОП до исправления**: не коммитить и не публиковать отчёт, не назначать терминальный статус вручную. После исправления повторить `--dry-run`, затем обычную сверку.
 
 До публикации `publication` у принятого кандидата отсутствует. После штатного
 шлюза (`scripts/lib/publish-gate.sh` / `scripts/ds-publish.sh`) записать **конечный**

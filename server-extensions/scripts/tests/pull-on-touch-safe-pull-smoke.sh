@@ -67,7 +67,7 @@ hook_input() {
 }
 
 decode_context() {
-    python3 -c 'import json,sys; raw=sys.stdin.read(); print(json.loads(raw).get("additionalContext", "") if raw else "")'
+    python3 -c 'import json,sys; raw=sys.stdin.read(); print(json.loads(raw).get("hookSpecificOutput", {}).get("additionalContext", "") if raw else "")'
 }
 
 # Contract layer: the hook may call safe-pull and stash-list telemetry only. It

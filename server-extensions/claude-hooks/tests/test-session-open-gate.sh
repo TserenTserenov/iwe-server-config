@@ -61,17 +61,24 @@ expect "no semaphore: bare commit"    2 'git commit -m x'
 expect "no semaphore: -C commit"      2 'git -C DS-strategy commit -m x'
 expect "no semaphore: push"           2 'git push'
 expect "no semaphore: push after ;"   2 'git add x; git push'
+# The command word is case-insensitive: on macOS and Windows `GIT commit` runs the same git.
+expect "no semaphore: GIT commit"     2 'GIT commit -m x'
+expect "no semaphore: Git commit"     2 'Git commit -m x'
+expect "no semaphore: Git -C push"    2 'Git -C repo push'
 
 # === Нет семафора, но команда не commit/push → пропуск (гейт не об этом) ===
 expect "no semaphore: status"         0 'git -C repo status --short'
 expect "no semaphore: commit-tree"    0 'git commit-tree -m x'
 expect "no semaphore: non-git"        0 'ls -la'
 expect "no semaphore: echo mentions"  0 'echo "git commit"'
+expect "no semaphore: GIT status"     0 'GIT status --short'
+expect "no semaphore: echo mentions GIT" 0 'echo "GIT commit"'
 
 # === Семафор этой сессии открыт (--wp) → пропуск ===
 open_semaphore
 expect "wp semaphore open: commit"    0 'git commit -m x'
 expect "wp semaphore open: -C push"   0 'git -C repo push'
+expect "wp semaphore open: GIT commit" 0 'GIT commit -m x'
 
 # === Семафор этой сессии открыт, но без wp: и с произвольной housekeeping-причиной → по-прежнему блок (S-68) ===
 close_semaphore
@@ -89,6 +96,11 @@ done
 # === Похожая, но не точно разрешённая причина (подстрока/префикс) → по-прежнему блок ===
 open_allowed_housekeeping_semaphore "day-open-extra"
 expect "near-miss housekeeping reason: commit" 2 'git commit -m x'
+close_semaphore
+# The root keeps strategy-session out of the list (the template allows it, #1659): here the
+# strategy session is opened on a WP.
+open_allowed_housekeeping_semaphore "strategy-session"
+expect "strategy-session is not in the root list: commit" 2 'git commit -m x'
 close_semaphore
 
 # === Семафор чужой сессии (другой harness_session_id) → не считается ===

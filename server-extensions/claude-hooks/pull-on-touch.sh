@@ -27,7 +27,7 @@ INPUT=$(cat)
 IWE_ROOT="${IWE_WORKSPACE:-$HOME/IWE}"
 
 # Имя сессии для файла состояния.
-SESSION_ID=$(echo "$INPUT" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read()).get("session_id",""))' 2>/dev/null)
+SESSION_ID=$(echo "$INPUT" | python3 -I -c 'import sys,json; print(json.loads(sys.stdin.read()).get("session_id",""))' 2>/dev/null)
 [ -z "$SESSION_ID" ] && SESSION_ID="${CLAUDE_SESSION_ID:-default}"
 # session_id feeds a filesystem path below (STATE_FILE) -- reject anything
 # outside the safe charset before that, not after (path traversal, same
@@ -51,7 +51,7 @@ touch "$STATE_FILE"
 # только СЛЕДУЮЩИЙ сегмент — не весь хвост команды (codex: `cd A && cd B && ...` не
 # должен подхватывать репо из третьего сегмента через первый cd). Известное ограничение
 # (не решаем здесь): симлинк IWE_ROOT на другой физический путь не резолвится.
-REPOS=$(INPUT="$INPUT" IWE_ROOT="$IWE_ROOT" python3 -c '
+REPOS=$(INPUT="$INPUT" IWE_ROOT="$IWE_ROOT" python3 -I -c '
 import sys, json, re, os
 d = json.loads(os.environ["INPUT"])
 ti = d.get("tool_input", {}) or {}
@@ -190,7 +190,7 @@ msg=""
 [ -n "$warns" ] && msg="${msg}⚠️ ${warns}"
 
 if [ -n "$msg" ]; then
-    if ! printf '%s' "$msg" | python3 -c 'import sys,json; print(json.dumps({"additionalContext": sys.stdin.read()}))'; then
+    if ! printf '%s' "$msg" | python3 -I -c 'import sys,json; print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": sys.stdin.read()}}))'; then
         # No visible result means no completed attempt. Fail open for the tool call,
         # but leave state unmarked so the next touch can retry and report honestly.
         exit 0
