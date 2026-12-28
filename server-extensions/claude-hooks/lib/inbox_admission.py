@@ -200,10 +200,29 @@ GIT_READ_SUBCOMMANDS = frozenset(
 TRIAGE_SCRIPTS = {
     "wp-inbox.sh": frozenset(("list", "count", "digest", "mark", "resolve")),
     "declare-intent.sh": None,
-    "session-guard.sh": frozenset(("open", "note-file", "reclaim")),
+    "session-guard.sh": frozenset(("open", "note-file", "reclaim", "close", "heal")),
     "wp-sync-bundle.sh": None,
     "wp-reopen-gate.sh": None,
 }
+# Ending a session or releasing an abandoned mark is not work on the WP the pilot
+# mentioned (WP-561 F104, I-62). The guard proves both itself; the flags that
+# accept a loss of work or skip its proof wait for the triage.
+SESSION_ENDINGS = frozenset(("close", "heal"))
+SESSION_ENDING_BYPASSES = frozenset(
+    (
+        "--abandon-prepared",
+        "--i-understand-loss-risk",
+        "--attest-claim",
+        "--discard-unpublished",
+        "--force-no-reflection",
+    )
+)
+# The only variable a session ending may set: others switch the guard's own proofs
+# off or point it at another folder (IWE_PEER_CLOSE_WORD_ENFORCE, IWE_GOVERNANCE_REPO).
+SESSION_ENDING_ENV = frozenset(("IWE_AGENT",))
+# An unquoted argument of a session ending: nothing the shell could turn into another
+# word (a file named like a flag matches `--discard-*`).
+LITERAL_ARG_RE = re.compile(r"[\w.:/@+,-]*")
 INTERPRETERS = frozenset(("bash", "sh"))
 SYSTEM_BIN_DIRS = frozenset(
     (
@@ -221,7 +240,10 @@ SEPARATOR_CHARS = " \t\r\n;&|"
 
 ALLOWLIST_TEXT = (
     "Read, Grep, Glob; в Bash: wp-inbox.sh list|count|digest|mark|resolve, declare-intent.sh, "
-    "session-guard.sh open|note-file|reclaim, wp-sync-bundle.sh, wp-reopen-gate.sh, "
+    "session-guard.sh open|note-file|reclaim|close|heal (close и heal: без флагов, "
+    "принимающих потерю работы или обходящих проверки, без подстановок и шаблонов в "
+    "аргументах, из переменных только IWE_AGENT), "
+    "wp-sync-bundle.sh, wp-reopen-gate.sh, "
     "git fetch|log|show|status|diff|rev-parse|ls-tree|cat-file, cat, sed -n 'N,Mp', grep, "
     "head, tail, ls, wc, echo, pwd, true (цепочки через &&, ;, | только из этих команд, "
     "без подстановки $(...) и без вывода в файл, кроме /dev/null)"
@@ -679,6 +701,21 @@ def _trusted_script(command, cwd):
     )
 
 
+def _check_session_ending(args):
+    """session-guard.sh close|heal: no loss-accepting flag, none hidden by an expansion."""
+    for arg in args:
+        if arg in SESSION_ENDING_BYPASSES:
+            raise NotAllowed("session-guard.sh " + args[0] + " " + arg)
+        if arg.expands or not (arg.fully_quoted or LITERAL_ARG_RE.fullmatch(arg)):
+            raise NotAllowed("session-guard.sh " + args[0] + " с подстановкой в аргументах")
+
+
+def _check_session_ending_env(names):
+    foreign = sorted(set(names) - SESSION_ENDING_ENV)
+    if foreign:
+        raise NotAllowed("переменная " + ", ".join(foreign) + " меняет закрытие сессии")
+
+
 def _check_simple(words, cwd):
     k = 0
     while k < len(words) and ASSIGNMENT_RE.match(words[k]):
@@ -688,6 +725,7 @@ def _check_simple(words, cwd):
         k += 1
     if k == len(words):
         raise NotAllowed("присваивание переменной без команды")
+    names = [w.split("=", 1)[0] for w in words[:k]]
     command, args = words[k], words[k + 1 :]
     if _system_command(command, INTERPRETERS):
         if not args or args[0].startswith("-"):
@@ -702,6 +740,9 @@ def _check_simple(words, cwd):
         subcommands = TRIAGE_SCRIPTS[base]
         if subcommands is not None and (not args or args[0] not in subcommands):
             raise NotAllowed(base + " " + (args[0] if args else "без команды"))
+        if base == "session-guard.sh" and args[0] in SESSION_ENDINGS:
+            _check_session_ending(args)
+            _check_session_ending_env(names)
         return
     if _system_command(command, ("git",)):
         _check_git(args)

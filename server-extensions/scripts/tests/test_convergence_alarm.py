@@ -324,6 +324,59 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(self.main(), 0)
         self.assertIn("agent-checks-missing: 🚨", self.sent.read_text())
 
+    def test_urgent_message_put_into_the_digest_is_sent_again_after_an_hour(self):
+        calls = Path(self.tmp.name) / "calls.txt"
+
+        def notify_answers(outcome):
+            self.fake_notify(f'echo "$3" >> "{calls}"; echo "iwe-notify: outcome={outcome}"')
+
+        def urgent_sent(*checks, minutes_ago=0):
+            """Urgent messages of one pass; the last alert is moved into the past first."""
+            if minutes_ago:
+                stored = json.loads(self.state.read_text())
+                stored[alarm.RULE_LIST]["last_alert"] = (alarm.now_local() - dt.timedelta(minutes=minutes_ago)).isoformat()
+                self.state.write_text(json.dumps(stored))
+            calls.write_text("")
+            found = ("не совпадает с паком", alarm.RULE_LIST_LAG_MIN, "что сделать: пересобрать", list(checks))
+            with mock.patch.object(alarm, "rule_list_state", return_value=found):
+                self.assertEqual(self.main(), 0)
+            return calls.read_text().count("agent-checks-missing")
+
+        no_wait = mock.patch.object(alarm, "GUARD_LAG_MIN", 0)
+        no_wait.start()
+        self.addCleanup(no_wait.stop)
+        notify_answers("deferred")
+        self.assertEqual(urgent_sent("AR.101"), 0)  # opens the episode
+        self.assertEqual(urgent_sent("AR.101"), 1)
+        self.assertEqual(urgent_sent("AR.101", minutes_ago=59), 0)
+        self.assertEqual(urgent_sent("AR.101", minutes_ago=61), 1)
+        self.assertEqual(urgent_sent("AR.101", "AR.102"), 1)  # a new check does not wait for the retry
+        notify_answers("direct-sent")
+        self.assertEqual(urgent_sent("AR.101", "AR.102", minutes_ago=61), 1)
+        self.assertEqual(urgent_sent("AR.101", "AR.102", minutes_ago=61), 0)  # reached the chat
+
+    def test_hung_git_of_one_copy_does_not_stop_the_pass(self):
+        """The first copy hangs, the second one and the state are still served."""
+        registry = json.loads(self.registry.read_text())
+        entry = registry["repos"][0]
+        registry["repos"].insert(0, {**entry, "repo_id": "0", "checkouts": [{"host": "mac", "path": "0"}]})
+        self.registry.write_text(json.dumps(registry))
+        run(self.root, "clone", "-q", str(Path(self.tmp.name) / "origin"), "0")
+        real = alarm.report.relation
+
+        def relation(repo):
+            if repo.name == "0":
+                raise subprocess.TimeoutExpired("git", 30)
+            return real(repo)
+
+        with mock.patch.object(alarm.report, "relation", relation):
+            self.assertEqual(self.main(), 0)
+            self.assertEqual(self.main(), 0)
+        text = self.sent.read_text()
+        self.assertIn("⚠️ a: позади на 1 коммит", text)
+        self.assertRegex(text, r"⚠️ 0: git не читает копию: не ответил вовремя уже .*\n.*\nчто сделать: попросить агента")
+        self.assertEqual(set(json.loads(self.state.read_text())), {"0", "a"})
+
     def test_each_check_is_announced_once(self):
         no_wait = mock.patch.object(alarm, "GUARD_LAG_MIN", 0)
         no_wait.start()
@@ -519,14 +572,22 @@ class GuardLagTest(unittest.TestCase):
         return self.message_with({"since": since, "relation": "behind -1", "alerted": False,
                                   "checks": dict.fromkeys(names, since)})
 
-    def message_with(self, episode):
+    def run_main(self, episode, *flags):
         self.state.write_text(json.dumps({".": episode}))
         out = io.StringIO()
         argv = ["x", "--root", str(self.root), "--registry", str(self.registry), "--host", "mac",
-                "--state", str(self.state), "--dry-run"]
+                "--state", str(self.state), *flags]
         with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
             self.assertEqual(alarm.main(), 0)
         return out.getvalue()
+
+    def message_with(self, episode):
+        return self.run_main(episode, "--dry-run")
+
+    def saved_after(self, episode):
+        """The episode as a real pass saves it, None when the pass ended it."""
+        self.run_main(episode, "--notify", "/usr/bin/false")
+        return json.loads(self.state.read_text()).get(".")
 
     def test_checks_are_reported_within_the_hour_by_name(self):
         self.lag_by(".claude/hooks/new-gate.sh", "notes.md")
@@ -618,19 +679,65 @@ class GuardLagTest(unittest.TestCase):
         run(self.root, "checkout", "-q", "--detach")
         self.assertIn("new-gate.sh", self.message_after(46))
 
-    def test_branch_copy_lacks_main(self):
-        self.lag_by(".claude/hooks/new-gate.sh")
+    def branch_level_with_its_upstream(self):
+        """The copy moves to a branch of its own; returns what makes that branch count as fresh."""
         run(self.root, "switch", "-q", "-c", "topic")
         run(self.root, "update-ref", "refs/remotes/origin/topic", "HEAD")
+        run(self.root, "config", "remote.origin.url", "x")
+        run(self.root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
         run(self.root, "config", "branch.topic.remote", "origin")
         run(self.root, "config", "branch.topic.merge", "refs/heads/topic")
-        since = (alarm.now_local() - dt.timedelta(minutes=46)).isoformat()
         fetched = {(self.root, "refs/remotes/origin/topic"): alarm.now_local()}
-        with mock.patch.object(alarm.report, "broker_fetch_times", return_value=(fetched, "")):
-            text = self.message_with({"since": since, "relation": "x", "alerted": False,
-                                      "checks": {".claude/hooks/new-gate.sh": since}})
+        return mock.patch.object(alarm.report, "broker_fetch_times", return_value=(fetched, ""))
+
+    def branch_episode(self, lag_minutes):
+        since = (alarm.now_local() - dt.timedelta(minutes=lag_minutes)).isoformat()
+        return {"since": since, "relation": "x", "alerted": False, "checks": {".claude/hooks/new-gate.sh": since}}
+
+    def test_branch_copy_lacks_main(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        with self.branch_level_with_its_upstream():
+            text = self.message_with(self.branch_episode(46))
         self.assertIn("копия без новых проверок из main", text)
         self.assertIn("(порог 45): .claude/hooks/new-gate.sh", text)
+
+    def test_failed_git_does_not_restart_the_clock_of_a_branch_copy(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        real = alarm.run_git
+
+        def failing_diff(repo, what, *args):
+            return (128, "") if what == "diff" else real(repo, what, *args)
+
+        with self.branch_level_with_its_upstream():
+            with mock.patch.object(alarm, "run_git", failing_diff):
+                episode = self.branch_episode(30)
+                self.assertEqual(self.saved_after(episode)["checks"], episode["checks"])
+                text = self.message_with(self.branch_episode(46))
+            self.assertIn("проверки из main не сверены", text)
+            self.assertIn("не определён (сбой git); по последней удачной сверке:\nне доехали", text)
+            self.assertIn("new-gate.sh", text)
+            self.assertIn("что сделать: попросить агента проверить, почему git", text)
+            self.assertNotIn("перемотки", text)
+
+    def test_damaged_main_ref_is_not_a_missing_one(self):
+        self.lag_by(".claude/hooks/new-gate.sh")
+        with self.branch_level_with_its_upstream():
+            (self.root / ".git/refs/remotes/origin/main").write_text("")
+            episode = self.branch_episode(30)
+            self.assertEqual(self.saved_after(episode)["checks"], episode["checks"])
+
+    def test_copy_level_with_main_needs_no_comparison(self):
+        """Its check has arrived: a git diff that fails now must not raise the urgent message."""
+        self.lag_by(".claude/hooks/new-gate.sh")
+        run(self.root, "merge", "-q", "--ff-only", "origin/main")
+        fetched = {(self.root, alarm.UPSTREAM_REF): alarm.now_local()}
+        with mock.patch.object(alarm.report, "broker_fetch_times", return_value=(fetched, "")), \
+                mock.patch.object(alarm, "guards_behind", return_value=None):
+            self.assertIsNone(self.saved_after(self.branch_episode(46)))
+
+    def test_branch_copy_without_main_ends_its_episode(self):
+        with self.branch_level_with_its_upstream():
+            self.assertIsNone(self.saved_after(self.branch_episode(46)))
 
     def test_long_list_is_cut(self):
         self.lag_by(*(f".claude/hooks/g{n}.sh" for n in range(7)))

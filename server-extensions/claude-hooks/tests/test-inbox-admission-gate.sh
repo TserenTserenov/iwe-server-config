@@ -250,6 +250,11 @@ for cmd in \
   "bash $ROOT/scripts/session-guard.sh open --wp WP-77 --task x" \
   "bash scripts/session-guard.sh note-file inbox/WP-77/WP-77.md" \
   "bash $ROOT/scripts/session-guard.sh reclaim --agent claude-code" \
+  "bash scripts/session-guard.sh close --wp WP-77" \
+  "IWE_AGENT=claude-code bash $ROOT/scripts/session-guard.sh close --wp WP-78 --slug x --agent claude-code --pilot-release" \
+  "bash $ROOT/scripts/session-guard.sh close --wp WP-78 --slug x --pilot-receipt 2>&1 | tail -n 5" \
+  "bash $ROOT/scripts/session-guard.sh heal wp78-x" \
+  "bash $ROOT/scripts/session-guard.sh heal wp78-x --apply --reason \"снять WP-78\"" \
   "bash .claude/scripts/wp-sync-bundle.sh 77 && bash scripts/wp-reopen-gate.sh actualize --wp 77" \
   "git -C $GOV --no-pager log --no-ext-diff --no-textconv --no-show-signature --oneline -5 | head -n 3; git -C $GOV --no-pager show --no-ext-diff --no-textconv --no-show-signature origin/main:inbox/WP-77/INBOX.md" \
   "git status --short && git --no-pager diff --no-ext-diff --no-textconv --stat && git rev-parse HEAD && git ls-tree HEAD && git cat-file -t HEAD" \
@@ -281,7 +286,25 @@ for cmd in \
   "echo \$(touch /tmp/x)" \
   "echo \`touch /tmp/x\`" \
   "bash scripts/wp-inbox.sh add --to WP-77 --from x --pointer p --summary s" \
-  "bash scripts/session-guard.sh close --wp WP-77" \
+  "bash scripts/session-guard.sh close --abandon-prepared --reason r --slug x" \
+  "bash scripts/session-guard.sh close --slug x --i-understand-loss-risk" \
+  "bash scripts/session-guard.sh close --slug x --attest-claim abc" \
+  "bash scripts/session-guard.sh close --slug x --force-no-reflection r" \
+  "bash scripts/session-guard.sh heal x --apply --reason r --discard-unpublished" \
+  "bash scripts/session-guard.sh heal x --apply --reason r '--discard-unpublished'" \
+  "bash scripts/session-guard.sh heal x \$FLAG" \
+  "bash scripts/session-guard.sh heal x \"\$FLAG\"" \
+  "bash scripts/session-guard.sh heal x --{apply,discard-unpublished}" \
+  "bash scripts/session-guard.sh close --wp WP-78 --pilot-release && rm -f /tmp/x" \
+  "bash $TMP_DIR/session-guard.sh close --wp WP-78" \
+  "bash scripts/session-guard.sh heal x --apply --reason r --discard-unpublishe?" \
+  "bash scripts/session-guard.sh heal x -*" \
+  "IWE_PEER_CLOSE_WORD_ENFORCE=0 bash scripts/session-guard.sh close --wp WP-78" \
+  "IWE_GOVERNANCE_REPO=x bash scripts/session-guard.sh close --wp WP-78" \
+  "IWE_GOVERNANCE_REPO_PATH=/x bash scripts/session-guard.sh close --wp WP-78" \
+  "IWE_WORKSPACE=/x bash scripts/session-guard.sh heal x --apply --reason r" \
+  "CLAUDE_CODE_SESSION_ID=x; bash scripts/session-guard.sh close --wp WP-78" \
+  "bash scripts/session-guard.sh sweep" \
   "bash -c 'touch /tmp/x'" \
   "X=--output=/tmp/x; git log \$X" \
   "PATH=/tmp/evil bash scripts/declare-intent.sh WP-77" \
@@ -612,7 +635,7 @@ check "ветка сессии слита после открытия: бывш�
   "$(has "$R" "И-2: вторая восемьдесят два")"
 
 # WP-561 F103, И-51: the deferral phrase may start a line and go on after a comma.
-PHRASES=$(python3 - "$REPO_ROOT/.claude/hooks/lib" <<'PY'
+PHRASES=$(python3 - "$HOOK_DIR/lib" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from inbox_admission import deferral_phrase

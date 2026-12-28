@@ -46,8 +46,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from inbox_admission import (  # noqa: E402  (shared shell parser and card matcher)
     NotAllowed,
+    SESSION_ENDINGS,
     SYSTEM_BIN_DIRS,
     _abbrev_of,
+    _check_session_ending,
+    _check_session_ending_env,
     _trusted_script,
     card_target_wp,
     split_simple_commands,
@@ -59,8 +62,10 @@ EDIT_TOOLS = frozenset(("Write", "Edit", "MultiEdit", "NotebookEdit"))
 READ_TOOLS = frozenset(("Read", "Grep", "Glob"))
 
 # Opening steps named in protocol-open.md before the Ritual; None = any subcommand.
+# Ending a session or releasing an abandoned mark needs no session of the WP the
+# pilot mentioned either (WP-561 F104, I-62).
 BOOKKEEPING_SCRIPTS = {
-    "session-guard.sh": frozenset(("open", "note-file", "reclaim")),
+    "session-guard.sh": frozenset(("open", "note-file", "reclaim")) | SESSION_ENDINGS,
     "declare-intent.sh": None,
     "wp-inbox.sh": frozenset(("list", "count", "digest", "mark", "resolve")),
     "wp-sync-bundle.sh": None,
@@ -680,6 +685,11 @@ def _script(script, args, cwd):
         allowed = BOOKKEEPING_SCRIPTS[base]
         if allowed is not None and sub not in allowed:
             return WRITE, base + " " + (sub or "без команды")
+        if base == "session-guard.sh" and sub in SESSION_ENDINGS:
+            try:
+                _check_session_ending(args)
+            except NotAllowed as why:
+                return WRITE, str(why)
         return BOOKKEEPING, ""
     if "/" not in script:
         return None
@@ -708,6 +718,32 @@ ARGUMENT_CHECKERS = {
     "git": _git, "gh": _gh, "curl": _curl, "sed": _sed, "awk": _awk, "gawk": _awk,
     "sqlite3": _sqlite3, "ffprobe": _ffprobe, "mdls": _mdls, "base64": _base64,
 }
+
+
+def _split_assignments(words):
+    """(names of the leading assignments, the command after them)."""
+    k = 0
+    while k < len(words) and ASSIGNMENT_RE.match(words[k]):
+        k += 1
+    return [w.split("=", 1)[0] for w in words[:k]], words[k:]
+
+
+def _ends_session(command):
+    """The command runs session-guard.sh close|heal, directly or through an interpreter."""
+    if command and INTERPRETER_RE.match(_basename(command[0])):
+        command = command[1:]
+        while command and command[0].startswith("-"):
+            command = command[1:]
+    return (len(command) > 1 and _basename(_expand_known(command[0])) == "session-guard.sh"
+            and command[1] in SESSION_ENDINGS)
+
+
+def _check_session_ending_chain(commands):
+    """A variable set anywhere in the chain may reach the guard: an assignment on its
+    own changes an already exported variable for every later command."""
+    parts = [_split_assignments(_strip_reserved(words)) for words in commands]
+    if any(_ends_session(command) for _, command in parts):
+        _check_session_ending_env(name for names, _ in parts for name in names)
 
 
 def _simple(words, cwd):
@@ -831,6 +867,10 @@ def classify_bash(command, cwd=""):
         commands = split_simple_commands(command)
     except NotAllowed as why:
         return WRITE, "команда не разобрана (" + str(why) + "); разделите её"
+    try:
+        _check_session_ending_chain(commands)
+    except NotAllowed as why:
+        return WRITE, str(why)
     kind = READ
     cwd = cwd or os.getcwd()
     for words in commands:

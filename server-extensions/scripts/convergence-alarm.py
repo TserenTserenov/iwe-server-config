@@ -34,6 +34,9 @@ Contract:
     goes to the digest (telegram-live-budget.conf): on 13.12 such a lag was reported after 6 h and without saying what had not arrived.
     Every copy is compared with origin/main, not with its own upstream: a copy on a named branch that
     keeps up with that branch lacks the checks of main all the same.
+    A git that fails or hangs on one copy neither ends the episode of that copy nor stops the pass: the
+    copy is reported as not compared, the clocks of its checks go on. An urgent message the chat rule
+    put into the digest has announced nothing: it is sent again after URGENT_RETRY_MIN.
   * RULE LIST (WP-592 F15): nothing rebuilds .claude/rules-registry.yaml after a merge in the rules pack;
     AR.351 was missing from it for five days without a word. The upstream list is compared with what the
     generator gives for the upstream pack; a difference is an episode of its own.
@@ -76,7 +79,12 @@ LOCAL_BACKUPS = (("memory", 360),)
 LOCAL_FETCH_TIMEOUT = 60
 GUARD_LAG_MIN = 45  # with the 15-minute interval of this job the message is handed over within an hour
 GUARD_PATHS = (".claude/hooks/", ".claude/settings.json", ".claude/rules-registry.yaml", ".codex/hooks/", ".codex/hooks.json")
+URGENT_RETRY_MIN = 60  # the next try for the chat after an urgent message went to the digest instead
 NAMES_SHOWN = 5
+MISSING_GUARDS = "копия без новых проверок из main"
+NOT_COMPARED = "проверки из main не сверены"
+UNREADABLE = "git не читает копию"
+GIT_ACTION = "что сделать: попросить агента проверить, почему git в этой копии отказывает или не отвечает"
 RULE_LIST = "список правил агентов"  # state key and name in the message
 RULE_LIST_FILE = ".claude/rules-registry.yaml"
 RULE_LIST_LAG_MIN = 360
@@ -290,7 +298,7 @@ def local_backup_label(repo):
         return f"резервная копия не читается: git fetch {out if rc is None else f'код {rc}'}"
     try:
         relation, _, _ = report.relation(repo)
-    except (subprocess.SubprocessError, OSError) as exc:
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
         return f"резервная копия не читается: {exc.__class__.__name__}"
     return "equal" if relation.startswith("ahead") else relation
 
@@ -299,6 +307,25 @@ def shown(names):
     """First names of a list, and how many more there are."""
     more = len(names) - NAMES_SHOWN
     return ", ".join(names[:NAMES_SHOWN]) + (f" и ещё {more}" if more > 0 else "")
+
+
+def copy_relation(repo):
+    """(relation label, upstream ref) of one copy; a git that hangs or cannot start is a label of this
+    copy, not the end of the pass over the others."""
+    try:
+        relation, upstream, _ = report.relation(repo)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        print(f"convergence-alarm: {repo}: relation failed: {exc!r}", file=sys.stderr)
+        hung = isinstance(exc, subprocess.TimeoutExpired)
+        return f"{UNREADABLE}: {'не ответил вовремя' if hung else exc.__class__.__name__}", None
+    return relation, upstream
+
+
+def lacks_ref(repo, ref):
+    """True only when git answered that the copy has no such ref. A damaged ref, a failed git and a git
+    older than 2.43 (no --exists) give other codes: the ref is then unknown, not absent."""
+    rc, _ = run_git(repo, "show-ref", "show-ref", "--exists", ref)
+    return rc == 2
 
 
 def guards_behind(repo, ref):
@@ -411,6 +438,16 @@ def overdue_checks(episode, now):
             if (now - dt.datetime.fromisoformat(since)).total_seconds() >= GUARD_LAG_MIN * 60]
 
 
+def urgent_due(episode, now):
+    """True when an overdue check has not reached the chat: at once if no message has carried it, after
+    URGENT_RETRY_MIN if the last one went to the digest."""
+    unannounced = set(overdue_checks(episode, now)) - set(episode.get("named_checks", ()))
+    if unannounced - set(episode.get("digested_checks", ())):
+        return True
+    return bool(unannounced) and (
+        now - dt.datetime.fromisoformat(episode["last_alert"])).total_seconds() >= URGENT_RETRY_MIN * 60
+
+
 def checks_line(episode, now):
     """Message line about the agents' checks an episode holds back, '' without them. The names no urgent
     message has carried come first: a long list is cut."""
@@ -452,7 +489,7 @@ def step(state, path, label, threshold, now, checks=()):
     kind_since = dt.datetime.fromisoformat(kind_since).astimezone() if kind_since else None
     if checks is not None:
         episode["checks"] = {name: episode.get("checks", {}).get(name, now.isoformat()) for name in checks}
-    if set(overdue_checks(episode, now)) - set(episode.get("named_checks", ())):
+    if urgent_due(episode, now):
         return alarm_text(path, label, minutes, threshold, kind_since, repeat=False)
     if episode["alerted"]:
         if "last_alert" not in episode:  # state written before repeats existed: count from the first run with them
@@ -528,13 +565,18 @@ def deliver(state, messages, source_id, title, args, now):
     if not outcome:
         log_messages(now, "send failed, retried next run", messages)
         return False
-    if source_id == URGENT_SOURCE_ID and outcome == "deferred":
+    missed_chat = source_id == URGENT_SOURCE_ID and outcome == "deferred"
+    if missed_chat:
         print(f"convergence-alarm: urgent message went to the digest: is {source_id} in telegram-live-budget.conf?",
               file=sys.stderr)
     for path, _ in messages:
         if path in state:
-            state[path].update(alerted=True, last_alert=now.isoformat(), last_delivery=outcome,
-                               named_checks=overdue_checks(state[path], now))
+            carried = overdue_checks(state[path], now)
+            state[path].update(alerted=True, last_alert=now.isoformat(), last_delivery=outcome)
+            if missed_chat:
+                state[path]["digested_checks"] = carried
+            else:
+                state[path].update(named_checks=carried, digested_checks=[])
     log_messages(now, "digest" if outcome == "deferred" else "sent", messages)
     return True
 
@@ -590,27 +632,39 @@ def main():
         repo = root / path
         if not (repo / ".git").exists():
             continue  # absent copies are the morning report's business
-        relation, upstream, _ = report.relation(repo)
+        relation, upstream = copy_relation(repo)
         label, limit = assess(relation, fetch_times.get((repo, upstream)), threshold, now)
-        guards = guards_behind(repo, UPSTREAM_REF)
+        if relation.startswith(UNREADABLE):
+            guards = None  # a comparison would most likely hang or fail the same way
+        elif relation == "equal" and upstream == UPSTREAM_REF:
+            guards = []  # the copy stands on origin/main itself
+        else:
+            guards = guards_behind(repo, UPSTREAM_REF)
         if guards is None:
             print(f"convergence-alarm: {path}: проверки с {UPSTREAM_REF} не сверены", file=sys.stderr)
         if label == "equal":
-            if guards:  # level with its own branch, yet without the checks of main
-                label = "копия без новых проверок из main"
-            else:
-                guards = []  # nothing of main is missing, or the copy has no origin/main to compare with
+            if guards is None and lacks_ref(repo, UPSTREAM_REF):
+                guards = []  # the copy has no origin/main to compare with
+            if guards is None:
+                label = NOT_COMPARED
+            elif guards:  # level with its own branch, yet without the checks of main
+                label = MISSING_GUARDS
         text = step(state, path, label, limit, now, guards)
         if path in SYNC_LOGS and path in state and "sync_log_bookmark" not in state[path]:
             state[path]["sync_log_bookmark"] = log_bookmark(root / SYNC_LOGS[path])
         if text:
-            reason = reader_reason(*last_reader_line(reader_log, path), now) if label != "equal" else ""
-            if not reason and label != "equal" and path in SYNC_LOGS:
+            if label == NOT_COMPARED or label.startswith(UNREADABLE):
+                reason = GIT_ACTION
+            else:
+                reason = reader_reason(*last_reader_line(reader_log, path), now)
+            if not reason and path in SYNC_LOGS:
                 refusal = last_sync_refusal(root / SYNC_LOGS[path], state[path].get("sync_log_bookmark", {"offset": 0}))
                 if refusal:
                     reason = f"перемотка: {refusal}" + (f"\n{sync_action(refusal)}" if sync_action(refusal) else "")
             if guards is None:
-                text += "\nсостав изменений не определён (сбой git)"
+                text += "\nсейчас состав изменений не определён (сбой git)"
+                if state[path].get("checks"):
+                    text += "; по последней удачной сверке:"
             text += checks_line(state[path], now)
             if state[path].get("checks"):
                 reason = reason or ("причина остановки пока неизвестна: журнал перемотки ничего не сообщил\n"
