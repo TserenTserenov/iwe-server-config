@@ -1,2 +1,0 @@
-server-extensions/claude-hooks/destructive-guard.sh	test-destructive-guard-legacy-floor.sh
-server-extensions/claude-hooks/destructive-guard.sh	test-destructive-guard-reader-overwrite.sh
