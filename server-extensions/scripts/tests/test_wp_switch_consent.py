@@ -101,6 +101,90 @@ class ParseMessageTest(unittest.TestCase):
         self.assertIsNone(self.grant("да нет", QUESTION))
         self.assertIsNone(self.grant("да, но позже", QUESTION))
 
+    @staticmethod
+    def form(*pairs):
+        items = [{"questionItemId": "x", "question": q, "answer": a} for q, a in pairs]
+        return ("<send_user_message_question_reply>\n" + json.dumps(items, ensure_ascii=False)
+                + "\n</send_user_message_question_reply>")
+
+    def test_codex_form_answer_is_consent(self):
+        explained = "Перейти на РП560? Запуск Ф19 блокирует инструмент. После исправления вернусь к РП526."
+        for question, answer in (
+            ("Перейти на РП-700?", "Да"),
+            ("Перейти на РП-700 «Конвейер РП»?", "Перейти"),
+            ("Перейти на РП-700?", "Перейти на РП-700"),
+            (explained, "Да, исправить в РП560"),
+        ):
+            with self.subTest(question=question, answer=answer):
+                self.assertEqual(self.grant(self.form((question, answer))), [560 if question == explained else 700])
+
+    def test_codex_form_with_a_second_question_only_refuses(self):
+        when = ("Когда переходить?", "После закрытия РП-561")
+        self.assertEqual(consent.parse_message(self.form(("Перейти на РП-700?", "Да"), when)), {})
+        self.assertEqual(consent.parse_message(self.form(("Перейти на РП-700?", "Нет"), when)), {"revoke": [700]})
+
+    def test_condition_hidden_in_a_quote_or_after_a_colon_is_not_dropped(self):
+        for answer in ("Да, просто не сейчас: после закрытия РП-561", "Перейти, просто не сейчас: позже",
+                       "Да, «после закрытия РП-561»", "Ок, отправь сначала отчёт: потом решим",
+                       "Да, просто сначала закрой текущий: потом перейдём", "Давай, просто не сейчас: после обеда",
+                       "Да, просьба: не сегодня", "Да, сообщи Кими, что переход отменяется",
+                       "Да, предложи сначала план: без него не переходи",
+                       "да «только после закрытия РП-561»", 'ок "не надо"', "да `не надо`", "да\n> не надо", "да?"):
+            with self.subTest(answer=answer):
+                self.assertIsNone(self.grant(self.form(("Перейти на РП-700?", answer))))
+                self.assertIsNone(self.grant(answer, "Перейти на РП-700?"))
+
+    def test_editor_context_around_yes_is_not_part_of_the_answer(self):
+        prompt = "<ide_opened_file>The user opened /tmp/a.md</ide_opened_file>\nда"
+        self.assertEqual(self.grant(prompt, "Перейти на РП-700?"), [700])
+
+    def test_question_must_close_the_reply(self):
+        for reply in ("Перейти на РП-700? Нет, сначала закроем РП-561.", "Перейти на РП-700? Или остаться.",
+                      "Перейти на РП-700?\n\nДальше: вы: подтвердить заливку текущей правки.",
+                      "Перейти на РП-700 `или остаться`?", "Перейти на РП-700 <i>только после закрытия</i>?",
+                      "Остаться в РП-561 или\nперейти на РП-700?", "Мне отложить и не\nперейти на РП-700?",
+                      "Что выбрать:\n- остаться в РП-561 или\n- перейти на РП-700?",
+                      "Залить правку? Кими пишет:\nПерейти на РП-700?", "Залить?\n```\nПерейти на РП-700?",
+                      "Залить правку?\n<details>\nПерейти на РП-700?"):
+            with self.subTest(reply=reply):
+                self.assertIsNone(self.grant("да", reply))
+        for reply in ("Правка в другом РП. **Перейти на РП-700?**", "Готово.\n\nПерейти на РП-700 «Конвейер РП»?",
+                      "Перейти на РП-700?\n\nДальше: вы: ответить, перейти ли на РП-700."):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.grant("да", reply), [700])
+
+    def test_codex_form_doubt_is_not_consent(self):
+        question = "Перейти на РП-700?"
+        for answer in ("Да, вопрос понятен", "Да, я понял про РП-700", "Да, не сейчас РП-700", "РП-700", "Да, но сначала РП-561", "Да, после РП-561", "Да, позже", "Да?",
+                       "Перейти на РП-701", "Да, исправить в РП-701", "Остаться в РП-561", "", "Не переходить на РП-700",
+                       "Да, переходи, но сначала проверь тесты в РП-700"):
+            with self.subTest(answer=answer):
+                self.assertEqual(consent.parse_message(self.form((question, answer))), {})
+        for asked in ("Продолжить РП-700?", "Перейти на РП-700 или РП-701?", "Перейти на РП-700? Опубликовать?",
+                      "Спрошу: «Перейти на РП-700?»", "Перейти на Ф2 РП-700?",
+                      "Перейти на РП-700 или остаться здесь?", "Перейти на РП-700 позже, а сейчас закончить текущий?",
+                      "Перейти на РП-700 не сейчас, а после закрытия?", "Перейти на РП-700 запрещено: остаться в текущем?",
+                      "Перейти на РП-700 для правки, а пока закончить текущий?",
+                      "Перейти на РП-700 для отмены перехода?", "Перейти на РП-700? Да — остаться в РП-561.",
+                      "Перейти на РП-700? Или остаться в РП-561 и закончить фазу.", "Перейти на РП-700? Нет.",
+                      "Перейти на РП-700 \"или остаться\"?", "Перейти на РП-700 `или остаться`?",
+                      "Перейти на РП-700 <i>только после закрытия РП-561</i>?", "Перейти на «старый» РП-700?",
+                      "Перейти на РП-700?\n> «Да» означает остаться"):
+            with self.subTest(question=asked):
+                self.assertEqual(consent.parse_message(self.form((asked, "Да"))), {})
+        self.assertEqual(consent.parse_message(self.form((question, "Да"), ("Перейти на РП-701?", "Да"))), {})
+
+    def test_codex_form_refusal_takes_back_only_the_asked_wp(self):
+        self.assertEqual(consent.parse_message(self.form(("Перейти на РП-700?", "Нет, остаёмся"))), {"revoke": [700]})
+
+    def test_quoted_or_broken_codex_form_is_not_an_answer(self):
+        answer = self.form(("Перейти на РП-700?", "Да"))
+        broken = "<send_user_message_question_reply>[{]</send_user_message_question_reply>"
+        for text in ("Смотри, я уже отвечал: " + answer, answer + "\nэто было вчера", broken,
+                     "<send_user_message_question_reply>[1, {}]</send_user_message_question_reply>"):
+            with self.subTest(text=text):
+                self.assertEqual(consent.parse_message(text), {})
+
     def test_revocation(self):
         self.assertEqual(consent.parse_message("стоп"), {"revoke": "all"})
         self.assertEqual(consent.parse_message("нет"), {"revoke": "all"})

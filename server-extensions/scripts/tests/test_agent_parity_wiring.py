@@ -53,6 +53,8 @@ class ParityCase(unittest.TestCase):
         return self.run_as_is(*args)
 
     def run_as_is(self, *args):
+        if "--base-ref" in args and "--snapshot" not in args:
+            args += ("--snapshot", "HEAD")
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
                               capture_output=True, text=True)
 
@@ -100,11 +102,68 @@ class Wiring(ParityCase):
     def test_two_modes_of_one_program(self):
         self.claude = [("PreToolUse", "Bash", CLAUDE + "a.sh --mode=write"),
                        ("PreToolUse", "Bash", CLAUDE + "a.sh --mode=exec")]
-        self.codex[0] = ("PreToolUse", "Bash", ADAPTER + "a.sh --mode=write")
-        self.guards = '{"Bash": ("a.sh --mode=write", "a.sh --mode=exec")}'
+        self.codex[0] = ("PreToolUse", "Bash", 'bash "$HOME/IWE/.claude/hooks/a.sh" --mode=write')
         result = self.run_check()
         self.assertIn("codex: no record for PreToolUse|a.sh --mode=exec|Bash", result.stderr)
-        self.assertNotIn("--mode=write", result.stderr)
+        self.assertNotIn("codex: no record for PreToolUse|a.sh --mode=write", result.stderr)
+
+    def test_adapters_take_no_arguments_of_a_guard(self):
+        """The real adapters refuse such a call, so it must not count as wired."""
+        self.codex[0] = ("PreToolUse", "Bash", ADAPTER + "a.sh --mode=write")
+        self.assert_fails("guard_adapter.py takes no arguments of the guard", code=2)
+        self.codex[0] = ("PreToolUse", "Bash", ADAPTER + "a.sh")
+        self.guards = '{"Bash": ("a.sh --mode=write",)}'
+        self.assert_fails("GUARDS takes file names only", code=2)
+
+    def test_mentioned_program_is_not_wired(self):
+        self.claude.append(("Stop", "", CLAUDE + "new.sh"))
+        for mention in ('test -f "$HOME/IWE/.claude/hooks/new.sh" || true', "cat new.sh", "cat > new.sh",
+                        "cat < new.sh", "X=/p/new.sh python3 b.py", "echo new.sh; bash b.sh"):
+            self.codex[1:] = [("Stop", "", f"bash other.sh; {mention}")]
+            self.assert_fails("codex: no record for Stop|new.sh|*")
+
+    def test_quoted_operator_or_assignment_is_not_read(self):
+        for command in ("echo ';' new.sh", 'echo "|" new.sh', "echo \\; new.sh", '"A=1" new.sh', "A\\=1 new.sh"):
+            self.codex[1:] = [("Stop", "", command)]
+            self.assert_fails("quoted shell operator or assignment", code=2)
+
+    def test_mentioned_adapter_is_not_wired(self):
+        self.claude.append(("PreToolUse", "Bash", CLAUDE + "new.sh"))
+        self.guards = '{"Bash": ("a.sh", "new.sh")}'
+        for mention in ("echo ", "echo python3 ", "test -f ", "python3 helper.py ", "python3 -c pass helper.py ",
+                        "-c pass ",
+                        "-I ", "true "):
+            self.codex[1:] = [("PreToolUse", "Bash", "bash other.sh; " + mention + ADAPTER.split(" ", 1)[1] + "new.sh")]
+            self.assert_fails("codex: no record for PreToolUse|new.sh|Bash")
+        for assignment in ("G=", "G+=", "G[0]="):
+            command = f"bash other.sh; {assignment}/p/guard_adapter.py test -f new.sh"
+            self.codex[1:] = [("PreToolUse", "Bash", command)]
+            self.assert_fails("codex: no record for PreToolUse|new.sh|Bash")
+
+    def test_live_form_of_a_codex_command(self):
+        """The command of the first guard in .codex/hooks.json of this repository."""
+        live = json.loads((SCRIPT.parents[1] / ".codex/hooks.json").read_text(encoding="utf-8"))
+        command = next(hook["command"] for group in live["hooks"]["PreToolUse"] for hook in group["hooks"]
+                       if "guard_adapter.py" in hook["command"])
+        self.assertIn("destructive-guard.sh", command)
+        self.codex[0] = ("PreToolUse", "Bash", command.replace("destructive-guard.sh", "a.sh"))
+        self.assert_passes()
+
+    def test_guards_assigned_twice(self):
+        self.guards = '{"Bash": ("a.sh",)}\nGUARDS = {"Bash": ("b.sh",)}'
+        self.assert_fails("GUARDS may be assigned once", code=2)
+
+    def test_guards_changed_in_place(self):
+        for change in ('GUARDS["Bash"] = ()', 'del GUARDS["Bash"]', "GUARDS.clear()", "G = GUARDS",
+                       "dict.clear(GUARDS)", "GUARDS |= {}", "import os as GUARDS", "from os import GUARDS"):
+            self.guards = '{"Bash": ("a.sh",)}\n' + change
+            self.assert_fails("GUARDS may be assigned once", code=2)
+        self.guards = '{}\nif False:\n    GUARDS = {"Bash": ("a.sh",)}'
+        self.assert_fails("GUARDS may be assigned once", code=2)
+        self.guards = '{"Bash": ["a.sh"]}'
+        self.assert_fails("GUARDS is not a literal dict of tuples", code=2)
+        self.guards = '{"Bash": ("a.sh",)}\nprint(GUARDS["Bash"])'
+        self.assertNotIn("GUARDS", self.run_check().stderr)
 
     def test_unreadable_wiring(self):
         for guards in ("dict(Bash=('a.sh',))", "{}"):
@@ -206,7 +265,21 @@ class Records(ParityCase):
         self.assert_passes()
         self.codex.pop()
         self.analog(host_only=True)
-        self.assertIn("codex: on the machine only, not verified here: new.sh", self.assert_passes())
+        self.assert_fails("host_only is for kimi")
+
+    def test_analog_on_the_machine_only(self):
+        self.guards = '{"Bash": ("a.sh",)}'
+        self.codex.append(("PreToolUse", "apply_patch", ADAPTER + "new.sh"))
+        self.analog(by="own.py", tools={"Write": "Write"}, host_only=True)
+        self.records["analogs"]["kimi"] = self.records["analogs"].pop("codex")
+        self.records["analogs"]["codex"] = []
+        self.assert_fails("own.py is not in the repository")
+        for outside in ("/bin/sh", "../own.py", "CLAUDE.md", " "):
+            self.records["analogs"]["kimi"][0]["by"] = outside
+            self.assert_fails(f"{outside.strip()} is not a .sh or .py path inside the repository")
+        self.records["analogs"]["kimi"][0]["by"] = "own.py"
+        (self.root / ".codex/hooks/own.py").touch()
+        self.assertIn("kimi: on the machine only, not verified here: new.sh", self.assert_passes())
 
     def test_analog_covers_only_named_tools(self):
         self.claude[-1] = ("PreToolUse", "Write|Read", CLAUDE + "new.sh")
@@ -217,12 +290,11 @@ class Records(ParityCase):
 
     def test_analog_mode(self):
         self.claude[-1:] = [("PreToolUse", "Write", CLAUDE + f"new.sh --mode={mode}") for mode in ("write", "exec")]
-        self.guards = '{"Bash": ("a.sh",), "Write": ("new.sh --mode=write", "new.sh --mode=exec")}'
         self.wire_own("apply_patch")
         self.analog(program="new.sh --mode=write")
         result = self.run_check()
         self.assertIn("codex: no record for PreToolUse|new.sh --mode=exec|Write", result.stderr)
-        self.assertNotIn("--mode=write", result.stderr)
+        self.assertNotIn("codex: no record for PreToolUse|new.sh --mode=write", result.stderr)
 
     def test_analog_fields(self):
         self.wire_own("apply_patch")
@@ -250,19 +322,37 @@ class DebtOnlyShrinks(ParityCase):
         self.guards = '{"Bash": ("a.sh",), "Write": ("old.sh", "new.sh")}'
         self.records["debt"]["codex"] = {"PreToolUse|old.sh": ["Write"]}
 
-    def test_same_debt_and_first_snapshot(self):
+    def test_same_debt_and_no_records_at_the_ref(self):
         self.commit_base()
         self.assert_passes("--base-ref", "HEAD")
         self.git("rm", "-q", "--cached", RECORDS)
         self.git("commit", "-qm", "no records")
-        self.assertIn("first snapshot", self.assert_passes("--base-ref", "HEAD"))
+        self.assert_fails(f"HEAD has no {RECORDS}", "--base-ref", "HEAD", code=2)
+
+    def test_snapshot_is_compared_by_default(self):
+        self.commit_base()
+        result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "--base-ref", "HEAD"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("base ref '2cfa86a5e1e8c4e455decc3d1b74c071dba520b8' not found", result.stderr)
+
+    def test_merged_growth_is_seen_from_the_snapshot(self):
+        self.commit_base()
+        self.git("tag", "snapshot")
+        self.claude.append(("PreToolUse", "Write", CLAUDE + "new.sh"))
+        self.records["debt"]["codex"]["PreToolUse|new.sh"] = ["Write"]
+        self.write()
+        self.git("commit", "-qam", "grown debt")
+        self.assert_passes("--base-ref", "HEAD")
+        self.assert_fails("new entry since snapshot: PreToolUse|new.sh|Write",
+                          "--base-ref", "HEAD", "--snapshot", "snapshot")
 
     def test_swap_with_the_same_count(self):
         self.commit_base()
         self.claude[-1] = ("PreToolUse", "Write", CLAUDE + "new.sh")
         self.records["debt"]["codex"] = {"PreToolUse|new.sh": ["Write"]}
         self.assert_passes()
-        self.assert_fails("debt may only shrink, new entry: PreToolUse|new.sh|Write", "--base-ref", "HEAD")
+        self.assert_fails("debt may only shrink, new entry since HEAD: PreToolUse|new.sh|Write", "--base-ref", "HEAD")
 
     def test_smaller_debt(self):
         self.commit_base()
@@ -273,6 +363,8 @@ class DebtOnlyShrinks(ParityCase):
     def test_unknown_base_ref(self):
         self.commit_base()
         self.assert_fails("base ref 'nowhere' not found", "--base-ref", "nowhere", code=2)
+        self.assert_fails("base ref '' not found", "--base-ref", "", code=2)
+        self.assert_fails("base ref 'gone' not found", "--base-ref", "HEAD", "--snapshot", "gone", code=2)
 
 
 if __name__ == "__main__":

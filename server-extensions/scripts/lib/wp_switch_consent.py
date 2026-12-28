@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Pilot consent for switching to another WP inside one conversation (WP-561 F104).
 
-`record` runs in the UserPromptSubmit hook: it turns a pilot message into
-{"grant": [...], "revoke": [...] | "all"} stored next to the message in the
-pilot-witness journal. `check` runs in `session-guard.sh open`: it compares the
+`record` runs in the UserPromptSubmit hook (Codex imports `parse_message` instead):
+it turns a pilot message into {"grant": [...], "revoke": [...] | "all"} stored next
+to the message in the pilot-witness journal. `check` runs in `session-guard.sh open`: it compares the
 WP being opened with the last working WP of the conversation and looks for an
 unused consent.
 
@@ -29,6 +29,13 @@ WP_MENTION = re.compile(
     r"(?<![\w-])(?:рп|wp)[\s\-‑–№]{0,2}([1-9][0-9]{0,3}(?:/[1-9][0-9]{0,3})*)(?![\w])",
     re.IGNORECASE,
 )
+# The exact switch question; the WP title in «» may follow the number.
+SWITCH_QUESTION = r"перейти\s+на\s+" + WP_MENTION.pattern + r"(?:\s*«[^«»\n]*»)?\s*\?"
+FORM_QUESTION = re.compile(r"\s*" + SWITCH_QUESTION + r"\s*(.*)", re.IGNORECASE | re.DOTALL)
+FINAL_QUESTION = re.compile(r"(?:\A|[.!?…;]\s|\n)[\s-]*" + SWITCH_QUESTION + r"\s*\Z", re.IGNORECASE)
+NEXT_STEP_LINE = re.compile(r"^\W*Дальше\b[^:\n]{0,12}:.*$", re.MULTILINE)
+# Context the editor adds around the pilot's words; everything else in the prompt is theirs.
+EDITOR_CONTEXT = re.compile(r"<(ide_\w+|system-reminder)\b[^>]*>.*?</\1>", re.DOTALL)
 QUOTES = (r"«[^«»]*»", r"“[^“”]*”", r"„[^„“]*“", r'"[^"\n]*"')
 ORDER_VERBS = frozenset(
     "сделай сделайте делай делайте реализуй реализуйте займись займитесь переходи переходите "
@@ -57,6 +64,18 @@ YES_ANSWERS = frozenset(
 REPORTED_SPEECH = (
     r"(?<![а-яё])(?:напис|напиш|ответ|пиш|говор|сказ|прос|предлож|переда|отправ|сообщ)[а-яё]*"
     r"[^:\n.!?]*?(?::|,\s*что(?![а-яё]))|отч[её]т[^:\n]{0,40}:[ \t]*\n"
+)
+# Codex delivers an answer given in its question form as a prompt that is this block and
+# nothing else; the same block quoted inside a message is not an answer.
+FORM_REPLY = re.compile(
+    r"\s*<send_user_message_question_reply>\s*(\[.*\])\s*</send_user_message_question_reply>\s*",
+    re.DOTALL,
+)
+FORM_YES = frozenset("да ок окей перейти переходи переходите переходим".split())
+# Between "yes" and the number only these may stand: "Да, исправить в РП-560" agrees,
+# "Да, я понял про РП-560" does not.
+FORM_AGREE_WORDS = FORM_YES | ORDER_VERBS | INFINITIVES | frozenset(
+    "на в по к исправить исправляй исправляйте продолжить работать открыть открывай оформить оформляй".split()
 )
 BARE_STOP_TOKENS = 3  # a stop word without a WP number revokes only in a message this short
 
@@ -104,6 +123,12 @@ def mentions(words):
     return [w for w in words if w.startswith("wp:")]
 
 
+def _whole_answer(text):
+    """Every word of an answer, quoted ones too: a dropped tail could be "но не сейчас"."""
+    text = EDITOR_CONTEXT.sub(" ", text)
+    return [] if "?" in text else tokens(text)
+
+
 def _ends_phrase(words, index):
     """Nothing but phase numbers after the WP token."""
     return all(re.fullmatch(r"ф[0-9]+", word) for word in words[index + 1:])
@@ -148,17 +173,64 @@ def _starts_with_wp(sentence, words):
     return [words[0]] if not rest or rest[0] in ADDRESS_TAIL else []
 
 
-def _asked_switch(previous_reply):
-    """WP numbers of the single question "Перейти на РП-N?" in the agent's reply."""
+def asked_switch(previous_reply):
+    """WP numbers of the question "Перейти на РП-N?" that closes the agent's reply.
+
+    It has to be the only question and the last thing said. The "Дальше:" line may follow
+    when it is about the same switch: otherwise "да" could answer that line instead.
+    """
     if not previous_reply:
         return []
-    questions = [s for s in sentences(re.sub(r"[*_]", "", previous_reply)) if s.endswith("?")]
-    if len(questions) != 1:
+    reply = re.sub(r"[*_]", "", previous_reply)
+    question = FINAL_QUESTION.search(NEXT_STEP_LINE.sub("", reply))
+    if not question:
         return []
-    words = tokens(questions[0])
-    if len(words) == 3 and words[:2] == ["перейти", "на"] and words[2].startswith("wp:"):
-        return numbers(words[2])
-    return []
+    target = "wp:" + question[1]
+    # The last line may be the tail of "Остаться или\nперейти на РП-N?" or somebody's quoted words.
+    if [tokens(s) for s in sentences(reply) if s.endswith("?")] != [["перейти", "на", target]]:
+        return []
+    for line in NEXT_STEP_LINE.findall(reply):
+        if not {target, "перейти", "переход"}.intersection(tokens(line)):
+            return []
+    return numbers(target)
+
+
+def _form_answer_agrees(words, target, explained):
+    """A bare "yes", or a short option that starts with one and ends with the asked WP.
+
+    Text after the question ("Или остаться в РП-561") may change what a bare "yes" means.
+    """
+    if " ".join(words) in YES_ANSWERS or words == ["перейти"]:
+        return not explained
+    return (len(words) > 1 and words[0] in FORM_YES and words[-1] == target
+            and FORM_AGREE_WORDS.issuperset(words[:-1]))
+
+
+def _parse_form_reply(payload):
+    """Consent given in the Codex question form.
+
+    Only a form with the switch question alone grants: an answer to a second question
+    ("Когда переходить?") may limit the first one. A refusal counts in any form.
+    """
+    try:
+        pairs = json.loads(payload)
+    except ValueError:
+        return {}
+    answered = []
+    for pair in pairs:
+        question, answer = (pair.get("question"), pair.get("answer")) if isinstance(pair, dict) else (None, None)
+        asked = FORM_QUESTION.fullmatch(question) if isinstance(question, str) else None
+        if asked and isinstance(answer, str):
+            answered.append(("wp:" + asked[1], bool(asked[2]), answer))
+    if len(answered) != 1:
+        return {}
+    target, explained, answer = answered[0]
+    words = _whole_answer(answer)
+    if words[:1] == ["нет"]:
+        return {"revoke": numbers(target)}
+    if len(pairs) == 1 and _form_answer_agrees(words, target, explained):
+        return {"grant": numbers(target)}
+    return {}
 
 
 def _revocation(words, message_length, ordered):
@@ -184,6 +256,9 @@ def parse_message(prompt, previous_reply=None):
     Sentences are read in order: a later order overrides an earlier "stop" and
     a later "stop" cancels an earlier order of the same message.
     """
+    form = FORM_REPLY.fullmatch(prompt)
+    if form:
+        return _parse_form_reply(form[1])
     parsed = [(s, tokens(s)) for s in sentences(prompt)]
     length = sum(len(words) for _, words in parsed)
     orders, revoke = set(), set()
@@ -201,8 +276,8 @@ def parse_message(prompt, previous_reply=None):
                 revoke |= taken_back
 
     grant = numbers(orders.pop()) if len(orders) == 1 else []
-    if " ".join(w for _, words in parsed for w in words) in YES_ANSWERS:
-        grant = _asked_switch(previous_reply)
+    if " ".join(_whole_answer(prompt)) in YES_ANSWERS:
+        grant = asked_switch(previous_reply)
 
     result = {}
     if grant:
