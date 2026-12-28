@@ -640,6 +640,9 @@ class GuardLagTest(unittest.TestCase):
 class RuleListTest(unittest.TestCase):
     """WP-592 F15: the rule list on GitHub against the rules pack on GitHub, with the real generator."""
 
+    # Names of old rules: under any other name a rule is new and must state its agents.
+    FILES = {101: "AR.101-snapshot-before-action.md", 102: "AR.102-incident-all-backends.md"}
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -663,7 +666,7 @@ class RuleListTest(unittest.TestCase):
     def rule(self, number, *lines, priority=7, status="active", event="e"):
         head = [f"id: AR.{number}", "name: x", "type: behavioural", f"priority: {priority}", f"status: {status}",
                 f"triggers: [{event}]", "tests: {positive: [a], negative: [b]}", *lines]
-        (self.pack / "rules" / f"AR.{number}-x.md").write_text("---\n" + "\n".join(head) + "\n---\n")
+        (self.pack / "rules" / self.FILES[number]).write_text("---\n" + "\n".join(head) + "\n---\n")
         self.publish(self.pack, "rules")
 
     def generate(self, *args):
@@ -755,7 +758,7 @@ class RuleListTest(unittest.TestCase):
     def test_rejected_rule_is_not_mistaken_for_a_delivery_gap(self):
         self.rule(102, priority=4)
         reason = self.found()[2]
-        self.assertIn("отброшены сборщиком с ошибкой: AR.102-x.md: behavioural rule must have priority 6-10", reason)
+        self.assertIn("отброшены сборщиком с ошибкой: AR.102-incident-all-backends.md: behavioural rule must have priority 6-10", reason)
         self.assertNotIn("не доехали", reason)
 
     def test_check_writes_nothing(self):

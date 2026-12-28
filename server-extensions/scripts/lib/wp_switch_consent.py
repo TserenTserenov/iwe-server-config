@@ -15,6 +15,7 @@ Known limit: if the agent's last reply has not reached the transcript yet and th
 pilot answers "yes" twice in a row, the second one is read against the older reply.
 """
 import argparse
+import itertools
 import json
 import re
 import sys
@@ -47,12 +48,47 @@ WEAK_VERBS = frozenset("давай давайте теперь".split())  # orde
 FILLERS = frozenset("на по над к ка теперь сейчас пожалуйста же ж все".split())
 NOT_NOW = frozenset(
     "не нет ни отмена отменить стоп подожди подождите погоди погодите оставь оставьте "
-    "позже потом рано ли если когда".split()
+    "позже потом затем рано ли если когда".split()
 )
 QUESTION_WORDS = frozenset("что как где почему зачем сколько какой какая какие".split())
 REFUSAL_AFTER = (
     "не трогай", "не трогайте", "не делай", "не делайте", "пока не", "ни при",
-    "отложим", "позже", "потом", "завтра", "после", "закрыт", "ждет",
+    "закрыт", "ждет",
+)
+# An order to switch later is not a consent to switch now. These are matched on normalized
+# words and only where they belong to the switch: "сделай РП-700, завтра посмотрю" is an order.
+LINK = r"(?:но|только|лишь|а|и|просто|однако|хотя|правда|лучше|давай|можно|да|ок|уже|тогда)"
+# The next step of the ordered work. A closed list: endings do not tell "заливай" from "если".
+DO_NEXT = r"(?:заливай|залей|закрывай|закрой|запушь|опубликуй|напиши|проверь|пришли|покажи|доложи)(?:те)?\b"
+LATER = (
+    rf"(?:не (?:прямо |совсем )?(?:сейчас|сегодня|сразу)|потом(?! {DO_NEXT})|отложим|(?:как|когда) скажу|"
+    r"(?:чуть |немного )?(?:позже|попозже)|(?:после)?завтра(?: (?:утром|днем|вечером))?|вечером|утром|"
+    r"в(?:о)? (?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)|"
+    r"(?:на|в) следующ[а-я]+ (?:недел[а-я]|сесси[а-я]|бесед[а-я]|раз)|"
+    r"через (?:[а-я0-9]+ )?(?:полчаса|час|минут|день|дня|дней|недел|месяц)[а-я]*)"
+)
+FIRST = r"(?:сначала|сперва|вначале|перед этим|до этого)"
+# "после этого заливай" continues the work; "после этого" and "после этого созвона" postpone it.
+AFTER = rf"(?:после(?! (?:этого|чего) {DO_NEXT}))"
+CONDITION = rf"(?:если|когда|как только|пока не|как [а-я]+(?:ишь|ешь|ите|ете)\b|{AFTER}|дождись|дождитесь|дождавшись)"
+FINISH = r"(?:закр|заверш|законч|додела)[а-я]*(?: (?:с|по|в|над|работу|фазу|сессию)(?= ))*?"
+CURRENT = r"текущ[а-я]*|wp:[0-9/]+"
+NOT_RIGHT_NOW = re.compile(r"\b(?:не (?:прямо |совсем )?(?:сейчас|сегодня|сразу)|отложим)\b")
+# "завтра посмотрю", "через час вернусь": the pilot's own plans, not the time of the switch.
+# "позже, я скажу" and "потом посмотрим" are not among them: they put the switch off.
+OWN_PLANS = r"(?:(?:я|мы) )?(?:посмотрю|проверю|вернусь|гляну)\b"
+LATER_HERE = rf"{LATER}\b(?! {OWN_PLANS})"
+TAIL_DEFERS = re.compile(
+    rf"(?!и |а )(?:{LINK} )*(?:{LATER_HERE}|{CONDITION}\b|(?:перед этим|до этого)\b)|"
+    rf".*\b(?:но|только|лишь|однако|хотя|просто) (?:{LATER_HERE}|{CONDITION}\b|{FIRST}\b)"
+)
+HEAD_DEFERS = re.compile(rf"(?:.*\b)?(?:{CONDITION}\b.*|{LATER}(?: {LINK})*)")
+REFUSING_ANSWER = re.compile(rf"(?:пока )?нет\b|(?:{LINK} )*{LATER_HERE}")
+ONLY_DEFERS = re.compile(rf"(?:{LINK} )*{LATER}(?: (?:{LINK}|{LATER}))*")
+FINISH_FIRST = re.compile(
+    rf"\b(?:{FIRST} (?:[^ ]+ ){{0,6}}?|(?:но|только) ){FINISH} (?P<other>{CURRENT}|эт[а-я]+|сесси[а-я]+|фаз[а-я]+)|"
+    # "Когда закончишь фазу, напиши" is about the ordered work itself.
+    rf"\b(?:после|когда|как только|как) {FINISH} (?P<named>{CURRENT})"
 )
 ADDRESS_TAIL = ORDER_VERBS | frozenset("псз сз продолжаем начинаем начинай начинайте".split())
 STOP_WORDS = frozenset("стоп отмена отменяю отбой подожди подождите погоди погодите передумал передумала".split())
@@ -131,46 +167,82 @@ def _whole_answer(text):
 
 def _ends_phrase(words, index):
     """Nothing but phase numbers after the WP token."""
-    return all(re.fullmatch(r"ф[0-9]+", word) for word in words[index + 1:])
+    return not _tail(words, index)
 
 
-def _is_order_verb(words, verb_at, wp_at):
-    verb = words[verb_at]
-    if verb in ORDER_VERBS:
-        return True
-    if verb in INFINITIVES:
+def _tail(words, index):
+    """Words after the WP token and its phase numbers."""
+    return " ".join(itertools.dropwhile(re.compile(r"ф[0-9]+").fullmatch, words[index + 1:]))
+
+
+def _is_order_verb(words, verb_at):
+    if words[verb_at] in INFINITIVES:
         return verb_at > 0 and words[verb_at - 1] in ("нужно", "надо")
-    return verb in WEAK_VERBS and _ends_phrase(words, wp_at)
+    return words[verb_at] in ORDER_VERBS | WEAK_VERBS
+
+
+def _finishes_first(text, ordered):
+    """The words ask to finish the current work, not the ordered WP, before the switch."""
+    return any((match["other"] or match["named"]) not in ordered for match in FINISH_FIRST.finditer(text))
+
+
+def _defers_previous(words):
+    """A sentence that only says when: "Но не сейчас.", "После обеда.", "Но если пройдут тесты."
+
+    "Завтра дедлайн." is urgency, not a delay.
+    """
+    text = " ".join(words)
+    short = (words[0] in ("но", "только") and len(words) <= 4) or (words[0] == "после" and len(words) == 2)
+    return bool(ONLY_DEFERS.fullmatch(text) or (short and TAIL_DEFERS.match(text)))
+
+
+def _is_deferred(words, start, index):
+    """The order whose phrase begins at `start` and names the WP at `index` is for later."""
+    tail = _tail(words, index)
+    return bool(
+        HEAD_DEFERS.fullmatch(" ".join(words[:start])) or TAIL_DEFERS.match(tail)
+        or NOT_RIGHT_NOW.search(tail) or _finishes_first(" ".join(words), [words[index]])
+    )
 
 
 def _verb_orders(sentence, words):
-    """WP tokens that are the direct object of an order verb. A question orders nothing."""
+    """WP tokens that are the direct object of an order verb: (to do now, to do later).
+
+    A question orders nothing.
+    """
+    now, later = [], []
     if sentence.endswith("?"):
-        return []
+        return now, later
     verbs = ORDER_VERBS | INFINITIVES | WEAK_VERBS
-    found = []
     for index, word in enumerate(words):
         if not word.startswith("wp:"):
             continue
         verb_at = index - 1
         while verb_at >= 0 and words[verb_at] in FILLERS and words[verb_at] not in verbs:
             verb_at -= 1
-        if verb_at < 0 or not _is_order_verb(words, verb_at, index):
+        if verb_at < 0 or not _is_order_verb(words, verb_at):
             continue
-        refused = NOT_NOW.intersection(words[max(0, verb_at - 3):verb_at])
-        if not refused and not " ".join(words[index + 1:index + 4]).startswith(REFUSAL_AFTER):
-            found.append(word)
-    return found
+        start = verb_at - (words[verb_at] in INFINITIVES)  # "нужно сделать" is one phrase
+        if _is_deferred(words, start, index):
+            later.append(word)
+        elif (not NOT_NOW.intersection(words[max(0, verb_at - 3):verb_at])
+              and not _tail(words, index).startswith(REFUSAL_AFTER)
+              and (words[verb_at] not in WEAK_VERBS or _ends_phrase(words, index))):
+            now.append(word)
+    return now, later
 
 
 def _starts_with_wp(sentence, words):
-    """A short address: "РП-N", "РП-N Ф3", "РП-N ПСЗ", "РП-N, начинаем ..."."""
-    if not words or not words[0].startswith("wp:") or len(mentions(words)) != 1:
-        return []
-    if sentence.endswith("?") or (NOT_NOW | QUESTION_WORDS).intersection(words):
-        return []
-    rest = [word for word in words[1:] if not re.fullmatch(r"ф[0-9]+", word)]
-    return [words[0]] if not rest or rest[0] in ADDRESS_TAIL else []
+    """A short address: "РП-N", "РП-N Ф3", "РП-N ПСЗ", "РП-N, начинаем ...": (now, later)."""
+    if not words or not words[0].startswith("wp:") or len(mentions(words)) != 1 or sentence.endswith("?"):
+        return [], []
+    rest = _tail(words, 0).split()
+    addressed = bool(rest) and rest[0] in ADDRESS_TAIL
+    if (addressed and TAIL_DEFERS.match(" ".join(rest[1:]))) or ONLY_DEFERS.fullmatch(" ".join(rest)):
+        return [], [words[0]]
+    if (NOT_NOW | QUESTION_WORDS).intersection(words):
+        return [], []
+    return ([words[0]] if not rest or addressed else []), []
 
 
 def asked_switch(previous_reply):
@@ -262,12 +334,23 @@ def parse_message(prompt, previous_reply=None):
     parsed = [(s, tokens(s)) for s in sentences(prompt)]
     length = sum(len(words) for _, words in parsed)
     orders, revoke = set(), set()
+    finish_first = False
     for position, (sentence, words) in enumerate(parsed):
-        found = _verb_orders(sentence, words)
+        text = " ".join(words)
+        found, later = _verb_orders(sentence, words)
         if position == 0:
-            found += _starts_with_wp(sentence, words)
+            address = _starts_with_wp(sentence, words)
+            found, later = found + address[0], later + address[1]
+        if finish_first:  # "Сначала закрой РП-561. Переходи на РП-700."
+            found, later = [], later + found
+        elif not found and not later:
+            finish_first = _finishes_first(text, orders)
+            if finish_first or _defers_previous(words):  # "Сделай РП-700. Но не сейчас."
+                later = list(orders)
         orders.update(found)
         taken_back = _revocation(words, length, bool(found))
+        if not taken_back:
+            taken_back = {n for token in later for n in numbers(token)}
         if taken_back == "all":
             orders, revoke = set(found), "all"
         elif taken_back:
@@ -276,8 +359,11 @@ def parse_message(prompt, previous_reply=None):
                 revoke |= taken_back
 
     grant = numbers(orders.pop()) if len(orders) == 1 else []
-    if " ".join(_whole_answer(prompt)) in YES_ANSWERS:
+    answer = " ".join(_whole_answer(prompt))
+    if answer in YES_ANSWERS:
         grant = asked_switch(previous_reply)
+    elif revoke != "all" and (REFUSING_ANSWER.match(answer) or _finishes_first(answer, orders)):
+        revoke.update(asked_switch(previous_reply))
 
     result = {}
     if grant:

@@ -24,15 +24,25 @@ HOME="$H" python3 -c 'import yaml' 2>/dev/null || fail "PyYAML is not importable
 # The synthetic pack is a plain folder, so the rules are read from its files (section 9 covers the default).
 gen() { HOME="$H" python3 "$GEN" --rules-ref WORKTREE "$@" >"$TMP/out" 2>"$TMP/err"; }
 reset_pack() { rm -rf "$H/IWE"; mkdir -p "$PACK" "$H/IWE/.claude"; }
+# An old rule is told by its file name, so a bare old number gets the name it had in the pack.
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import check_rule_agents as c; print("\n".join(c.OLD_RULES))' \
+    "$(dirname "$GEN")" > "$TMP/old-rules" || fail "the list of old rules is not importable"
+rule_file() {  # AR.001 -> AR.001-wp-gate.md; a new number and a full name stay as they are
+    local old
+    old=$(grep "^$1-" "$TMP/old-rules")
+    printf '%s.md' "${old:-$1}"
+}
 # rule ID TYPE PRIORITY [extra frontmatter lines...]: a valid rule plus the extras.
+# ID may be a full file name, AR.001-other: another rule under an old number.
 rule() {
-    local id="$1" type="$2" prio="$3"; shift 3
+    local file id="${1%%-*}" type="$2" prio="$3"
+    file=$(rule_file "$1"); shift 3
     {
         printf -- '---\nid: %s\nname: rule %s\ntype: %s\npriority: %s\nstatus: active\n' "$id" "$id" "$type" "$prio"
         printf 'triggers: [evt]\ntests: {positive: [violation], negative: [compliant]}\n'
         for line in "$@"; do printf '%s\n' "$line"; done
         printf -- '---\nbody\n'
-    } > "$PACK/$id.md"
+    } > "$PACK/$file"
 }
 reg_field() { python3 -c 'import sys,yaml; r=yaml.safe_load(open(sys.argv[1])); x=[q for q in r["rules"] if q["id"]==sys.argv[2]][0]; print(x.get(sys.argv[3]))' "$REG" "$1" "$2"; }
 
@@ -172,7 +182,7 @@ expect_agents_invalid() {  # description, then the agents line
     for agent in claude codex kimi; do
         [ "$(agent_field AR.001 "$agent" status)" = "unknown" ] || fail "$what: $agent must be reset to unknown"
     done
-    grep -q '(agents reset) AR.001.md: agents' "$TMP/err" || fail "$what: reset must be reported on stderr: $(cat "$TMP/err")"
+    grep -q '(agents reset) AR.001-wp-gate.md: agents' "$TMP/err" || fail "$what: reset must be reported on stderr: $(cat "$TMP/err")"
 }
 expect_agents_invalid "agents not a mapping" 'agents: [claude]'
 expect_agents_invalid "unknown agent name" 'agents: {hermes: {status: enforced}}'
@@ -186,7 +196,7 @@ expect_agents_invalid "not_needed with blank reason" 'agents: {kimi: {status: no
 expect_agents_invalid "empty via" 'agents: {claude: {status: enforced, via: ""}}'
 expect_agents_invalid "unknown key in agent entry" 'agents: {claude: {status: enforced, by: x}}'
 
-# A new rule (number not in the pack on 2026-12-13, or `created` from 2026-12-14) without proper marks
+# A new rule (file name not in the pack on 2026-12-13, or `created` from 2026-12-14) without proper marks
 # for every agent stops both modes before the registry is written (WP-592 F13): the previous
 # registry and its locks stay. Old, undated and garbage-dated rules are not checked.
 FULL='claude: {status: enforced, via: x.sh}, codex: {status: not_enforced, reason: no hook}, kimi: {status: not_needed, reason: no hooks}'
@@ -201,7 +211,7 @@ expect_new_rule_refused() {  # description, expected stderr text, rule id, front
         if [ "$mode" = generate ]; then gen; else gen --validate; fi
         rc=$?
         [ "$rc" -eq 2 ] || fail "$what ($mode): must refuse with 2, got $rc"
-        grep -qF -- "(refused) $id.md: $expected" "$TMP/err" || fail "$what ($mode): reason not printed: $(cat "$TMP/err")"
+        grep -qF -- "(refused) $(rule_file "$id"): $expected" "$TMP/err" || fail "$what ($mode): reason not printed: $(cat "$TMP/err")"
         cmp -s "$REG" "$TMP/before.yaml" || fail "$what ($mode): the previous registry must stay untouched"
     done
 }
@@ -209,6 +219,8 @@ expect_new_rule_refused "new by number" 'new rule, agents not stated: claude, co
 expect_new_rule_refused "new by date" 'new rule, agents not stated: claude, codex, kimi' AR.010 'created: 2026-12-14'
 expect_new_rule_refused "new by quoted date" 'new rule, agents not stated: claude, codex, kimi' AR.011 'created: "2026-12-20"'
 expect_new_rule_refused "free old number" 'new rule, agents not stated: claude, codex, kimi' AR.015
+expect_new_rule_refused "other rule under an old number" 'new rule, agents not stated: claude, codex, kimi' AR.010-other
+expect_new_rule_refused "same with an old date" 'new rule, agents not stated' AR.010-other 'created: 2026-05-01'
 expect_new_rule_refused "number as a date" 'new rule, agents not stated' AR.012 'created: 20261214'
 expect_new_rule_refused "id differs from the name" "id 'AR.101' differs from the file name" AR.348 'id: AR.101'
 expect_new_rule_refused "unreadable" 'new rule, its frontmatter cannot be read' AR.348 'agents: [claude'

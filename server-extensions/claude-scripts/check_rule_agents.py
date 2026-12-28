@@ -10,8 +10,9 @@ A rule file states a status per agent in its `agents` block:
   partial       a wired check covers only a part of the rule; `via` names it
   not_enforced  nothing wired for this agent checks it; `reason` says why
   not_needed    deliberate exception; `reason` says why
-An old rule may leave an agent out (its status is unknown); a new one may not. New = its number
-was not in the pack on 2026-12-13, or `created` is 2026-12-14 or later.
+An old rule may leave an agent out (its status is unknown); a new one may not. New = its file name
+was not in the pack on 2026-12-13, or `created` is 2026-12-14 or later. So another rule under an old
+number is new, and so is a renamed old one. Not seen: other text put into a file that keeps its name.
 
 The type and the priority of every rule are checked too: the generator drops a rule where they
 disagree, so it would never reach an agent.
@@ -31,10 +32,178 @@ REQUIRED_TEXT = {"enforced": "via", "partial": "via", "not_enforced": "reason", 
 TEXT_FIELDS = ("via", "note", "reason")
 PRIORITY_OF_TYPE = {"structural": (1, 5), "behavioural": (6, 10), "procedural": (11, 15)}
 REQUIRED_FROM = datetime.date(2026, 12, 14)
-# The 169 rules of 2026-12-13. A gap here is a free number: a rule that takes it is new.
-OLD_NUMBERS = frozenset(
-    number for first, last in ((1, 14), (101, 115), (200, 209), (211, 222), (224, 293), (295, 340), (343, 344))
-    for number in range(first, last + 1))
+# The 169 rules of 2026-12-13, by file name. The list is closed: never add a name to it.
+OLD_RULES = frozenset("""
+AR.001-wp-gate
+AR.002-autonomy
+AR.003-arch-gate
+AR.004-push
+AR.005-close
+AR.006-pull-on-touch
+AR.007-checklist-verification
+AR.008-sc-gate
+AR.009-routing-gate
+AR.010-repo-touch-gate
+AR.011-security-gate
+AR.012-priority-gate
+AR.013-integration-gate
+AR.014-legacy-port-gate
+AR.101-snapshot-before-action
+AR.102-incident-all-backends
+AR.103-memory-drift
+AR.104-systemic-fix-review
+AR.105-entry-point-config
+AR.106-rebrand-end-to-end
+AR.107-auto-verify-code
+AR.108-script-errors-surface
+AR.109-domain-question-pack
+AR.110-instruction-deviation-warn
+AR.111-secret-in-chat
+AR.112-bypassrls-explicit-where
+AR.113-pii-consent-two-tier
+AR.114-pack-name-qualifier-broad-domain
+AR.115-substitution-ritual-superset
+AR.200-formal-vs-content
+AR.201-owner-integrity
+AR.202-log-incident-state
+AR.203-release-verification-trigger
+AR.204-pseudocode-marker-convention
+AR.205-rotation-verify-pass
+AR.206-pack-sot-hierarchy
+AR.207-three-cases-systemic-detector
+AR.208-wp-duplicate-precheck
+AR.209-audit-induced-reopen
+AR.211-numbered-id-pre-write-check
+AR.212-fmt-defaults-flat-name
+AR.213-ml-signal-cannot-affect-stage
+AR.214-honcho-attestator-exclusion
+AR.215-canonical-remote-org-repo
+AR.216-pre-commit-staged-only
+AR.217-case-vs-concept-pack-ontology
+AR.218-llm-proxy-mandatory-ingress
+AR.219-fmt-promotion-no-author-literal
+AR.220-pre-check-entry-point-coverage
+AR.221-pack-first-method-default
+AR.222-same-session-extracted-captures-defer
+AR.224-convention-discovery-grep-before-implementation
+AR.225-archgate-triggers-db-contract-invariant-change
+AR.226-role-id-collision-prevention-grep-before-assign
+AR.227-l3-extension-superseded-by-marker
+AR.228-backlog-sla-extraction-reports
+AR.229-integration-gate-promise-expansion
+AR.230-ui-path-first-on-pilot-howto
+AR.231-peer-session-close-style-self-check
+AR.232-ke-queue-pending-review-priority
+AR.233-id-rename-full-references-update
+AR.234-schema-registration-gate
+AR.235-commit-index-sanitize-shared-repo
+AR.236-method-doc-without-code-3x-estimate
+AR.237-mixed-acceptance-criteria-wp
+AR.238-umbrella-cannot-hold-child-acceptance
+AR.239-multilingual-section-validator
+AR.240-partial-fix-cold-review-explicit-list
+AR.241-blocking-rule-must-be-visible-at-action-time
+AR.242-id-collision-tiebreak-pending-reports
+AR.243-table-row-uniformity-rule
+AR.244-lazy-file-move-safety-check
+AR.245-wp-scope-extension-new-wp
+AR.246-ci-guard-grandfather-logic
+AR.247-trust-root-outside-changed-pr
+AR.248-role-passport-after-code
+AR.249-traceability-field-single-nature
+AR.250-multi-runtime-env-agnostic-design
+AR.251-peer-semantic-check-rule-compression
+AR.252-authored-file-deferred-exit-in-template-sync
+AR.253-format-rule-with-migration-script
+AR.254-speculative-analysis-without-binding-question
+AR.255-formatting-rule-explicit-scope
+AR.256-pilot-facing-full-style-contract
+AR.257-dead-code-verdict-requires-source-semantics
+AR.258-review-checks-why-not-only-what
+AR.259-ke-batch-oldest-batch-first
+AR.260-manifest-default-include-policy
+AR.261-static-dependency-analysis-blind-spots
+AR.262-acceptance-criteria-split-by-value-type
+AR.263-diagnostic-inaction-pattern
+AR.264-stale-blocked-by-cleanup
+AR.265-agent-dispatcher-unstaged-capture
+AR.266-format-check-all-attempts-equally
+AR.267-blocked-by-removal-state-marker
+AR.268-staged-artifact-resolution-in-hooks
+AR.269-promise-scripts-without-executor-gap
+AR.270-consent-gate-exception-fallback-denied
+AR.271-alert-channel-segregation
+AR.272-wp-registry-beats-frontmatter-for-status
+AR.273-env-var-conflict-fix-settings-not-skill
+AR.274-destructive-guard-hook-order-first
+AR.275-interrupted-session-prefix-without-report
+AR.276-hooks-dont-cover-other-agents-commits
+AR.277-protocol-file-size-check-before-diff
+AR.278-integrationgate-step3-reuse-role
+AR.279-weekly-pool-session-prep-hypothesis-not-commitment
+AR.280-hotfix-now-audit-separate-wp
+AR.281-role-attribute-mismatch-new-role-trigger
+AR.282-llm-compression-drops-attribution-lines
+AR.283-sync-core-text-not-compressible
+AR.284-reviewer-not-compressor-role
+AR.285-verifier-hands-off-does-not-fix
+AR.286-three-states-fail-vs-disabled
+AR.287-joined-lines-counter-counts-blocks-not-lines
+AR.288-pack-method-rewritten-to-match-working-code
+AR.289-cancelled-antipattern-without-enforcement-returns
+AR.290-pasted-agent-report-is-not-a-fact-source
+AR.291-canonical-registry-name-wins-over-synonym
+AR.292-verify-repo-topology-assumption-directly
+AR.293-headless-single-cli-lockin
+AR.295-new-severity-label-only-where-generic-is-overloaded
+AR.296-proof-of-delivery-declared-commits-not-branch-state
+AR.297-reference-by-name-not-line-number-in-shared-file
+AR.298-homonymy-after-public-utterance-not-forced-rename
+AR.299-parallel-uncommitted-work-sibling-file-or-revert
+AR.300-hard-criterion-not-softened-three-layer-record
+AR.301-planned-work-no-self-applied-incident-bypass-label
+AR.302-destructive-guard-runtime-path-not-text
+AR.303-classify-result-type-before-naming-wp
+AR.304-default-repo-scope-single-task-repo-explicit-extension
+AR.305-agent-readable-challenge-not-pilot-identity-proof
+AR.306-no-stash-without-pathspec-in-shared-checkout
+AR.307-destructive-guard-global-option-segmentation-incomplete
+AR.308-triage-finding-class-determines-owner-not-topic-match
+AR.309-delayed-exercise-revalidation
+AR.310-fpf-citation-requires-primary-source-not-derivative-reference
+AR.311-freeze-gate-repo-level-not-perceived-severity
+AR.312-repo-transfer-six-step-sequence-no-shortcuts
+AR.313-one-repo-one-home-mixed-content-split-before-move
+AR.314-self-written-allow-rule-addressed-to-classifier-is-red-flag
+AR.315-out-of-fix-scope-does-not-exempt-risk-escalation-to-owner
+AR.316-paraphrase-of-canon-tightens-rule
+AR.317-closed-whitelist-not-any-reason-for-gate-bypass
+AR.318-scope-cut-must-keep-incident-root-cause-not-false-dichotomy
+AR.319-sed-script-edit-same-scope-declaration-as-manual
+AR.320-blocking-gate-degrades-to-warning-under-uncertainty
+AR.321-alert-text-states-action-and-distinguishes-outcomes
+AR.322-standing-decision-narrows-escalation-to-risky-subset
+AR.323-manual-pilot-step-check-agent-has-equal-access
+AR.324-recipe-live-run-before-fixed-as-final
+AR.325-policy-refusal-exit-code-distinct-from-failure
+AR.326-quality-check-fail-open-journal-in-stop-hook
+AR.327-host-observer-not-second-writer
+AR.328-agent-write-path-realpath-verified-before-each-edit
+AR.329-template-file-with-author-source-edited-in-source-not-in-template
+AR.330-consent-covers-asked-scope-not-new-action-class
+AR.331-verify-peer-agent-claims
+AR.332-merged-branch-push-not-delivered
+AR.333-verify-file-modified-notes-no-hiding
+AR.334-remote-host-command-ssh-wrapper
+AR.335-secret-dump-tools-no-values-quoted
+AR.336-prod-db-queries-scoped-by-user-id
+AR.337-trigger-word-in-itemised-reply-addresses-item-object
+AR.338-address-executor-only-own-decision-and-unanswered
+AR.339-request-re-review-only-after-known-edits
+AR.340-name-reviewer-divergence-from-owner-decisions-in-next-iteration
+AR.343-preapproved-program-is-execution-surface-allowlist-of-reading-commands-not-denylist
+AR.344-checkable-result-worded-by-human-agent-transfers-words
+""".split())
 FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 FILE_ID_RE = re.compile(r"AR\.(\d+)(?=[-.])")
 
@@ -53,8 +222,7 @@ def created_date(value):
 
 
 def is_new(path, rule):
-    file_id = FILE_ID_RE.match(path.name)
-    if not file_id or int(file_id.group(1)) not in OLD_NUMBERS:
+    if path.stem not in OLD_RULES:
         return True
     created = created_date(rule.get("created"))
     return created is not None and created >= REQUIRED_FROM

@@ -12,8 +12,9 @@ H="$TMP/home"
 EXT="$TMP/ext"   # stands for the iwe-local-config clone: link targets live here
 mkdir -p "$H/IWE/.claude" "$H/IWE/PACK-agent-rules/rules" "$EXT"
 
+# The file name is that of an old rule: a new one would have to state its agents.
 # One valid synthetic rule: the real pack does not pass strict --validate.
-cat > "$H/IWE/PACK-agent-rules/rules/AR.001.md" <<'EOF'
+cat > "$H/IWE/PACK-agent-rules/rules/AR.001-wp-gate.md" <<'EOF'
 ---
 id: AR.001
 name: smoke rule
@@ -61,11 +62,11 @@ grep -q 'была бы отклонена с кодом 3' "$TMP/err" || fail "v
 
 # 3a. Same, with an invalid rule in the pack (the real pack fails strict validation):
 # exit 2 from validation, the symlink warning is still printed.
-printf -- '---\nid: AR.002\n---\nbody\n' > "$H/IWE/PACK-agent-rules/rules/AR.002.md"
+printf -- '---\nid: AR.002\n---\nbody\n' > "$H/IWE/PACK-agent-rules/rules/AR.002-autonomy.md"
 gen --validate; rc=$?
 [ "$rc" -eq 2 ] || fail "validate via link, invalid pack: expected 2, got $rc"
 grep -q 'была бы отклонена с кодом 3' "$TMP/err" || fail "validate via link, invalid pack: no warning"
-rm "$H/IWE/PACK-agent-rules/rules/AR.002.md"
+rm "$H/IWE/PACK-agent-rules/rules/AR.002-autonomy.md"
 
 # 4. --write-through-symlink -> target updated, link still a link.
 gen --write-through-symlink; rc=$?
