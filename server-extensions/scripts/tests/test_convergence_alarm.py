@@ -474,6 +474,16 @@ class MainTest(unittest.TestCase):
             self.main()
         self.assertIn("recovered, not sent: a", out.getvalue())
 
+    def test_foreign_state_restarts_the_episodes(self):
+        for content in ("[1]", '{"a": 1}', '{"a": {"x": 1}}', '{"a": {"relation": "x", "since": "soon"}}', "{"):
+            with self.subTest(content):
+                self.state.write_text(content)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(self.main(), 0)
+                self.assertIn("state unreadable", errors.getvalue())
+                self.assertFalse(json.loads(self.state.read_text())["a"]["alerted"])
+
     def test_failed_send_keeps_episode_unalerted(self):
         self.fake_notify('echo "iwe-notify: outcome=direct-failed"; exit 1')
         self.main()
@@ -645,6 +655,28 @@ class GuardLagTest(unittest.TestCase):
         self.assertIn("new-gate.sh", self.message_with(episode))
         self.assertEqual(self.message_with({**episode, "checks": {}}), "")  # first seen in this run
         self.assertEqual(self.message_with({**episode, "named_checks": [".claude/hooks/new-gate.sh"]}), "")
+
+    def test_program_a_check_relies_on_is_as_urgent_as_the_check(self):
+        for path in alarm.GUARD_PATHS:  # a renamed file would leave the list watching nothing
+            self.assertTrue((SCRIPTS.parent / path).exists(), path)
+        for path in (path for path in alarm.GUARD_PATHS if path.startswith("scripts/")):
+            with self.subTest(path):
+                self.lag_by(path, "scripts/session-guard.sh")
+                self.assertIn(f"(порог 45): {path}\n", self.message_after(46))
+
+    def test_check_missing_again_after_it_arrived_is_announced_again(self):
+        start, state = alarm.now_local(), {}
+
+        def pass_at(minute, *checks):
+            now = start + dt.timedelta(minutes=minute)
+            text = alarm.step(state, "a", "behind -1", 360, now, checks)
+            if text:  # delivered to the chat
+                state["a"].update(alerted=True, last_alert=now.isoformat(), named_checks=alarm.overdue_checks(state["a"], now))
+            return bool(text)
+
+        minutes_and_checks = ((0, "x"), (45, "x"), (60, "x"), (75,), (90, "x"), (120, "x"), (135, "x"), (150, "x"))
+        sent = [step[0] for step in minutes_and_checks if pass_at(*step)]
+        self.assertEqual(sent, [45, 135])
 
     def test_new_check_is_shown_before_the_announced_ones(self):
         old = [f".claude/hooks/a{n}.sh" for n in range(5)]

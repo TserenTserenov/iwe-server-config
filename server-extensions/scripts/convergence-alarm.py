@@ -27,9 +27,10 @@ Contract:
     no broker fetches it. Memory and its backup diverged on 15.11 and stayed so for five days without a
     word. Such a copy is fetched here (local path only, never the network); `ahead` is its normal state
     (pushes are manual), only behind/diverged/unreachable open an episode.
-  * GUARDS (WP-592 F15): when the commits a copy lacks touch the checks of the agents, their wiring or
-    the rule list, an alarm is due GUARD_LAG_MIN after the first of them was seen missing, not only at the
-    registry threshold, and names the files. Agents working without their checks is the one urgent
+  * GUARDS (WP-592 F15): when the commits a copy lacks touch the checks of the agents, their wiring,
+    the rule list or a program a check takes its decision from (pilot 28.12.2026), an alarm is due
+    GUARD_LAG_MIN after the first of them was seen missing, not only at the registry threshold, and
+    names the files. Agents working without their checks is the one urgent
     kind here (pilot 25.12.2026): it goes to the chat as a source of its own, everything else of this job
     goes to the digest (telegram-live-budget.conf): on 13.12 such a lag was reported after 6 h and without saying what had not arrived.
     Every copy is compared with origin/main, not with its own upstream: a copy on a named branch that
@@ -78,7 +79,12 @@ REPEAT_MIN = 360  # an alarmed episode that lasts is repeated this often (6 h), 
 LOCAL_BACKUPS = (("memory", 360),)
 LOCAL_FETCH_TIMEOUT = 60
 GUARD_LAG_MIN = 45  # with the 15-minute interval of this job the message is handed over within an hour
-GUARD_PATHS = (".claude/hooks/", ".claude/settings.json", ".claude/rules-registry.yaml", ".codex/hooks/", ".codex/hooks.json")
+GUARD_PATHS = (
+    ".claude/hooks/", ".claude/settings.json", ".claude/rules-registry.yaml", ".codex/hooks/", ".codex/hooks.json",
+    # Programs whose answer a check acts on. session-guard.sh is left out: it changes almost daily and the
+    # checks mostly print its command (pilot 28.12.2026).
+    "scripts/wp-reopen-gate.sh", "scripts/lib/wp_switch_consent.py", "scripts/lib/session_close_evidence.py",
+)
 URGENT_RETRY_MIN = 60  # the next try for the chat after an urgent message went to the digest instead
 NAMES_SHOWN = 5
 MISSING_GUARDS = "копия без новых проверок из main"
@@ -489,6 +495,8 @@ def step(state, path, label, threshold, now, checks=()):
     kind_since = dt.datetime.fromisoformat(kind_since).astimezone() if kind_since else None
     if checks is not None:
         episode["checks"] = {name: episode.get("checks", {}).get(name, now.isoformat()) for name in checks}
+        for key in ("named_checks", "digested_checks"):  # a check that arrived and is missing again is news
+            episode[key] = [name for name in episode.get(key, ()) if name in episode["checks"]]
     if urgent_due(episode, now):
         return alarm_text(path, label, minutes, threshold, kind_since, repeat=False)
     if episode["alerted"]:
@@ -581,13 +589,27 @@ def deliver(state, messages, source_id, title, args, now):
     return True
 
 
+def is_episode(value):
+    """True for what every version of this program has written: a dict with a start time and a relation."""
+    if not isinstance(value, dict) or not isinstance(value.get("relation"), str):
+        return False
+    try:
+        dt.datetime.fromisoformat(value.get("since"))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def load_state(path):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or not all(map(is_episode, state.values())):
+            raise ValueError("not a table of episodes")
+        return state
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:  # a broken state restarts episodes; said aloud, not hidden
-        print(f"convergence-alarm: state unreadable ({exc.__class__.__name__}), starting over", file=sys.stderr)
+        print(f"convergence-alarm: state unreadable ({exc.__class__.__name__}: {exc}), starting over", file=sys.stderr)
         return {}
 
 

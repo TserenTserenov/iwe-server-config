@@ -90,11 +90,15 @@ class CheckTest(unittest.TestCase):
         self.assertIn("не читается", self.log[0])
         self.assertIn("stale_since", self.watcher_state())
 
-    def test_alarm_that_never_ran_is_logged(self):
+    def test_alarm_without_a_state_file_is_reported_after_the_observation(self):
         self.heartbeat.unlink()
-        self.check(0)
+        self.heartbeat.parent.rmdir()
+        for minute in range(0, 30, 5):
+            self.check(minute)
         self.assertFalse(self.sent.exists())
-        self.assertIn("ни разу", self.log[0])
+        self.assertIn("не оставил файла состояния", self.log[0])
+        self.check(30)
+        self.assertIn("нет следов ни одного прохода", self.sent.read_text())
 
 
 if __name__ == "__main__":

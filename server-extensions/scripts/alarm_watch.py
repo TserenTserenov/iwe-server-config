@@ -8,6 +8,7 @@ A Mac that has just woken up shows an old heartbeat too. The heartbeat therefore
 STALE_CONFIRM_MIN of unbroken passes: a live alarm (every 15 minutes) refreshes it within that time.
 The message goes where the source "convergence-alarm" goes: to the digest, not to the chat (pilot
 25.12.2026: only missing checks are urgent; making this one urgent takes his word).
+A missing file is a silent alarm too: this watcher runs only where the alarm is installed.
 Not covered: both jobs dead at once.
 """
 
@@ -29,8 +30,9 @@ ACCEPTED = ("iwe-notify: outcome=direct-sent", "iwe-notify: outcome=deferred")
 
 
 def step(seen, heartbeat, now):
-    """(new watcher state, message or None). `heartbeat` is the time of the alarm's last pass."""
-    if now - heartbeat < dt.timedelta(minutes=STALE_MIN):
+    """(new watcher state, message or None). `heartbeat` is the time of the alarm's last pass,
+    None when it has left no state file."""
+    if heartbeat and now - heartbeat < dt.timedelta(minutes=STALE_MIN):
         return {"last_pass": now.isoformat()}, None
     previous = seen.get("last_pass")
     seen = {**seen, "last_pass": now.isoformat()}
@@ -43,8 +45,9 @@ def step(seen, heartbeat, now):
         return seen, None
     if now.hour >= QUIET_FROM or now.hour < QUIET_TO:
         return seen, None
+    trace = f"последний проход {heartbeat:%d.%m %H:%M}" if heartbeat else "нет следов ни одного прохода"
     return seen, ("⚠️ Сторож отставания копий не работает, Мак\n\n"
-                  f"последний проход {heartbeat:%d.%m %H:%M}; об отставших проверках агентов сейчас никто не скажет\n"
+                  f"{trace}; об отставших проверках агентов сейчас никто не скажет\n"
                   "что сделать: попросить агента проверить задачу com.iwe.convergence-alarm и её журнал ошибок")
 
 
@@ -70,11 +73,12 @@ def check(root, log, now=None, notify=SCRIPTS / "iwe-notify", secrets=None):
     """One pass of the watcher for the workspace `root`."""
     now = now or dt.datetime.now().astimezone()
     runtime = Path(root) / ".iwe-runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
     try:
         heartbeat = dt.datetime.fromtimestamp((runtime / "convergence-alarm.json").stat().st_mtime).astimezone()
     except FileNotFoundError:
-        log("сторож отставания копий ещё ни разу не прошёл: проверять нечего")
-        return
+        log("сторож отставания копий не оставил файла состояния")
+        heartbeat = None
     state_path = runtime / "alarm-watch.json"
     try:
         seen, text = step(json.loads(state_path.read_text(encoding="utf-8")), heartbeat, now)
