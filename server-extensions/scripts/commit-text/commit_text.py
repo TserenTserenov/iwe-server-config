@@ -7,6 +7,8 @@ Usage: commit_text.py hint <file with the message>    the commit-msg hook; never
        commit_text.py report <folder with repositories> <since>
                                                       commits that still have a hint, by agent and repository
 
+<since> is a date without a time, the day starts at local midnight.
+
 The log has a line for every attempt: time, repository, hints, agent. An amended commit gives a
 new line, and the history keeps only the last text. So the share of hints in the log against the
 share in the report shows, roughly, whether agents rewrite the text after a hint.
@@ -16,7 +18,8 @@ more than a task number. Whether the text is clear is checked by the reading tes
 It does not know that a commit is amended: with new changes only they are counted, and an empty
 commit is taken for an amended text of the last one.
 Rules: memory/change-request-rules.md. Settings: settings.json next to this file.
-A repository without a remote is skipped: tests create such repositories by the dozen.
+A repository without a remote, or with only a folder as a remote, is skipped: tests create such
+repositories by the dozen.
 COMMIT_TEXT_CHECK=off turns the hint off for a program that writes commits itself.
 """
 
@@ -43,6 +46,7 @@ CODE = re.compile(
 )
 AGENT = re.compile(r"^co-authored-by:\s*(claude|kimi|codex|hermes)\b", re.IGNORECASE | re.MULTILINE)
 WORD = re.compile(r"[^\W\d_]{2,}")
+NETWORK_REMOTE = re.compile(r"\t(?!file:)[^/\s]+:")  # https://host/…, git@host:… or host:…, but not a folder
 LINE_LIMIT = 500  # the search for codes is slow on a very long line
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 
@@ -129,8 +133,8 @@ def hint(path):
         return
     if any(Path(git("rev-parse", "--git-path", name).strip()).exists() for name in IN_PROGRESS):
         return  # the text was written earlier, in another commit
-    if not git("remote").strip():
-        return  # a test repository, its commits would spoil the log
+    if not NETWORK_REMOTE.search(git("remote", "-v")):
+        return  # a test repository: no remote or only a folder; its commits would spoil the log
     settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
     message = Path(path).read_text(encoding="utf-8", errors="replace")
     title = split(message)[0]
@@ -152,7 +156,7 @@ def published_commits(root, since, settings):
     for repository in sorted(path.parent for path in Path(root).glob("*/.git")) + [Path(root)]:
         try:
             me = git("config", "user.email", folder=repository).strip()
-            log = git("log", "origin/HEAD", "--no-merges", f"--since={since}", f"--author={me}", "--shortstat",
+            log = git("log", "origin/HEAD", "--no-merges", f"--since={since} 00:00", f"--author={me}", "--shortstat",
                       "--format=%x01%H%x02%B%x02", folder=repository)  # fmt: skip
         except subprocess.CalledProcessError:
             print(f"skipped, no author or no origin/HEAD: {repository.name}", file=sys.stderr)

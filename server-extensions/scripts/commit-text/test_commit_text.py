@@ -109,6 +109,16 @@ class RealCommits(unittest.TestCase):
         self.assertEqual(self.git("commit", "-m", "WP-1").stderr, "")
         self.assertFalse(self.log.exists())
 
+    def test_only_a_network_remote_counts(self):
+        cases = {"/tmp/origin.git": False, "../origin.git": False, "file:///tmp/origin.git": False,
+                 "https://example.org/r.git": True, "git@example.org:o/r.git": True, "server:r.git": True}  # fmt: skip
+        for number, (address, is_logged) in enumerate(cases.items()):
+            self.git("config", "remote.origin.url", address)
+            self.change(f"{number}.md")
+            self.git("commit", "-m", GOOD)
+            self.assertEqual(self.log.exists(), is_logged, address)
+            self.log.unlink(missing_ok=True)
+
     def test_clear_commit_is_silent_and_logged_as_ok(self):
         self.change()
         self.assertEqual(self.git("commit", "-m", GOOD).stderr, "")
@@ -139,6 +149,15 @@ class RealCommits(unittest.TestCase):
                              capture_output=True, encoding="utf-8", env=self.environment)  # fmt: skip
         self.assertEqual(run.stdout.splitlines()[1:], ["agent -\t1\t1", "agent kimi\t1\t0", "all\t2\t1", "repository repo\t2\t1"])
         self.assertEqual(self.log.read_text().count("no-explanation"), 2)
+
+    def test_report_takes_the_first_day_from_midnight(self):
+        self.change()
+        moment = "2000-01-02T00:00:01"
+        self.git("commit", "-m", GOOD, GIT_AUTHOR_DATE=moment, GIT_COMMITTER_DATE=moment)
+        self.git("update-ref", "refs/remotes/origin/HEAD", "HEAD")
+        run = subprocess.run(["python3", "-I", str(HERE / "commit_text.py"), "report", str(self.home), "2000-01-02"], check=True,
+                             capture_output=True, encoding="utf-8", env=self.environment)  # fmt: skip
+        self.assertIn("all\t1\t0", run.stdout.splitlines())
 
     def test_broken_settings_do_not_stop_the_commit(self):
         copy = self.home / "copy"
