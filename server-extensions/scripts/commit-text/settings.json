@@ -1,0 +1,31 @@
+{
+  "small_change_lines": 10,
+  "min_title_words": 3,
+  "min_title_words_small": 2,
+  "rules_page": "~/IWE/memory/change-request-rules.md",
+  "automatic_titles": [
+    "^Merge ",
+    "^(Revert|Reapply) \"",
+    "^(fixup|squash|amend)! ",
+    "^(ledger|journal|inbox-check|inbox|note|day-close|week-close-start|week-close-done)\\b.*:",
+    "^feed\\(",
+    "^chore\\((session-index|quick-close|night-cycle|elar-window|manifest|glossary)\\)",
+    "^feat\\(dayplan\\)",
+    "^chore: auto-",
+    "^feat\\(dashboard\\): daily snapshot",
+    "^(auto|sync)(\\([^)]*\\))?: ",
+    "^chore\\((session|peer)\\): ",
+    "^docs\\(changelog\\)",
+    "^docs: записать итог сессии",
+    "^Update via Aisystant MCP",
+    "(?i)(^|[\\s:.])письм[оа]\\s+(и-\\d+|от|из|рп)",
+    "(?i)inbox letter from"
+  ],
+  "vague_titles": [
+    "(?i)\\breview (findings|fixes|comments|remarks)\\b",
+    "(?i)\\b(address|apply|fix(es)?( after| from)?) (the )?(independent |cold )?review\\b",
+    "(?i)(правки|исправления|замечания|доработки) (по|после) (\\S+ )?(ревью|проверк|замечани)\\S*",
+    "(?i)^(update|fix|fixes|changes|cleanup|wip|misc|обновление|правки|исправления|доработка|мелочи)[\\s.]*$",
+    "(?i)^(обновил|обновлен[аоы]?|update[ds]?) (карточк\\S*|файл\\S*|card|files?|docs)[\\s.]*$"
+  ]
+}

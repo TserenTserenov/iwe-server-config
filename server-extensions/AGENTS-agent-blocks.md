@@ -81,17 +81,11 @@ Co-Authored-By ставит только агент, реально участв
 
 ### Для коммитов с участием Kimi
 
-**Method 1 (preferred — template):**
 ```bash
-git commit -t ~/.git-commit-template-kimi -m "feat: description"
+git commit -m "<что изменилось>" -m "<зачем; что проверено>" --trailer "Co-Authored-By: Kimi <noreply@moonshot.ai>"
 ```
 
-**Method 2 (manual — if template unavailable):**
-```bash
-git commit -m "feat: description" --trailer "Co-Authored-By: Kimi <noreply@moonshot.ai>"
-```
-
-**Never** commit without the trailer. If you forget — amend immediately:
+**Never** commit without the trailer. Forgot — amend immediately:
 ```bash
 git commit --amend --trailer "Co-Authored-By: Kimi <noreply@moonshot.ai>"
 ```
@@ -99,7 +93,7 @@ git commit --amend --trailer "Co-Authored-By: Kimi <noreply@moonshot.ai>"
 ### Для коммитов с участием Codex (OpenAI)
 
 ```bash
-git commit -m "feat: description" --trailer "Co-Authored-By: Codex <noreply@openai.com>"
+git commit -m "<что изменилось>" -m "<зачем; что проверено>" --trailer "Co-Authored-By: Codex <noreply@openai.com>"
 ```
 
 Codex читает `AGENTS.md` нативно; в пир-сессиях выступает критиком (ревью без правок файлов → `Analyzed-by: Codex <noreply@openai.com>`, по правилу выше).
@@ -107,7 +101,7 @@ Codex читает `AGENTS.md` нативно; в пир-сессиях выст
 ### Для коммитов с участием Hermes (Nous Research)
 
 ```bash
-git commit -m "feat: description" --trailer "Co-Authored-By: Hermes <noreply@nousresearch.com>"
+git commit -m "<что изменилось>" -m "<зачем; что проверено>" --trailer "Co-Authored-By: Hermes <noreply@nousresearch.com>"
 ```
 
 ## IWE Instructions Level (Kimi headless)

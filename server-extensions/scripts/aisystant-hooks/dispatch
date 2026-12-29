@@ -29,6 +29,11 @@ if [ -n "$repo" ]; then
       ;;
     commit-msg)
       "$(find_perl)" "$here/english-only.pl" message "$repo" "$here/exceptions" < "$1"
+      # Git 2.54 and newer runs the hint about the text itself (scripts/commit-text/install.sh).
+      hint=${IWE_ROOT:-$HOME/IWE}/scripts/commit-text/commit_text.py
+      if [ -f "$hint" ] && ! git hook list commit-msg 2>/dev/null | grep -x commit-text >/dev/null; then
+        python3 -I "$hint" hint "$1" || true
+      fi
       ;;
   esac
 fi

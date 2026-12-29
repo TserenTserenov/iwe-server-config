@@ -2,6 +2,7 @@
 # Tests of the English-only hooks in temporary repositories. Usage: test.sh [folder with the hooks]
 set -u
 H=$(cd "${1:-$(dirname "$0")}" && pwd -P); D=$(mktemp -d); mkdir "$D/tmp"; trap 'rm -rf "$D"' EXIT; fail=0; n=0
+export IWE_ROOT="$D/no-iwe" XDG_STATE_HOME="$D/state"  # no hint and no real logs until the block about the hint
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$D/global" GIT_EDITOR=true
 printf '[core]\n\thooksPath = %s\n' "$H" > "$D/inc"
 printf '[user]\n\tname = t\n\temail = t@example.org\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n' > "$D/global"
@@ -186,6 +187,17 @@ echo 'x strings' >> "$D/home/.config/git/aisystant-hooks/exceptions"; mkdir "$D/
 cp "$D/home/.gitconfig" "$D/saved"; atHome git config --global core.hooksPath "$D/common"; t stop "installer reports common hooks that win" atHome bash "$H/install.sh"
 { printf '[core]\n\thooksPath = %s\n' "$D/common"; cat "$D/saved"; } > "$D/home/.gitconfig"; ln -s "$H/install.sh" "$D/link.sh"; t ok "installer through a link, with common hooks and no folder" atHome bash "$D/link.sh" "$D/absent"
 t ok "own exceptions are kept" grep -q '^x strings' "$D/home/.config/git/aisystant-hooks/exceptions"
+# The hint about the text (scripts/commit-text) goes through dispatch where git does not run hooks from its settings.
+if [ -d "$H/../commit-text" ]; then
+hints() { t ok "$1" test "$(grep -c 'Подсказка о тексте' "$D/hint.txt")" = "$2"; }
+mk hint https://github.com/aisystant/x.git; mkdir -p "$D/iwe/scripts"; cp -R "$H/../commit-text" "$D/iwe/scripts/"; export IWE_ROOT="$D/iwe"
+seq 20 > "$R/a.md"; raw add a.md; ci WP-1 > "$D/hint.txt" 2>&1; hints "hint through dispatch, once" 1; t ok "hint does not stop the commit" test "$(raw log -1 --format=%s)" = WP-1
+seq 20 > "$R/b.md"; raw add b.md; t stop "Russian message is stopped with the hint on" ci Правка
+git config --global hook.commit-text.command true; git config --global hook.commit-text.event commit-msg
+if git hook list commit-msg 2>/dev/null | grep -x commit-text > /dev/null; then ci WP-2 > "$D/hint.txt" 2>&1; hints "no second hint when git runs it itself" 0; else echo "skipped: this git does not run hooks from its settings"; fi
+git config --global --remove-section hook.commit-text; echo '{}' > "$IWE_ROOT/scripts/commit-text/settings.json"; seq 20 > "$R/c.md"; raw add c.md; t ok "broken settings of the hint do not stop the commit" ci WP-3
+export IWE_ROOT="$D/no-iwe"
+else echo "skipped: the hint, its program is not next to this folder"; fi
 touch "$B/block"; t stop "common hooks still run" atHome git -C "$B" commit --allow-empty -m Change; rm "$B/block"; t stop "and ours run with them" atHome git -C "$B" commit --allow-empty -m Правка; t ok "English passes both" atHome git -C "$B" commit --allow-empty -m Change
 t ok "one include for each address" test "$(grep -c includeIf "$D/home/.gitconfig")" = 6
 echo "$n tests, failed: $fail"; exit $fail
