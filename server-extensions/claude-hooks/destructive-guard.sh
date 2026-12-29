@@ -338,7 +338,29 @@ DG_LEGACY_RUN_PL='
 '
 DG_LEGACY_TMP=$(mktemp -d "${TMPDIR:-/tmp}/dg-legacy.XXXXXX") || fail_check "mktemp, прежние проверки"
 chmod 700 "$DG_LEGACY_TMP" || fail_check "chmod, прежние проверки"
-printf '%s' "$HOOK_INPUT" >"$DG_LEGACY_TMP/input" || fail_check "запись входа прежних проверок"
+# A top-level `cd` is refused because it moves the shell for every later call (#362). With
+# CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 Claude Code returns the shell to the project folder after
+# each call, so the refusal is lifted (WP-616 F28), but only while the call itself starts in that
+# folder: a call that starts elsewhere shows that the setting does not work here, and the refusal
+# stays, except for the bare `cd` back to the project folder. Codex and Kimi have no such setting; guard_adapter.py removes the variable for them.
+dg_same_folder() {
+  local a b
+  a=$(cd "$1" 2>/dev/null && pwd -P) && b=$(cd "$2" 2>/dev/null && pwd -P) && [ "$a" = "$b" ]
+}
+DG_CD_ALLOWED=0
+DG_LEGACY_INPUT=$HOOK_INPUT
+if [ "${CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR:-}" = 1 ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] \
+   && dg_cwd=$(printf '%s' "$HOOK_INPUT" | jq -r '.tool_input.cwd // .cwd // empty' 2>/dev/null) && [ -n "$dg_cwd" ] \
+   && { dg_same_folder "$dg_cwd" "$CLAUDE_PROJECT_DIR" \
+        || printf '%s' "$HOOK_INPUT" | jq -e --arg p "$CLAUDE_PROJECT_DIR" '.tool_input.command | . == "cd \($p)" or . == "cd \"\($p)\""' >/dev/null 2>&1; }; then
+  DG_CD_ALLOWED=1
+  # The released guards stop at a top-level `cd` and never judge the rest of the call. They get the
+  # same text with `pushd` in its place, which they read as an ordinary command.
+  DG_LEGACY_INPUT=$(printf '%s' "$HOOK_INPUT" \
+    | jq -c '.tool_input.command |= gsub("(?<sep>(^|[;&|\n])\\s*)cd(?=\\s)"; "\(.sep)pushd")' 2>/dev/null) \
+    || DG_LEGACY_INPUT=$HOOK_INPUT
+fi
+printf '%s' "$DG_LEGACY_INPUT" >"$DG_LEGACY_TMP/input" || fail_check "запись входа прежних проверок"
 # The released guards read the command with `jq -r`. A jq that writes CR LF for every newline of
 # the text (native Windows jq) gets replaced for them by one that writes the bytes as they are:
 # `jq -b` where it exists, else the CRs that text mode added are removed from its output. The probe
@@ -1104,7 +1126,7 @@ printf '%s' "$CMD_EXEC" | perl -e '
   exit($s =~ /(?:^\s*|[;&|\n]\s*)cd\s+/ ? 0 : 1);
 ' || CD_RC=$?
 case "$CD_RC" in
-  0) block "верхнеуровневый cd запрещён: используй git -C <path>, абсолютный путь или (cd <path> && ...)." ;;
+  0) [ "$DG_CD_ALLOWED" = 1 ] || block "верхнеуровневый cd запрещён: используй git -C <path>, абсолютный путь или (cd <path> && ...)." ;;
   1) ;;
   *) fail_check "perl, проверка cd, код $CD_RC" ;;
 esac
@@ -2497,8 +2519,8 @@ WRITE_TARGETS=$(printf '%s' "$CMD_EXEC" | HEREDOC_EMPTY="$HEREDOC_EMPTY" perl -e
 # Protective files (.claude/hooks, .claude/bin, settings*.json; since 0.43 also .codex/hooks.json and
 # .codex/hooks/ in any folder, the workspace's and those above it included: the Codex wiring of the
 # same guards) by the spellings of their path written in the command (issue #1567, F1 of the v0.42.0
-# red team). Not caught: a path reached through a variable, a cd/pushd before the write, or a link to
-# the folder (0.43 red team, second pass, F5). `.claude//hooks/x`, `./.claude/./hooks/x`,
+# red team). Not caught here: a path reached through a variable, a cd/pushd before the write (compared
+# below, CD_TARGETS_PL), or a link to the folder (0.43 red team, second pass, F5). `.claude//hooks/x`, `./.claude/./hooks/x`,
 # `.claude/x/../hooks/x`, `.claude/hook?/x`, `.claude/{hooks,x}/x` named the same file and passed a
 # literal match. The target is normalised before the comparison: braces expanded, empty and `.`
 # components dropped, `..` resolved; then every component is compared as a glob, so a pattern
@@ -2737,8 +2759,9 @@ esac
 # for sed and perl only with an in-place option, every operand; for dd the of= value. Reading a
 # guard file (`cp .codex/hooks/x /tmp/y`, `sed -n`) passes. The segmenter prints one line per call
 # with its words joined by \x1f, so a quoted word stays one word.
+# A relative path after cd is compared below (CD_TARGETS_PL).
 # Not covered, as everywhere in this text check: a path that reaches the writer through xargs or a
-# variable, a relative path after cd, and other writers (git rm/mv/checkout, chmod, rmdir, shred,
+# variable, and other writers (git rm/mv/checkout, chmod, rmdir, shred,
 # patch, tar -C, curl -o, awk -i inplace, a loop variable).
 ARG_OPERANDS_PL='
   use strict; use warnings;
@@ -2819,14 +2842,14 @@ ARG_RAW_CALLS_PL='
     for my $i (0 .. $#w) {
       (my $base = $w[$i]) =~ s{^.*/}{};
       $base =~ s/^\\//;
-      next unless $base =~ /^(?:cp|install|rsync|ln|mv|rm|unlink|truncate|sed|perl|dd)$/;
+      next unless $base =~ /^(?:cp|install|rsync|ln|mv|rm|unlink|truncate|sed|perl|dd|cd|pushd)$/;
       print join("\x1f", $base, @w[$i + 1 .. $#w]), "\n";
     }
   }
 '
 # One segmenter pass for all the writers: a pass per command doubled the time on a 70 KB command.
 ARG_CALLS=$(printf '%s' "$CMD_EXEC" | MODE=match NAME=iwe-no-such-command \
-  DG_WRITER_NAMES='cp|install|rsync|ln|mv|rm|unlink|truncate|sed|perl|dd' perl -e "$SEGMENTER_PL") \
+  DG_WRITER_NAMES='cp|install|rsync|ln|mv|rm|unlink|truncate|sed|perl|dd|cd|pushd' perl -e "$SEGMENTER_PL") \
   || fail_check "perl, вызовы с записью по аргументу"
 ARG_RAW_CALLS=$(printf '%s' "$CMD_EXEC" | perl -e "$ARG_RAW_CALLS_PL") \
   || fail_check "perl, вызовы с записью по аргументу в тексте со скобками"
@@ -2851,6 +2874,78 @@ if [ -n "$ARG_WRITE_TARGETS" ]; then
   case "$ARG_PROTECTED" in
     HIT|BLOCK) block "запись, перенос или удаление файлов проверок командой с путём в аргументе (cp, install, rsync, ln, mv, rm, unlink, truncate, sed -i, perl -i, dd of=) запрещены: .claude/hooks, .claude/bin, settings.json, .codex/hooks, .codex/hooks.json и .codex/config.toml меняет обновление платформы или пилот, не агент. Читать их можно (cp из них, sed -n). Разовая необходимость: CC_ALLOW_DESTRUCTIVE_INPUT=1 из реального шелла пилота." ;;
     ASK*) [ -n "${UNRESOLVED_ASK:-}" ] || UNRESOLVED_ASK="операнд записи не удалось разобрать ($(printf '%s' "${ARG_PROTECTED#ASK?}" | head -c 200)) — подтверди команду вручную." ;;
+  esac
+fi
+
+# Relative write targets after a change of folder (WP-616 F28): `(cd .claude/hooks && rm x.sh)`
+# named no protected path and passed. Every relative target found above is compared once more under
+# the folder the call starts in and under every folder a cd or pushd of the call can lead to: each
+# one alone and all of them in a row. Order and subshells are ignored, so this only adds candidates.
+# A folder variable is read when the same call assigns it. Not covered: a folder whose guard part
+# is known only at run time (an outside variable, a loop) and a link to the folder.
+CD_TARGETS_PL='
+  use strict; use warnings;
+  my ($text, $calls, $targets) = split /\0/, do { local $/; <STDIN> }, 3;
+  my %value;
+  while ($text =~ /(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"]*"|\x27[^\x27]*\x27|[^\s;&|()]*)/g) {
+    my ($name, $v) = ($1, $2);
+    $v =~ s/^(["\x27])(.*)\1$/$2/s;
+    push @{ $value{$name} }, $v if @{ $value{$name} // [] } < 4;
+  }
+  sub expand {
+    my ($s, $depth) = @_;
+    return ($s) if $depth > 3 || $s !~ /^(.*?)\$(?:\{(\w+)\}|(\w+))(.*)$/s;
+    my ($pre, $name, $post) = ($1, $2 // $3, $4);
+    return ($s) unless $value{$name};
+    return map { expand($pre . $_ . $post, $depth + 1) } @{ $value{$name} };
+  }
+  sub under { my ($base, $path) = @_; return $path =~ m{^[/~]} ? $path : "$base/$path"; }
+  my $start = $ENV{DG_CWD} // q{};
+  my %bases = ($start => 1);
+  my $row = $start;
+  for my $line (split /\n/, $calls) {
+    my ($name, @words) = split /\x1f/, $line;
+    next unless defined $name && $name =~ /^(?:cd|pushd)$/;
+    my ($folder) = grep { !/^-/ } @words;
+    next unless defined $folder;
+    my @folders = expand($folder, 0);
+    $bases{under($start, $_)} = 1 for @folders;
+    $row = under($row, $folders[-1]);
+    $bases{$row} = 1;
+  }
+  # An unquoted substitution splits the folder word (`cd $(pwd)/.claude/hooks`): its literal tail counts.
+  # Quoted text is dropped first: a quoted folder is one word and was read above, the rest is prose.
+  (my $bare = $text) =~ s/\x27[^\x27]*\x27|"(?:\\.|[^"\\])*"/ Q /gs;
+  while ($bare =~ /(?:^|[;&|(`{\n]|\b(?:then|do|else)\s)\s*(?:(?:builtin|command)\s+)?(?:cd|pushd)\s[^\n;&|]*?(\.(?:claude|codex)\b[^\s;&|()`]*)/gi) {
+    $bases{$1} = 1;
+  }
+  # Under any other folder a target is protected only by its own text, which was compared above.
+  my @near = grep { /\.(?:claude|codex)|kimi-h|[*?\[{]/i } sort keys %bases;
+  my @runtime = grep { /\.iwe-runtime/i } sort keys %bases;
+  my (%seen, @found);
+  for my $line (split /\n/, $targets) {
+    my (undef, $role, $target) = split /\t/, $line, 4;
+    next unless defined $target && length $target;
+    $target =~ s{^\$(?:PWD\b|\{PWD\})/}{};
+    next if $target =~ m{^[/~\$]} || $seen{"$role\t$target"}++;
+    push @found, [$role, $target, $target =~ /kimi|[*?\[{]/i ? [@near, @runtime] : \@near];
+  }
+  # More pairs of folder and target than this cannot be compared in the time of a hook.
+  my $pairs = 0;
+  $pairs += @{ $_->[2] } for @found;
+  if ($pairs > 5000) { print "OVER"; exit 0; }
+  for my $f (@found) { print "x\t$f->[0]\t$_/$f->[1]\t-\n" for @{ $f->[2] }; }
+'
+CD_WRITE_TARGETS=$(printf '%s\0%s\n%s\0%s\n%s' "$CMD_EXEC" "$ARG_CALLS" "$ARG_RAW_CALLS" "$WRITE_TARGETS" "$ARG_WRITE_TARGETS" \
+  | DG_CWD="$CWD" perl -e "$CD_TARGETS_PL") || fail_check "perl, цели записи после cd"
+if [ "$CD_WRITE_TARGETS" = OVER ]; then
+  block "в команде слишком много cd и целей записи рядом с папкой защитных проверок, сверить их за отведённое время нельзя. Раздели команду на части или назови цели абсолютными путями."
+elif [ -n "$CD_WRITE_TARGETS" ]; then
+  CD_PROTECTED=$(printf '%s' "$CD_WRITE_TARGETS" | perl -e "$PROTECTED_TARGET_PL") \
+    || fail_check "perl, сравнение целей записи после cd"
+  case "$CD_PROTECTED" in
+    HIT|BLOCK) block "запись, перенос или удаление файлов проверок по относительному пути после cd запрещены: .claude/hooks, .claude/bin, settings.json, .codex/hooks, .codex/hooks.json и .codex/config.toml меняет обновление платформы или пилот, не агент. Если команда пишет в другое место, назови его абсолютным путём. Разовая необходимость: CC_ALLOW_DESTRUCTIVE_INPUT=1 из реального шелла пилота." ;;
+    ASK*) [ -n "${UNRESOLVED_ASK:-}" ] || UNRESOLVED_ASK="цель записи после cd не удалось разобрать ($(printf '%s' "${CD_PROTECTED#ASK?}" | head -c 200)) — подтверди команду вручную." ;;
   esac
 fi
 
