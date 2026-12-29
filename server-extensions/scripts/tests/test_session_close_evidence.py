@@ -242,6 +242,54 @@ class SessionCloseEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
             self.verify()
 
+    def test_outside_clone_named_after_task_passes(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.base / "scratch", folder="mb")
+        result = self.verify()
+        self.assertEqual(result["result"], "ok")
+        self.assertEqual(result["files_checked"], 3)
+        self.assertEqual(result["commits_checked"], 3)
+
+    def test_outside_task_named_clone_without_canonical_copy_blocks(self) -> None:
+        self.claimed_site_clone(self.base / "scratch", folder="mb")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_outside_task_named_clone_with_another_origin_blocks(self) -> None:
+        self.workspace_site(remote_label="fork")
+        self.claimed_site_clone(self.base / "scratch", folder="mb")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_unpublished_edit_in_outside_task_named_clone_blocks(self) -> None:
+        self.workspace_site()
+        site = self.claimed_site_clone(self.base / "scratch", folder="mb")
+        (site / "config.mts").write_text("export default { edited: true }\n")
+        with self.assertRaisesRegex(proof.ProofError, "uncommitted owned path: config.mts"):
+            self.verify()
+
+    def test_unpushed_commit_in_outside_task_named_clone_blocks(self) -> None:
+        self.publish(self.workspace_site(), "README.md", "Site base\n")
+        self.claimed_site_clone(self.base / "scratch", push=False, folder="mb")
+        with self.assertRaisesRegex(proof.ProofError, "owned commit lacks verified publication"):
+            self.verify()
+
+    def test_two_outside_clones_of_one_repository_block(self) -> None:
+        self.workspace_site()
+        self.claimed_site_clone(self.base / "scratch")
+        self.claimed_site_clone(self.base / "scratch", folder="mb")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
+    def test_canonical_copy_and_outside_clone_both_claimed_block(self) -> None:
+        site = self.workspace_site()
+        sha = self.publish(site, "README.md", "Site base\n")
+        self.sem.write_text(self.sem.read_text() + self.file_claim(site, "README.md")
+                            + f"commit: site {sha}\n")
+        self.claimed_site_clone(self.base / "scratch", folder="mb")
+        with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: site"):
+            self.verify()
+
     def isolated_site_clone(self, folder: str = "wp625-reindex-source") -> Path:
         """A session clone named after its task under .iwe-runtime/isolated-worktrees."""
         return self.claimed_site_clone(self.root / ".iwe-runtime/isolated-worktrees",
@@ -636,8 +684,8 @@ class SessionCloseEvidenceTest(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.verify()
 
-    def test_report_clone_without_file_v2_is_not_an_isolated_candidate(self) -> None:
-        clone = self.root / ".iwe-runtime/isolated-worktrees/report-task"
+    def move_report_to_clone(self, clone: Path) -> None:
+        """Record the report in a separate clone that no file_v2 line names."""
         subprocess.run(["git", "clone", str(self.base / "MC-sessions.git"), str(clone)],
                        check=True, capture_output=True)
         git(clone, "config", "user.name", "Test")
@@ -647,6 +695,13 @@ class SessionCloseEvidenceTest(unittest.TestCase):
                             .replace(f"orz_sessions_dir: {self.reports}", f"orz_sessions_dir: {clone}")
                             .replace(self.file_claim(self.reports, self.report), "")
                             .replace(f"commit: MC-sessions {self.report_sha}", f"commit: MC-sessions {sha}"))
+
+    def test_report_clone_without_file_v2_outside_workspace_passes(self) -> None:
+        self.move_report_to_clone(self.base / "scratch/MC-sessions")
+        self.assertEqual(self.verify()["commits_checked"], 2)
+
+    def test_report_clone_without_file_v2_is_not_an_isolated_candidate(self) -> None:
+        self.move_report_to_clone(self.root / ".iwe-runtime/isolated-worktrees/report-task")
         with self.assertRaisesRegex(proof.ProofError, "missing or ambiguous owned repository: MC-sessions"):
             self.verify()
 

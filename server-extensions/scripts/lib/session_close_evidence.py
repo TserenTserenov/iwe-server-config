@@ -51,11 +51,12 @@ def anchored_outside_clone(workspace: Path, parents: set[Path], clone: Path) -> 
                for parent in parents)
 
 
-def isolated_session_clone(workspace: Path, parents: set[Path], clone: Path, name: str) -> bool:
-    """A separate clone directly under .iwe-runtime/isolated-worktrees/<one name> counts
-    for a claim when its origin equals the canonical copy's. Such clones are named after
-    the task, not the repository (WP-484 F345: the WP-625 reindex clone)."""
-    if clone.parent != workspace / ISOLATED_CLONES:
+def task_named_clone(workspace: Path, parents: set[Path], clone: Path, name: str) -> bool:
+    """A separate clone directly under .iwe-runtime/isolated-worktrees/<one name>, or
+    anywhere outside the workspace, counts for a claim when its origin equals the
+    canonical copy's. Such clones are named after the task, not the repository
+    (WP-484 F345: the WP-625 reindex clone; WP-529: a scratch clone called `mb`)."""
+    if clone.is_relative_to(workspace) and clone.parent != workspace / ISOLATED_CLONES:
         return False
     origin = proof.repository_identity(clone)[1]
     return any((parent / name / ".git").exists()
@@ -78,7 +79,7 @@ def session_repo(workspace: Path, name: str, files: dict[Path, set[str]],
         # Only a repository the semaphore itself names in file_v2: the report's
         # repository is added to `files` without such a record.
         or (common in declared
-            and isolated_session_clone(workspace, parents, common.parent, name))
+            and task_named_clone(workspace, parents, common.parent, name))
     ]
     top_level = workspace / name
     common_dirs = {common_dir(candidate): candidate for candidate in candidates}
