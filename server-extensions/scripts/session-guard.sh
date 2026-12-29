@@ -10544,7 +10544,7 @@ EOF
 }
 
 _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON to exclude]; 3 if a required fetch failed
-  local semaphore="$1" excluded_json="${2:-[]}" entry repo_name commit_sha repo_dir fetched=""
+  local semaphore="$1" excluded_json="${2:-[]}" entry repo_name commit_sha repo_dir fetched="" remote_ref remote_branch
   local nc_excluded_count
   jq -e 'type == "array" and all(.[]; type == "string")' <<<"$excluded_json" >/dev/null 2>&1 \
     || { echo "Session CLOSE: invalid excluded commit claims" >&2; return 1; }
@@ -10593,20 +10593,26 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
       echo "claim-proof-trace: $repo_name $commit_sha -> OK via delivery-branch" >&2
       continue
     fi
+    # The claimed repo may publish to a default branch other than main
+    # (e.g. master). Same rule as note-commit --auto-claim: origin/HEAD,
+    # else main.
+    remote_ref=$(git -C "$repo_dir" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) \
+      || remote_ref=refs/remotes/origin/main
+    remote_branch=${remote_ref#refs/remotes/origin/}
     if ! printf '%s\n' "$fetched" | grep -qxF "$repo_dir"; then
       git -C "$repo_dir" remote get-url origin >/dev/null 2>&1 \
         || { echo "Session CLOSE: claimed repo не имеет origin: $repo_name" >&2; return 1; }
       timeout 10 git -C "$repo_dir" fetch --quiet origin \
-        '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null \
-        || { echo "Session CLOSE: свежий origin/main не получен для claimed repo: $repo_name" >&2; return 3; }
+        "+refs/heads/${remote_branch}:${remote_ref}" 2>/dev/null \
+        || { echo "Session CLOSE: свежий origin/${remote_branch} не получен для claimed repo: $repo_name" >&2; return 3; }
       fetched="${fetched}${repo_dir}"$'\n'
     fi
     if _publication_receipt_tool verify "$semaphore" "$repo_dir" "$repo_name" "$commit_sha" \
-        "$(git -C "$repo_dir" rev-parse refs/remotes/origin/main)"; then
+        "$(git -C "$repo_dir" rev-parse "$remote_ref")"; then
       echo "claim-proof-trace: $repo_name $commit_sha -> OK via oid-exact" >&2
       continue
     fi
-    if git -C "$repo_dir" merge-base --is-ancestor "$commit_sha" refs/remotes/origin/main 2>/dev/null; then
+    if git -C "$repo_dir" merge-base --is-ancestor "$commit_sha" "$remote_ref" 2>/dev/null; then
       echo "claim-proof-trace: $repo_name $commit_sha -> OK via oid-ancestor" >&2
       continue
     fi
@@ -10635,13 +10641,13 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
       return 1
     fi
     if git -C "$repo_dir" rev-parse --verify --quiet "${commit_sha}^1" >/dev/null 2>&1; then
-      if git -C "$repo_dir" cherry refs/remotes/origin/main "$commit_sha" "${commit_sha}~1" 2>/dev/null \
+      if git -C "$repo_dir" cherry "$remote_ref" "$commit_sha" "${commit_sha}~1" 2>/dev/null \
           | grep -q '^- '; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via patch-cherry" >&2
         continue
       fi
       local current_remote
-      current_remote=$(git -C "$repo_dir" rev-parse --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) \
+      current_remote=$(git -C "$repo_dir" rev-parse --verify "${remote_ref}^{commit}" 2>/dev/null) \
         || return 1
       # Same short-circuit order as the original `||` chain -- converted to
       # if/elif only so each branch can name itself in claim-proof-trace.
@@ -10674,7 +10680,7 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
           matched=1
           break
         fi
-      done < <(git -C "$repo_dir" rev-list --max-count=200 refs/remotes/origin/main 2>/dev/null)
+      done < <(git -C "$repo_dir" rev-list --max-count=200 "$remote_ref" 2>/dev/null)
       if [ "$matched" -eq 1 ]; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via patch-id-root" >&2
       else
