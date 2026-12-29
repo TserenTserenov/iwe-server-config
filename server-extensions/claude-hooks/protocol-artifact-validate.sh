@@ -7,6 +7,7 @@
 #
 # Validated artifacts:
 #   - DayPlan: 11 required sections + collapsible + non-empty key sections + carry-over
+#   - DayPlan in the human layout (human-v1): scripts/day-open-human-layout.py check
 #   - DayClose: итоги, carry-over (day-close protocol) [future]
 #
 # Parameterized: sections list is a variable, not hardcoded per format.
@@ -258,8 +259,32 @@ DAYPLAN_REL=$(staged_plan_rel '^current/DayPlan.*\.md$')
 MISSING=()
 ERRORS=()
 
+# WP-561 F122: the night build publishes plans in the human layout, which has
+# other sections. Their owner is the governance repo's own layout checker, so the
+# list lives there and is not copied here. No checker or no verdict -> block.
+validate_human_dayplan() { # <file>: appends findings to ERRORS
+  local checker="$GOV_PATH/scripts/day-open-human-layout.py" out rc line found=false
+  if [ ! -f "$checker" ]; then
+    ERRORS+=("план в новой раскладке, но его проверка не найдена: scripts/day-open-human-layout.py")
+    return
+  fi
+  out=$(python3 "$checker" check "$1" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && return
+  if [ "$rc" -eq 3 ]; then
+    while IFS= read -r line; do
+      case "$line" in "❌ "*) ERRORS+=("${line#❌ }"); found=true ;; esac
+    done <<< "$out"
+  fi
+  [ "$found" = true ] || ERRORS+=("проверка новой раскладки не отработала (код ${rc}): $(printf '%s\n' "$out" | tail -1)")
+}
+
 validate_dayplan() { # <file>: appends findings to MISSING / ERRORS
 local DAYPLAN="$1"
+
+if grep -qxF '<!-- dayplan-layout: human-v1 -->' "$DAYPLAN"; then
+  validate_human_dayplan "$DAYPLAN"
+  return
+fi
 
 # Required sections, by stable id; each id accepts the heading in any shipped
 # language (recognition.dayplan.section.<id> in .claude/lib/locale/*.json,
@@ -456,7 +481,7 @@ if [ ${#MISSING[@]} -gt 0 ] || [ ${#ERRORS[@]} -gt 0 ]; then
 
   jq -n --arg reason "$MSG" '{"decision": "block", "reason": $reason}'
 elif [ -n "$DAYPLAN_REL" ]; then
-  CTX="✅ DayPlan прошёл валидацию: секции, collapsible, непустые блоки, мультипликатор, carry-over."
+  CTX="✅ DayPlan прошёл валидацию по правилам своей раскладки."
   [ ${#NOTES[@]} -gt 0 ] && CTX="$CTX ($(IFS=';'; echo "${NOTES[*]}"))"
   jq -n --arg ctx "$CTX" '{"additionalContext": $ctx}'
 elif [ ${#NOTES[@]} -gt 0 ]; then

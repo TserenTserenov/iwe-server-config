@@ -25,6 +25,62 @@ fi
 
 > **Почему не работало ранее:** скрипт существует с WP-316 (апр 2026), но не был встроен в extensions. Добавлено 2026-05-17 после 3 дней пропуска шага 5e.
 
+## 0-ready. Готовый ночной план (БЛОКИРУЮЩЕЕ, РП-561 Ф122, решение пилота 29.12.2026)
+
+> План дня собирает ночная программа (03:00 по Кипру). Если он уже опубликован, день открывают по нему: показать, спросить про изменения, внести поправки. С нуля план собирают, только если ночью он не вышел.
+
+```bash
+GOV="${IWE_WORKSPACE:-$HOME/IWE}/DS-my-strategy"
+DATE=$(date +%Y-%m-%d)
+if ! git -C "$GOV" fetch -q origin main; then
+  echo "READY_PLAN=unknown"
+elif git -C "$GOV" cat-file -e "origin/main:archive/day-plans/DayPlan $DATE.md" 2>/dev/null; then
+  echo "READY_PLAN=closed"
+elif git -C "$GOV" cat-file -e "origin/main:current/DayPlan $DATE.md" 2>/dev/null; then
+  echo "READY_PLAN=yes"
+  git -C "$GOV" show "origin/main:current/DayPlan $DATE.md"
+  echo "=== обзор ==="
+  python3 "$GOV/scripts/lib/morning_integration_review.py" "$GOV" "$DATE"
+  echo "=== ответы пилота за сегодня ==="
+  LEDGER="machine/ledger/day/$(date +%Y/%m)/day-$DATE.yaml"
+  if git -C "$GOV" cat-file -e "origin/main:$LEDGER" 2>/dev/null; then
+    git -C "$GOV" show "origin/main:$LEDGER" | python3 -c '
+import sys, yaml
+doc = yaml.safe_load(sys.stdin)
+events = doc.get("events", []) if isinstance(doc, dict) else doc or []
+answers = [e["data"] for e in events if e.get("kind") == "pilot_answer" and str(e["data"].get("wp")) == "561"]
+for data in answers:
+    if "state" in data:
+        print("состояние:", data["state"])
+    else:
+        print("ответ:", data.get("answer_text"))
+if not answers:
+    print("ответов нет")
+' || echo "⚠️ ответы не прочитаны: спросить пилота"
+  else
+    echo "ответов нет"
+  fi
+else
+  echo "READY_PLAN=no"
+fi
+```
+
+- `READY_PLAN=no` → обычный порядок: 0a-pre и дальше. Если шаг 0a сообщит, что файл плана уже лежит на этой машине, его не переписывать: сказать пилоту, что план не опубликован, и дописывать именно его. Файл пуст → предложить пилоту собрать план заново. В понедельник план дня не дописывать: порядок стратегического дня (шаг 4 SKILL.md).
+- `READY_PLAN=closed` → этот день уже закрыт, план в архиве. Сказать пилоту и заново день не открывать.
+- `READY_PLAN=unknown` (сервер недоступен) → сказать пилоту, что наличие готового плана не проверено, и не писать файл плана, пока проверка не пройдёт.
+- `READY_PLAN=yes` → остальные разделы этого файла (0a-pre, 0a-stale, 0a, 0b-ke, 0b) и шаги 1–7d из SKILL.md **не выполнять**, файл плана заново не создавать. Из файлов «после» (6c) нужны только два куска: `extensions/day-open.after.health-owner.md` (ниже, в пункте 1) и раздел «8. Emit day_plan_opened» из `extensions/day-open.after.md` (в пункте 6). Порядок такой:
+
+1. **Показать одним сообщением:** встречи и свободное время; дела на сегодня по порядку; раздел «Ждёт твоего решения»; раздел «Чек-лист дня»; из обзора — только раздел А (главное, риск, что нужно от пилота) со ссылкой на полный выпуск. Обзора нет или он не готов → одна строка с причиной. Вчерашнее здоровье сказать только в чате по `extensions/day-open.after.health-owner.md` (`YDAY` задать самому: вчерашняя дата), в план не писать (РП-469).
+2. **Сверить план с обзором.** Дело, которое обзор требует от пилота сегодня, а в плане его нет, предложить добавить. Сам агент дел не добавляет: решает пилот. Исключение: в плане стоит «Обзор за сутки к сборке плана не вышел» или «прочитать не удалось», а теперь обзор есть → вместо этой строки внести в «Ждёт твоего решения» пункты «От тебя нужно» и ссылку на выпуск (правка по пункту 4).
+3. **Спросить один раз.** Ответ на утреннее сообщение Камердинера уже есть (строка «ответ: …» в выводе блока) → не переспрашивать, показать его и предложить поправки по нему. Нажатая кнопка (строка «состояние: …») не ответ на вопрос «что изменилось». Ответа нет → «Что изменилось с вечера, какая мысль про день?».
+4. **Внести поправки.** «Без изменений» → файлы не трогать. Есть изменения → правка идёт в отдельной копии: текущая сессия, если она уже держит копию DS-my-strategy, иначе сессия РП-577 (владелец планов) по `memory/protocol-open.md`. Правка списка дел дня меняет оба файла вместе:
+   - `current/priorities.yaml`: список `today` в порядке пилота, не больше 5 РП; названо больше → спросить, что убрать;
+   - `current/DayPlan <дата>.md`: таблица «План на сегодня», разделы «Ждёт твоего решения» и «☑️ Чек-лист дня». Остальные разделы не переписывать. Небольшое дело пилота (не РП) — строкой `- [ ] …` в «Чек-лист дня», вместо строки «Пока пусто»; сделанное отмечать `- [x]`. Раздела в плане нет → вставить сразу после «План на сегодня». Несделанные строки ночная программа сама перенесёт в следующий план. Правка только чек-листа `priorities.yaml` не меняет. Мысль пилота про день, которая не РП, — строкой «Сегодня важно: …» первой в разделе «План на сегодня».
+5. **Проверить и опубликовать:** `python3 scripts/day-open-human-layout.py check "current/DayPlan <дата>.md"` в этой копии; отказ → исправить до публикации. Затем коммит изменённых файлов и `ds-publish.sh`.
+6. **Закончить** (и при «Без изменений» тоже): выполнить раздел 8 «Emit day_plan_opened» из `extensions/day-open.after.md`, без него вечернее закрытие не запишет план дня; затем шаг 7e из SKILL.md (отметка дня); затем одной строкой: что изменено и с чего начать.
+
+**Понедельник (`strategy_day`):** ночного плана дня нет, ответ будет `no`, дальше прежний порядок с планом недели.
+
 ## 0a-pre. Pull-on-Touch для индексных репо (WP-283 follow-up, 6 мая)
 
 Перед scaffold — `git pull --rebase` для двух репо, чьи отчёты используются в светофоре. Иначе ложно-🟡 (локальная копия отстаёт, серверный отчёт уже в origin):
@@ -74,10 +130,22 @@ fi
 DATE=$(date +%Y-%m-%d)
 WEEK_NUM=$(date +%V)
 DAYPLAN_FILE="$IWE_WORKSPACE/DS-my-strategy/current/DayPlan $DATE.md"
-bash "$IWE_WORKSPACE/scripts/day-open-scaffold.sh" "$DATE" > "$DAYPLAN_FILE"
-SCAFFOLD_EXIT=$?
+SCAFFOLD_TMP=$(mktemp)
+if [ -e "$DAYPLAN_FILE" ]; then
+  echo "План дня уже есть, каркас поверх него не пишу: $DAYPLAN_FILE"
+  SCAFFOLD_EXIT=0
+else
+  bash "$IWE_WORKSPACE/scripts/day-open-scaffold.sh" "$DATE" > "$SCAFFOLD_TMP"
+  SCAFFOLD_EXIT=$?
+  if [ "$SCAFFOLD_EXIT" -eq 0 ]; then
+    chmod 644 "$SCAFFOLD_TMP"
+    mv -n "$SCAFFOLD_TMP" "$DAYPLAN_FILE" || echo "⚠️ План дня не записан: $DAYPLAN_FILE"
+  elif [ "$SCAFFOLD_EXIT" -ne 2 ]; then
+    echo "Каркас плана не собран (код $SCAFFOLD_EXIT), файл плана не создан"
+  fi
+fi
+rm -f "$SCAFFOLD_TMP"
 if [ "$SCAFFOLD_EXIT" -eq 2 ]; then
-  rm -f "$DAYPLAN_FILE"
   echo "STRATEGY_DAY=true"
   echo "Сегодня strategy_day, DayPlan не создаётся (SKILL.md шаг 4). План в WeekPlan W${WEEK_NUM}. Пропустить шаги 1-7, перейти к compact dashboard на основе WeekPlan."
 fi
