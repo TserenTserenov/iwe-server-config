@@ -2880,36 +2880,88 @@ fi
 # Relative write targets after a change of folder (WP-616 F28): `(cd .claude/hooks && rm x.sh)`
 # named no protected path and passed. Every relative target found above is compared once more under
 # the folder the call starts in and under every folder a cd or pushd of the call can lead to: each
-# one alone and all of them in a row. Order and subshells are ignored, so this only adds candidates.
-# A folder variable is read when the same call assigns it. Not covered: a folder whose guard part
-# is known only at run time (an outside variable, a loop) and a link to the folder.
+# one alone, all of them in a row, and each one from any earlier folder next to the guards. Order and
+# subshells are ignored, so a folder that was left still counts.
+# A folder variable is read when the same call assigns it or loops over it. Not covered: a folder whose
+# guard part is known only at run time (an outside variable, `${A%x}`, a quoted substitution), a link
+# to the folder, and commands that are not checked with a direct path either (git rm, git mv, touch).
 CD_TARGETS_PL='
   use strict; use warnings;
   my ($text, $calls, $targets) = split /\0/, do { local $/; <STDIN> }, 3;
-  my %value;
+  # More folders than this cannot be followed in the time of a hook; the call is then refused below.
+  my ($limit, $crowded, %value) = (2000, 0);
   while ($text =~ /(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"]*"|\x27[^\x27]*\x27|[^\s;&|()]*)/g) {
     my ($name, $v) = ($1, $2);
     $v =~ s/^(["\x27])(.*)\1$/$2/s;
-    push @{ $value{$name} }, $v if @{ $value{$name} // [] } < 4;
+    push @{ $value{$name} }, $v;
   }
+  while ($text =~ /\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*)/g) {
+    my ($name, $list) = ($1, $2);
+    $list =~ tr/"\x27//d;
+    push @{ $value{$name} }, split q{ }, $list;
+  }
+  # Every reading of a word: its variables are replaced, up to four of them in a row.
   sub expand {
-    my ($s, $depth) = @_;
-    return ($s) if $depth > 3 || $s !~ /^(.*?)\$(?:\{(\w+)\}|(\w+))(.*)$/s;
-    my ($pre, $name, $post) = ($1, $2 // $3, $4);
-    return ($s) unless $value{$name};
-    return map { expand($pre . $_ . $post, $depth + 1) } @{ $value{$name} };
+    my @words = @_;
+    for (1 .. 4) {
+      my (@next, $changed);
+      for my $word (@words) {
+        if ($word =~ /^(.*?)\$(?:\{(\w+)\}|(\w+))(.*)$/s && $value{ $2 // $3 }) {
+          my ($pre, $name, $post) = ($1, $2 // $3, $4);
+          push @next, map { "$pre$_$post" } @{ $value{$name} };
+          $changed = 1;
+        } else {
+          push @next, $word;
+        }
+        if (@next > $limit) { $crowded = 1; return @next[0 .. $limit - 1]; }
+      }
+      @words = @next;
+      last unless $changed;
+    }
+    return @words;
   }
-  sub under { my ($base, $path) = @_; return $path =~ m{^[/~]} ? $path : "$base/$path"; }
-  my $start = $ENV{DG_CWD} // q{};
+  # The path of $path taken from $base, with `.` and `name/..` folded: one folder, one spelling.
+  sub under {
+    my ($base, $path) = @_;
+    my $full = $path =~ m{^[/~]} ? $path : "$base/$path";
+    my @parts;
+    for my $part (grep { length && $_ ne q{.} } split m{/}, $full) {
+      if ($part eq q{..} && @parts && $parts[-1] ne q{..}) { pop @parts; }
+      else { push @parts, $part; }
+    }
+    return ($full =~ m{^/} ? q{/} : q{}) . join q{/}, @parts;
+  }
+  my $start = under($ENV{DG_CWD} // q{}, q{.});
   my %bases = ($start => 1);
+  $bases{under($start, $_)} = 1 for map { split /:/ } expand(@{ $value{CDPATH} // [] });
+  # A row can be broken by an absolute step and resumed (`cd .claude; cd /tmp; cd -; cd hooks`), so a
+  # relative step is also taken from every folder already seen, when that folder is inside .claude or
+  # .codex, when the step starts or ends at them, at .iwe-runtime or at a guard folder, or when it only
+  # goes up. Steps between working copies (.claude/worktrees, .iwe-runtime) are left out: they cannot
+  # reach a guard file by themselves and would double the list.
+  my $guard = qr{\.(?:claude|codex|iwe-runtime)}i;
+  my $at_guard = qr{(?:^|/)$guard(?:/(?:hooks|bin|kimi)[^/]*(?:/.*)?)?$}si;
+  my $inside = qr{(?:^|/)\.(?:claude|codex)/(?!worktrees(?:/|$))(?!(?:.*/)?$guard(?:/|$))}si;
+  my $resumed = sub {
+    my ($base, $folder) = @_;
+    return () if $base !~ m{(?:^|/)$guard(?:/|$)};
+    my $next = under($base, $folder);
+    return $base =~ $inside || $base =~ $at_guard || $next =~ $at_guard || $folder =~ m{^[./]+$} ? ($next) : ();
+  };
   my $row = $start;
   for my $line (split /\n/, $calls) {
     my ($name, @words) = split /\x1f/, $line;
     next unless defined $name && $name =~ /^(?:cd|pushd)$/;
     my ($folder) = grep { !/^-/ } @words;
     next unless defined $folder;
-    my @folders = expand($folder, 0);
-    $bases{under($start, $_)} = 1 for @folders;
+    my @folders = expand($folder);
+    for my $f (@folders) {
+      if (keys %bases > $limit) { $crowded = 1; last; }
+      if ($f !~ m{^[/~]|$guard\b}) {
+        $bases{$_} = 1 for map { $resumed->($_, $f) } keys %bases;
+      }
+      $bases{under($start, $f)} = 1;
+    }
     $row = under($row, $folders[-1]);
     $bases{$row} = 1;
   }
@@ -2933,7 +2985,7 @@ CD_TARGETS_PL='
   # More pairs of folder and target than this cannot be compared in the time of a hook.
   my $pairs = 0;
   $pairs += @{ $_->[2] } for @found;
-  if ($pairs > 5000) { print "OVER"; exit 0; }
+  if ($pairs > 5000 || ($crowded && @found)) { print "OVER"; exit 0; }
   for my $f (@found) { print "x\t$f->[0]\t$_/$f->[1]\t-\n" for @{ $f->[2] }; }
 '
 CD_WRITE_TARGETS=$(printf '%s\0%s\n%s\0%s\n%s' "$CMD_EXEC" "$ARG_CALLS" "$ARG_RAW_CALLS" "$WRITE_TARGETS" "$ARG_WRITE_TARGETS" \

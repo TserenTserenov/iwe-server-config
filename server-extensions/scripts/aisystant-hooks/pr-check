@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Checks a pull request to the GitHub organisation aisystant before gh sends it.
+
+Usage: pr-check find <arguments of gh ...>
+         prints "<action> <repository>" if it merges or creates a request in the organisation
+       pr-check check <action> <repository> <real gh> <file with the texts being sent> <arguments of gh ...>
+Exit code 0: send, 1: do not send. The rules and their sources: PACK-agent-rules, AR.353.
+
+It protects from forgetting, not from intent. Not covered: the GitHub web page, the real gh
+called by its full path, `git push` to master, `gh api graphql` with the query in a file or
+from another folder, changes made after the request is created,
+a Stand line that is in the title instead of the description, and whether the link to
+the stand is true.
+"""
+
+import datetime
+import getopt
+import json
+import os
+import re
+import subprocess
+import sys
+
+STRICT = "method-library"  # only its maintainer merges here, never an agent and not the pilot
+CARD = re.compile(r"^sources/[^/]+/cards/")
+STAND_PASSED, STAND_TOTAL = 10, 12
+WAIVER_DAYS = 14
+FILES_LIMIT = 300  # GitHub cuts the list of a comparison here
+RULES_PAGE = "repos/TserenTserenov/PACK-agent-rules/contents/rules/AR.353-aisystant-change-rules.md"
+MEETINGS = "repos/MimEcoSys/it-meetings/contents/transcripts"
+
+# The flags of gh: with a value (short, long) and without one.
+FLAGS = {
+    "merge": ("AbFtR", "author-email body body-file match-head-commit subject repo",
+              "dhmrs", "admin auto delete-branch disable-auto help merge rebase squash"),
+    "create": ("aBbFHlmprTtR", ("assignee base body body-file head label milestone project recover reviewer "
+                                 "template title repo"),
+               "defhw", "draft dry-run editor fill fill-first fill-verbose help no-maintainer-edit web"),
+    "api": ("FHXfpqt", "cache field header hostname input jq method preview raw-field template",
+            "hi", "help include paginate silent slurp verbose"),
+}  # fmt: skip
+EARLY_FLAGS = ("-R", "--repo", "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header")
+OWN_REPO = re.compile(r"(?:^|[/:@])aisystant/([^/?#\s]+)", re.IGNORECASE)
+API_MERGE = re.compile(r"/pulls/\d+/merge/?$")
+API_CREATE = re.compile(r"(^|/)repos/[^/]+/[^/]+/pulls/?$")
+GRAPHQL_MERGE = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge)\b")
+GRAPHQL_CREATE = re.compile(r"\bcreatePullRequest\b")
+
+
+class Stop(Exception):
+    """The request must not be sent; the text says why and what to do."""
+
+
+class Unavailable(Exception):
+    """GitHub did not give the data."""
+
+
+def parse(kind, arguments):
+    """Return (flags as [(name, value)], other arguments, unknown long flags)."""
+    short, long, short_switches, switches = FLAGS[kind]
+    known = [name + "=" for name in long.split()] + switches.split()
+    ready = []
+    for argument in arguments:
+        name, equals, value = argument.partition("=")
+        if equals and name[:2] == "--" and name[2:] in switches.split():  # --draft=true
+            if value.lower() in ("false", "f", "0"):
+                continue
+            argument = name
+        ready.append(argument)
+    unknown = []
+    while True:
+        try:
+            flags, others = getopt.gnu_getopt(ready, ":".join(short) + ":" + short_switches, known)
+            return flags, others, unknown
+        except getopt.GetoptError as error:
+            flag = "--" + error.opt
+            rest = [argument for argument in ready if argument.partition("=")[0] != flag]
+            if len(error.opt) < 2 or len(rest) == len(ready):
+                raise Stop(f"the arguments are not understood: {error}") from error
+            ready, unknown = rest, [*unknown, flag]  # a flag of a newer gh
+
+
+def value_of(flags, *names):
+    values = [value for name, value in flags if name in names]
+    return values[-1] if values else ""
+
+
+def own_repo(address):
+    found = OWN_REPO.search(address)
+    return re.sub(r"\.git$", "", found[1].lower()) if found else ""
+
+
+def folder_address():
+    address = os.environ.get("GH_REPO")
+    if not address:
+        command = ["git", "config", "--get", "remote.origin.url"]
+        address = subprocess.run(command, check=False, capture_output=True, encoding="utf-8").stdout.strip()
+    return address
+
+
+def folder_repo():
+    return own_repo(folder_address())
+
+
+def fill_placeholders(path):
+    """gh puts the owner and the name of the folder's repository in place of {owner} and {repo}."""
+    parts = re.search(r"([^/:@]+)/([^/]+?)(?:\.git)?/?$", folder_address())
+    if parts:
+        path = re.sub(r"\{owner\}|:owner\b", lambda _: parts[1], path)
+        path = re.sub(r"\{repo\}|:repo\b", lambda _: parts[2], path)
+    return path
+
+
+def find_api_action(arguments):
+    flags, others, _ = parse("api", arguments)
+    path = fill_placeholders(others[0].split("?")[0]) if others else ""
+    fields = [value for name, value in flags if name in ("-f", "-F", "--field", "--raw-field")]
+    has_body = fields or value_of(flags, "--input")
+    method = (value_of(flags, "-X", "--method") or ("POST" if has_body else "GET")).upper()
+    action = ""
+    if path.rstrip("/").split("/")[-1] == "graphql":
+        query = "\n".join(fields)
+        action = (
+            "merge" if GRAPHQL_MERGE.search(query) else "create-api" if GRAPHQL_CREATE.search(query) else ""
+        )
+        return action, folder_repo()
+    if method != "GET":
+        action = "merge" if API_MERGE.search(path) else "create-api" if API_CREATE.search(path) else ""
+    return action, own_repo(path)
+
+
+def find_action(arguments):
+    """Return ("merge" | "create" | "create-api" | "", repository of the organisation or "", arguments)."""
+    early, words = [], []  # flags may stand before `pr`, between `pr` and `merge`, or after
+    rest = list(arguments)
+    while rest and len(words) < 2:
+        if rest[0].startswith("-"):
+            size = 2 if rest[0] in EARLY_FLAGS else 1
+            early, rest = early + rest[:size], rest[size:]
+        elif rest[0] == "api" and not words:
+            return (*find_api_action(early + rest[1:]), rest[1:])
+        else:
+            words.append(rest.pop(0))
+    kinds = {"merge": "merge", "create": "create", "new": "create"}
+    if len(words) < 2 or words[0] != "pr" or words[1] not in kinds:
+        return "", "", rest
+    kind, rest = kinds[words[1]], early + rest
+    flags, others, _ = parse(kind, rest)
+    names = {name for name, _ in flags}
+    if names & {"-h", "--help", "--disable-auto"}:
+        return "", "", rest
+    address = value_of(flags, "-R", "--repo")
+    if kind == "merge" and others and re.match(r"https?://", others[0]):
+        address = others[0]
+    return kind, own_repo(address) if address else folder_repo(), rest
+
+
+def ask(gh, *arguments):
+    try:
+        answer = subprocess.run(
+            [gh, "api", *arguments],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Unavailable(str(error)) from error
+    if answer.returncode:
+        raise Unavailable((answer.stderr.strip() or "no answer").splitlines()[0])
+    return answer.stdout
+
+
+def changed_files(gh, repo, options):
+    """Return [(path, status)], both paths for a renamed file."""
+    base, head = options["base"], options["head"]  # GitHub reads HEAD as the default branch
+    if not head:
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"], check=False, capture_output=True, encoding="utf-8"
+        )
+        head = branch.stdout.strip()
+    if not head:
+        raise Stop("the branch is unknown, name it with --head")
+    try:
+        text = ask(
+            gh,
+            f"repos/aisystant/{repo}/compare/{base}...{head}",
+            "--jq",
+            "[.files[] | [.filename, .status, .previous_filename]]",
+        )
+        files = json.loads(text)
+    except (Unavailable, ValueError) as error:
+        raise Stop(
+            f"the changed files of {head} are unknown ({error}). Push the branch and try again"
+        ) from error
+    if not files:
+        raise Stop(f"{head} has no changes on GitHub. Push the branch and try again")
+    if len(files) >= FILES_LIMIT:
+        raise Stop(f"{len(files)} or more changed files cannot be checked, split the request")
+    return [(path, status) for name, status, old in files for path in (name, old) if path]
+
+
+def is_code(path):
+    return not path.startswith("sources/") and not path.endswith(".md")
+
+
+def check_stand(text, today):
+    """A request with cards says how the stand went. Return what to print, or raise Stop."""
+    results = re.findall(r"^[^\w\n]*Stand:[^\w\n]*(\d+)\s*/\s*(\d+)\b.*https://\S+", text, re.MULTILINE)
+    if results and all(
+        STAND_PASSED <= int(passed) <= int(total) and int(passed) * STAND_TOTAL >= int(total) * STAND_PASSED
+        for passed, total in results
+    ):
+        return "the stand is passed: " + ", ".join("/".join(result) for result in results)
+    waiver = re.search(r"^[^\w\n]*Stand waiver:[^\w\n]*(\d{4}-\d\d-\d\d)\b[^\w\n]*(\w.*)", text, re.MULTILINE)
+    if waiver:
+        try:
+            date = datetime.date.fromisoformat(waiver[1])
+        except ValueError as error:
+            raise Stop(f"the date of the stand waiver is wrong: {waiver[1]}") from error
+        if not 0 <= (today - date).days <= WAIVER_DAYS:
+            raise Stop(f"the stand waiver of {date} is not from the last {WAIVER_DAYS} days")
+        return f"WITHOUT A FULL STAND, by the pilot's decision of {date}: {waiver[2]}"
+    raise Stop(
+        f"method cards need at least {STAND_PASSED} good conversations of {STAND_TOTAL} on the stand.\n"
+        "  Run the stand first, then add its real result as one line of the description:\n"
+        "  Stand: <passed>/<total> https://<the record of the run>\n"
+        "  Only if the pilot decided to send it without a full stand:\n"
+        "  Stand waiver: <YYYY-MM-DD> <what was tried, what was not, who decided>"
+    )
+
+
+def check_rules_page(gh):
+    """The rules must be compared with the latest meeting. Without data only a warning."""
+    try:
+        page = ask(gh, RULES_PAGE, "-H", "Accept: application/vnd.github.raw")
+        names = ask(gh, MEETINGS, "--jq", ".[].name")
+    except Unavailable as error:
+        return f"could not compare the rules with the latest meeting: {error}"
+    checked = re.search(r"^checked_against_meeting:\s*\W?(\d{4}-\d\d-\d\d)", page, re.MULTILINE)
+    meetings = re.findall(r"^(\d{4}-\d\d-\d\d)", names, re.MULTILINE)
+    if not checked or not meetings:
+        return "could not compare the rules with the latest meeting: no date found"
+    if checked[1] < max(meetings):
+        raise Stop(
+            f"the rules (AR.353) are compared with the meeting of {checked[1]}, the latest one is {max(meetings)}.\n"
+            "  Read it, update the page and its checked_against_meeting, then send the request."
+        )
+    return ""
+
+
+def check_create(repo, gh, text, arguments):
+    flags, _, unknown = parse("create", arguments)
+    options = {"base": value_of(flags, "-B", "--base") or "HEAD", "head": value_of(flags, "-H", "--head")}
+    notes = [f"unknown flags are not checked: {', '.join(unknown)}"] if unknown else []
+
+    files = changed_files(gh, repo, options)
+    if any(CARD.search(path) for path, _ in files):
+        code = [path for path, _ in files if is_code(path)]
+        if code:
+            raise Stop("method cards and code go in separate requests. Code here: " + ", ".join(code[:5]))
+        if any(CARD.search(path) and status != "removed" for path, status in files):
+            notes.append(check_stand(text, datetime.date.today()))
+    notes.append(check_rules_page(gh))
+    notes.append("only the maintainer merges it: do not merge it and do not ask the pilot to")
+    return [note for note in notes if note]
+
+
+def check(action, repo, gh, text, arguments):
+    """Return the lines to print or raise Stop."""
+    if repo != STRICT:
+        return ["merge only on the pilot's word for this very request (AR.353)"]
+    if action == "merge":
+        raise Stop("only the maintainer merges here, not an agent and not the pilot")
+    if action == "create-api":
+        raise Stop("create the request with `gh pr create`, so that its files can be checked")
+    return check_create(repo, gh, text, arguments)
+
+
+def record(repo, action, result):
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    path = os.path.join(state, "aisystant-gh", "pr-check.log")
+    line = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+    line.update(repo=repo, action=action, result=result)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as log:
+            log.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError as error:
+        print(f"pr-check: the log is not written: {error}", file=sys.stderr)
+
+
+def main():
+    if sys.argv[1] == "find":
+        try:
+            action, repo, _ = find_action(sys.argv[2:])
+        except Stop as stop:
+            if f"aisystant/{STRICT}" in " ".join(sys.argv[2:]).lower() or folder_repo() == STRICT:
+                print(f"Not sent: {stop}", file=sys.stderr)
+                return 1
+            return 0
+        if action and repo:
+            print(action, repo)
+        return 0
+
+    _, action, repo, gh, text_path, *arguments = sys.argv[1:]
+    with open(text_path, encoding="utf-8", errors="replace") as file:
+        text = file.read()
+    try:
+        notes = check(action, repo, gh, text, find_action(arguments)[2])
+    except Stop as stop:
+        print(f"Not sent: aisystant/{repo}: {stop}", file=sys.stderr)
+        record(repo, action, f"stopped: {stop}")
+        return 1
+    for note in notes:
+        print(f"aisystant/{repo}: {note}", file=sys.stderr)
+    record(repo, action, "allowed: " + "; ".join(notes))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

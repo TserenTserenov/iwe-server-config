@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Git hooks for the repositories of the GitHub organisation aisystant: English only.
+# Every hook name in this folder is a link to this file. It runs the English check
+# (commits and commit messages), then the hook the repository had before.
+#
+# Connected by ~/.config/git/aisystant.gitconfig through includeIf in ~/.gitconfig.
+# A repository with its own hooks folder keeps it in the local setting
+# aisystant.repoHooksPath; without the setting its hooks are in .git/hooks.
+set -euo pipefail
+
+hook=$(basename "$0")
+here=$(cd "$(dirname "$0")" && pwd -P)
+
+# Scheduled jobs may run with a short PATH.
+find_perl() { PATH="$PATH:/run/current-system/sw/bin:/usr/bin:/bin" command -v perl; }
+
+# The include matches any remote; only the origin decides that the repository is ours.
+repo=$(git config --get remote.origin.url | sed -nE 's#^.*[/:@]github\.com[/:][Aa]isystant/([^/]+)/?$#\1#p; s#^github\.com[/:][Aa]isystant/([^/]+)/?$#\1#p' | head -n 1) || repo=""
+repo=${repo%.git}
+
+if [ -n "$repo" ]; then
+  case "$hook" in
+    pre-commit)
+      # A merge or cherry-pick brings text that is already committed elsewhere.
+      if ! git rev-parse -q --verify MERGE_HEAD >/dev/null && ! git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null; then
+        git -c core.quotePath=false diff --cached --no-color --no-ext-diff -M -U0 --src-prefix=a/ --dst-prefix=b/ |
+          "$(find_perl)" "$here/english-only.pl" files "$repo" "$here/exceptions"
+      fi
+      ;;
+    commit-msg)
+      "$(find_perl)" "$here/english-only.pl" message "$repo" "$here/exceptions" < "$1"
+      ;;
+  esac
+fi
+
+previous=$(git config --get aisystant.repoHooksPath || true)
+if [ -z "$previous" ]; then
+  previous=$(git rev-parse --path-format=absolute --git-common-dir)/hooks
+fi
+if [ -x "$previous/$hook" ]; then
+  exec "$previous/$hook" "$@"
+fi

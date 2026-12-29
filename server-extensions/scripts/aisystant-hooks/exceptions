@@ -1,0 +1,26 @@
+# Where new Russian text in files is allowed. Commit messages are English everywhere.
+# <repository> strings   Russian text in code and tests is allowed, comments and .md files are not
+# <repository> <path>    everything under the path is allowed; * means the whole repository
+aist_bot strings
+# Documents that are already in Russian: remove the line once they are translated.
+aist_bot docs/
+aist_bot config/
+knowledge-mcp scripts/pack-lint-spec.md
+gateway-mcp strings
+knowledge-mcp strings
+personal-knowledge-mcp strings
+activity-hub strings
+agent-runner strings
+checklist-mcp strings
+multi-domain-projection-worker strings
+event-gateway strings
+iwe-interlocutor strings
+guides-mcp strings
+digital-twin-mcp strings
+digital-twin-mcp metamodel/
+docs docs/ru/
+aisystant-com src/ru/
+# Working documents are still in Russian and scheduled jobs write there.
+DS-ecosystem-development *
+# The site for Russian-speaking participants.
+ssm2025 *

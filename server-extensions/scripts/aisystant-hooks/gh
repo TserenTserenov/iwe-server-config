@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# aisystant-gh-check: gh with a check of what is sent to the GitHub organisation aisystant:
+# titles, descriptions, comments, labels, release notes. Everything else goes to the real gh as is.
+# Pull requests are also checked by pr-check: who merges, the stand, cards apart from code.
+# Git hooks do not see these texts. Not covered: the editor, the web page, `gh pr create --fill`
+# with old commits, `gh api graphql` outside a folder of the organisation.
+set -eo pipefail
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+here=$(cd "$(dirname "$self")" && pwd -P)
+
+real=""
+while IFS= read -r dir; do
+  # A second copy of this file in PATH must not call itself for ever.
+  if [ -f "$dir/gh" ] && [ -x "$dir/gh" ] && ! head -c 200 "$dir/gh" | grep -aq aisystant-gh-check; then
+    real=$dir/gh
+    break
+  fi
+done <<< "$(tr ':' '\n' <<< "$PATH")"
+[ -n "$real" ] || { echo "gh: the real gh is not found in PATH" >&2; exit 127; }
+
+# Flags may stand before the command.
+command=""
+previous=""
+for arg in "$@"; do
+  case "$previous $arg" in
+    -[RXfFH]" "* | "--repo "* | "--method "* | "--field "* | "--raw-field "* | "--header "*) ;;
+    *" "[!-]*) command=$arg; break ;;
+  esac
+  previous=$arg
+done
+case "$command" in pr | issue | release | label | repo | project | api) ;; *) exec "$real" "$@" ;; esac
+
+takes_text() { case "$1" in -t | --title | -b | --body | -n | --notes | -c | --comment | -s | --subject | -d | --description) ;; *) return 1 ;; esac; }
+
+python=$(PATH="$PATH:/run/current-system/sw/bin:/usr/bin:/bin" command -v python3 || true)
+pull_request="" # "<action> <repository>" when it merges or creates a request in the organisation
+case "$command $*" in
+  pr*merge* | pr*create* | pr*new* | api*pulls* | api*PullRequest*)
+    [ -z "$python" ] || pull_request=$("$python" -I "$here/pr-check" find "$@") || exit 1
+    ;;
+esac
+
+# Is it a write, and where does it go? Nothing is read or changed at this step.
+target=${GH_REPO:-} address="" writes="" method="" fields="" mutation="" graphql="" previous=""
+for arg in "$@"; do
+  case "$previous" in
+    -R | --repo | --owner) address=$arg ;;
+    -X | --method) [ "$command" != api ] || method=$arg ;;
+  esac
+  case "$arg" in
+    -R?*) takes_text "$previous" || address=${arg#-R} ;;
+    --repo=* | --owner=*) address=${arg#*=} ;;
+    -X?*) method=${arg#-X} ;;
+    --method=*) method=${arg#*=} ;;
+    -f* | -F* | --field* | --raw-field* | --input*) fields=yes ;;
+    https://github.com/*/*) takes_text "$previous" || target=$arg ;;
+  esac
+  case "$previous" in
+    # A subcommand or a path also follows a flag that carries its value or has none.
+    "" | [!-]* | -R?* | --repo=* | -X?* | --method=* | -i | --include | --silent | --paginate | --slurp | --verbose)
+      case "$arg" in
+        -*) ;;
+        graphql) [ "$command" != api ] || graphql=yes ;;
+        create | new | edit | comment | review | merge | close | reopen | upload | item-create | item-edit) writes=yes ;;
+        *github.com/*/*) target=$arg ;;
+        repos/* | /repos/* | orgs/* | /orgs/*) [ "$command" != api ] || target=$arg ;;
+        [!-]*/*) [ "$command" != repo ] || target=$arg ;;
+      esac
+      ;;
+  esac
+  case "$arg" in *mutation*) mutation=yes ;; esac
+  previous=$arg
+done
+target=${address:-$target}
+if [ "$command" = api ]; then
+  writes=$fields
+  case "$(tr '[:lower:]' '[:upper:]' <<< "$method")" in "") ;; GET) writes="" ;; *) writes=yes ;; esac
+  [ -z "$graphql" ] || writes=$mutation
+fi
+[ -n "$writes$pull_request" ] || exec "$real" "$@"
+
+case "$target" in "" | *'{owner}'* | *:owner*) target=$(git config --get remote.origin.url || true) ;; esac
+target=$(tr '[:upper:]' '[:lower:]' <<< "$target")
+repo=$(sed -nE 's#^((https?://|ssh://)?([^/@]*@)?(api\.)?github\.com[/:]|/)?((repos|orgs)/)?aisystant(/([^/?]+).*)?$#aisystant/\8#p' <<< "$target" | head -n 1)
+[ -z "$pull_request" ] || repo=aisystant/${pull_request#* }
+[ -n "$repo" ] || exec "$real" "$@"
+repo=${repo#aisystant/}
+repo=${repo%.git}
+
+# Every argument is checked, except names of branches, files and repositories.
+spool=$(mktemp -d)
+trap 'rm -r "$spool"' EXIT
+arguments=() copies=0
+: > "$spool/text"
+file="" # the path to give to the real gh
+read_file() {
+  file=$1
+  # Standard input and pipes can be read only once: the real gh gets a copy.
+  # On macOS /dev/stdin redirected from a file passes for a regular file, yet reading it moves the shared offset.
+  if ! [ -f "$1" ] || [[ "$1" == /dev/* ]]; then
+    [ "$1" = - ] || [ -r "$1" ] || return 0 # gh itself reports a missing file
+    copies=$((copies + 1))
+    file=$spool/$copies
+    if [ "$1" = - ]; then cat > "$file"; else cat "$1" > "$file"; fi
+  fi
+  { tr -d '\0' < "$file"; echo; } >> "$spool/text"
+}
+previous=""
+for arg in "$@"; do
+  flag="" value=$arg kind=text
+  case "$arg" in
+    --*=*) flag=${arg%%=*}= value=${arg#*=} ;;
+    -[FHBRXqT]?*) takes_text "$previous" || { flag=${arg:0:2} value=${arg:2}; } ;;
+  esac
+  case "$command ${flag:-$previous}" in
+    *" -H" | *" --head" | *" --head=" | *" -B" | *" --base" | *" --base=" | *" -R" | *" --repo" | *" --repo=" | \
+      "api -X" | *" --method" | *" --method=" | *" -q" | *" --jq" | *" --jq=" | *" -T" | *" --template" | *" --template=") kind=skip ;;
+    "api -F" | "api --field" | "api --field=") case "$value" in *=@*) kind=field ;; esac ;;
+    *" -F" | *" -dF" | *" --body-file" | *" --body-file=" | *" --notes-file" | *" --notes-file=" | "api --input" | "api --input=") kind="file" ;;
+    *" "[!-]*) case "$value" in *[!A-Za-z0-9._/:@?=\&\#-]*) ;; *) kind=skip ;; esac ;; # a number, an address, a branch
+  esac
+  case "$kind" in
+    text) printf '%s\n' "$value" >> "$spool/text" ;;
+    file) read_file "$value"; value=$file ;;
+    field) read_file "${value#*=@}"; value=${value%%=@*}=@$file ;;
+  esac
+  arguments+=("$flag$value")
+  previous=$arg
+  [ -z "$flag" ] || previous=""
+done
+
+perl=$(PATH="$PATH:/run/current-system/sw/bin:/usr/bin:/bin" command -v perl)
+"$perl" "$here/english-only.pl" text "${repo:-(organisation)}" "$here/exceptions" < "$spool/text"
+
+# What is merged, by whom and with which checks: only pull requests of the organisation.
+if [ -n "$pull_request" ]; then
+  "$python" -I "$here/pr-check" check "${pull_request% *}" "$repo" "$real" "$spool/text" "$@"
+elif [ -z "$python" ] && [ "$repo" = method-library ]; then
+  echo "Not sent: python3 is needed to check what is sent to method-library" >&2
+  exit 1
+fi
+
+code=0
+"$real" "${arguments[@]}" || code=$?
+exit "$code"
