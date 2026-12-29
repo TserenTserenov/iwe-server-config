@@ -325,6 +325,26 @@ repos:
     executor: "Цех — scripts/reader-copies-sync.py каждые 5 мин (служба iwe-reader-copies-sync); Мак — нет (рабочая копия, в неё коммитит sync-extensions-auto)"
     mutation_mechanism: "Мак: автор и sync-extensions-auto коммитят, push запускает пересборку Цеха (Action «Deploy to tsekh-1»). Цех: копией никто не пользуется — система собирается из GitHub; ff-only чистой копии, перемотка ничего не перезапускает"
     note: "14.11 Цех отставал на 280 коммитов при работающей системе с ревизии того же дня: устаревшая копия только путала агентов, читающих её как текущую настройку"
+  - repo_id: mim-strategy
+    class: reader
+    checkouts:
+      - {host: mac, path: mim-strategy, optional: true}
+      - {host: tsekh-1, path: mim-strategy}
+    expected_branch: main
+    upstream: origin/main
+    decision_owner: {ref: "решение пилота 29.12.2026 (РП-539, беседа о подключении стратегии МИМ): автообновление копий на Маке и Цехе, только чтение", scope: checkout}
+    executor: "Мак и Цех — служба читательских копий (reader-copies-sync) каждые 5 мин по ссылке брокера"
+    mutation_mechanism: "ff-only чистой копии на main; правки готовят в отдельных рабочих копиях"
+  - repo_id: Programs
+    class: reader
+    checkouts:
+      - {host: mac, path: Programs, optional: true}
+      - {host: tsekh-1, path: Programs}
+    expected_branch: main
+    upstream: origin/main
+    decision_owner: {ref: "решение пилота 29.12.2026 (РП-539, беседа о подключении стратегии МИМ): автообновление копий на Маке и Цехе, только чтение", scope: checkout}
+    executor: "Мак и Цех — служба читательских копий (reader-copies-sync) каждые 5 мин по ссылке брокера"
+    mutation_mechanism: "ff-only чистой копии на main; правки готовят в отдельных рабочих копиях"
   - repo_id: neon-migrations
     class: reader
     checkouts:

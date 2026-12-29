@@ -713,6 +713,52 @@
     {
       "checkouts": [
         {
+          "host": "mac",
+          "optional": true,
+          "path": "mim-strategy"
+        },
+        {
+          "host": "tsekh-1",
+          "path": "mim-strategy"
+        }
+      ],
+      "class": "reader",
+      "decision_owner": {
+        "ref": "решение пилота 29.12.2026 (РП-539, беседа о подключении стратегии МИМ): автообновление копий на Маке и Цехе, только чтение",
+        "scope": "checkout"
+      },
+      "executor": "Мак и Цех — служба читательских копий (reader-copies-sync) каждые 5 мин по ссылке брокера",
+      "expected_branch": "main",
+      "mutation_mechanism": "ff-only чистой копии на main; правки готовят в отдельных рабочих копиях",
+      "repo_id": "mim-strategy",
+      "upstream": "origin/main"
+    },
+    {
+      "checkouts": [
+        {
+          "host": "mac",
+          "optional": true,
+          "path": "Programs"
+        },
+        {
+          "host": "tsekh-1",
+          "path": "Programs"
+        }
+      ],
+      "class": "reader",
+      "decision_owner": {
+        "ref": "решение пилота 29.12.2026 (РП-539, беседа о подключении стратегии МИМ): автообновление копий на Маке и Цехе, только чтение",
+        "scope": "checkout"
+      },
+      "executor": "Мак и Цех — служба читательских копий (reader-copies-sync) каждые 5 мин по ссылке брокера",
+      "expected_branch": "main",
+      "mutation_mechanism": "ff-only чистой копии на main; правки готовят в отдельных рабочих копиях",
+      "repo_id": "Programs",
+      "upstream": "origin/main"
+    },
+    {
+      "checkouts": [
+        {
           "host": "tsekh-1",
           "path": "DS-IT-systems/neon-migrations",
           "shared_lock": "ds-commit"

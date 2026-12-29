@@ -86,3 +86,12 @@ repos:
   - path: DS-IT-systems/neon-migrations
     remote: origin
     refspec: "+refs/heads/main:refs/remotes/origin/main"
+  # WP-539, решение пилота 29.12.2026: читательские копии MimEcoSys; на Маке папки может не быть.
+  - path: mim-strategy
+    optional: true
+    remote: origin
+    refspec: "+refs/heads/main:refs/remotes/origin/main"
+  - path: Programs
+    optional: true
+    remote: origin
+    refspec: "+refs/heads/main:refs/remotes/origin/main"

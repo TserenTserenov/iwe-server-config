@@ -101,7 +101,7 @@ class RealCommits(unittest.TestCase):
         result = self.git("commit", "-m", "WP-1")
         self.assertIn("ничего не останавливает", result.stderr)
         self.assertEqual(self.git("log", "--format=%s").stdout, "WP-1\n")
-        self.assertEqual(self.log.read_text().rstrip("\n").split("\t")[1:], ["repo", "short-title,no-explanation"])
+        self.assertEqual(self.log.read_text().rstrip("\n").split("\t")[1:], ["repo", "short-title,no-explanation", "-"])
 
     def test_repository_without_a_remote_is_skipped(self):
         self.git("config", "--unset", "remote.origin.url")
@@ -112,13 +112,33 @@ class RealCommits(unittest.TestCase):
     def test_clear_commit_is_silent_and_logged_as_ok(self):
         self.change()
         self.assertEqual(self.git("commit", "-m", GOOD).stderr, "")
-        self.assertTrue(self.log.read_text().endswith("\tok\n"))
+        self.assertTrue(self.log.read_text().endswith("\tok\t-\n"))
 
     def test_amend_of_the_text_counts_the_whole_commit(self):
         self.change()
         self.git("commit", "-m", GOOD)
         self.assertIn("нет пояснения", self.git("commit", "--amend", "-m", "Бот отвечает на вопрос о цене").stderr)
         self.assertEqual(self.git("commit", "--amend", "-m", GOOD).stderr, "")
+
+    def test_agent_is_logged_and_other_names_are_not(self):
+        for number, (trailer, agent) in enumerate((("Claude Opus 5.6 <a@b.c>", "claude"), ("Codex <a@b.c>", "codex"), ("Ivan <a@b.c>", "-"))):
+            self.change(f"{number}.md")
+            self.git("commit", "-m", GOOD, "--trailer", f"Co-Authored-By: {trailer}")
+            self.assertTrue(self.log.read_text().endswith(f"\tok\t{agent}\n"), trailer)
+
+    def test_report_counts_only_the_last_text(self):
+        self.change()
+        self.git("commit", "-m", "WP-1")
+        self.git("commit", "--amend", "-m", GOOD, "--trailer", "Co-Authored-By: Kimi <a@b.c>")
+        self.change("b.md")
+        self.git("commit", "-m", "WP-2")
+        self.change("c.md")
+        self.git("commit", "-m", "ledger: запись программы")
+        self.git("update-ref", "refs/remotes/origin/HEAD", "HEAD")
+        run = subprocess.run(["python3", "-I", str(HERE / "commit_text.py"), "report", str(self.home), "2000-01-01"], check=True,
+                             capture_output=True, encoding="utf-8", env=self.environment)  # fmt: skip
+        self.assertEqual(run.stdout.splitlines()[1:], ["agent -\t1\t1", "agent kimi\t1\t0", "all\t2\t1", "repository repo\t2\t1"])
+        self.assertEqual(self.log.read_text().count("no-explanation"), 2)
 
     def test_broken_settings_do_not_stop_the_commit(self):
         copy = self.home / "copy"

@@ -4,6 +4,12 @@
 Usage: commit_text.py hint <file with the message>    the commit-msg hook; never stops a commit
        commit_text.py sample <folder with repositories> <since> <count> <seed>
                                                       random commits for the reading test
+       commit_text.py report <folder with repositories> <since>
+                                                      commits that still have a hint, by agent and repository
+
+The log has a line for every attempt: time, repository, hints, agent. An amended commit gives a
+new line, and the history keeps only the last text. So the share of hints in the log against the
+share in the report shows, roughly, whether agents rewrite the text after a hint.
 
 The program sees only the form: whether there is an explanation and whether the title says
 more than a task number. Whether the text is clear is checked by the reading test.
@@ -35,6 +41,7 @@ TAG = re.compile(r"\[[^\]]*\]")
 CODE = re.compile(
     r"\b(WP|РП|PR|AR|DP|PD|ECO)[-. ]?[\w.]*\d[\w.-]*|\b[ФFИHЦRSU]-?\d[\w.-]*|[#№]\s?\d+|\b\d[\d.:-]*\b", re.IGNORECASE
 )
+AGENT = re.compile(r"^co-authored-by:\s*(claude|kimi|codex|hermes)\b", re.IGNORECASE | re.MULTILINE)
 WORD = re.compile(r"[^\W\d_]{2,}")
 LINE_LIMIT = 500  # the search for codes is slow on a very long line
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
@@ -58,6 +65,12 @@ def split(message):
     while explanation and (SERVICE_LINE.match(explanation[-1]) or not words(explanation[-1])):
         explanation.pop()
     return title.strip(), "\n".join(explanation).strip()
+
+
+def find_agent(message):
+    """The family of the first agent named in the trailers; other names are personal data and are not kept."""
+    found = AGENT.search(message)
+    return found.group(1).lower() if found else "-"
 
 
 def words(text):
@@ -101,14 +114,14 @@ def count_changed_lines():
     return count_lines(git("show", "--numstat", "--format=", "HEAD"))  # only the text of the last commit is amended
 
 
-def write_log(names):
+def write_log(names, agent):
     """The titles are not kept: they may hold personal data."""
     folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     repository = folder.parent.name if folder.name == ".git" else folder.name
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a", encoding="utf-8") as log:
-        log.write("\t".join([now, repository, ",".join(names) or "ok"]) + "\n")
+        log.write("\t".join([now, repository, ",".join(names) or "ok", agent]) + "\n")
 
 
 def hint(path):
@@ -130,13 +143,12 @@ def hint(path):
             print(f"  - {text}", file=sys.stderr)
         print(f"  Как писать, с примерами: {settings['rules_page']}", file=sys.stderr)
         print("  Дописать, пока коммит последний, ваш и не отправлен: git commit --amend", file=sys.stderr)
-    write_log([name for name, _ in hints])
+    write_log([name for name, _ in hints], find_agent(message))
 
 
-def sample(root, since, count, seed):
-    """Print random commits written by hand, with the change itself kept apart from the text."""
-    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
-    found, seen = [], set()
+def published_commits(root, since, settings):
+    """Yield the user's own commits, without the messages of programs: repository, commit, message, changed lines."""
+    seen = set()
     for repository in sorted(path.parent for path in Path(root).glob("*/.git")) + [Path(root)]:
         try:
             me = git("config", "user.email", folder=repository).strip()
@@ -149,17 +161,44 @@ def sample(root, since, count, seed):
             commit, message, stat = record.split("\x02")
             lines = sum(int(number) for number in re.findall(r"(\d+) (?:insertion|deletion)", stat))
             title = split(message)[0]
-            if commit in seen or not title or is_automatic(title, settings) or lines <= settings["small_change_lines"]:
+            if commit in seen or not title or is_automatic(title, settings):
                 continue
             seen.add(commit)
-            found.append({"repository": repository.resolve().name, "commit": commit, "message": message.strip()})
+            yield repository.resolve().name, commit, message.strip(), lines
+
+
+def sample(root, since, count, seed):
+    """Print random commits written by hand; short ones are left out, as the hint skips them too."""
+    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    found = [
+        {"repository": repository, "commit": commit, "message": message, "agent": find_agent(message)}
+        for repository, commit, message, lines in published_commits(root, since, settings)
+        if lines > settings["small_change_lines"]
+    ]
     chosen = random.Random(seed).sample(found, min(count, len(found)))
     print(json.dumps({"from": len(found), "commits": chosen}, ensure_ascii=False, indent=1))
+
+
+def report(root, since):
+    """Print how many published commits still have a hint."""
+    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    totals = {}
+    for repository, _, message, lines in published_commits(root, since, settings):
+        has_hint = bool(find_hints(message, lines, settings))
+        for key in ("all", f"agent {find_agent(message)}", f"repository {repository}"):
+            commits, with_hint = totals.get(key, (0, 0))
+            totals[key] = (commits + 1, with_hint + has_hint)
+    print("group\tcommits\twith a hint")
+    for key, (commits, with_hint) in sorted(totals.items(), key=lambda item: (item[0].split()[0], -item[1][0])):
+        print(f"{key}\t{commits}\t{with_hint}")
 
 
 def main(arguments):
     if arguments[:1] == ["sample"] and len(arguments) == 5:
         sample(arguments[1], arguments[2], int(arguments[3]), int(arguments[4]))
+        return 0
+    if arguments[:1] == ["report"] and len(arguments) == 3:
+        report(arguments[1], arguments[2])
         return 0
     if arguments[:1] != ["hint"] or len(arguments) != 2:
         print(__doc__, file=sys.stderr)

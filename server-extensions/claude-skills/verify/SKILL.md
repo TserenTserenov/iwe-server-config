@@ -102,7 +102,7 @@ Verdict этого маршрута — `PASS | CONDITIONAL | FAIL | NOT_VERIFIA
 **Для `code`:**
 - Прочитать `git diff` (или указанные файлы)
 - Прочитать `CLAUDE.md` затронутого репо
-- Передать sub-agent'у: diff + CLAUDE.md + чеклист code
+- Передать sub-agent'у: diff + CLAUDE.md + чеклист code + текст коммита или черновик описания запроса с двумя вопросами из `memory/change-request-rules.md` («Независимой проверке»)
 - Модель sub-agent'а: Sonnet
 
 **Для `archgate`:**
