@@ -122,6 +122,28 @@ class QuotedTriggerTests(unittest.TestCase):
     def test_quoted_push_phrase(self):
         self.assert_not_armed("Ты пишешь «заливай и закрывай» в каждом отчёте, зачем?")
 
+    # --- the close word names another object (WP-616 F28, 29.12) ---
+    def test_close_word_about_another_object(self):
+        for prompt in ("посчитай мою историю и потом закрывай Ф80", "закрой четыре факта в политике",
+                       "слил №1998, №1769 закрывай, начинай этап 2"):
+            with self.subTest(prompt=prompt):
+                self.reset_state()
+                self.assert_not_armed(prompt)
+
+    def test_session_close_next_to_another_object_still_arms(self):
+        for prompt in ("закрой фазу Ф6, потом закрывай", "закрой фазу и сессию", "закрывай Ф80 без рефлексии",
+                       "можно закрывать. закрой #12", "пора закрываться, закрой вопрос 3"):
+            with self.subTest(prompt=prompt):
+                self.reset_state()
+                self.assert_armed(prompt)
+
+    def test_push_next_to_another_object_is_only_a_push(self):
+        # Push alone arms the warn mode, which does not stop a commit; block mode does.
+        if self.PEER:
+            self.skipTest("peer sessions arm no obligation")
+        self.run_hook("заливай и закрой фазу Ф6")
+        self.assertEqual("warn", json.loads(self.obligation.read_text())["mode"])
+
     # --- pasted session-log lines must not arm (WP-484 Ф206, live incident 16.10) ---
     def test_pasted_log_line_with_trigger_word_is_not_armed(self):
         # Live repro: a tsekh-1 open-sessions.log line pasted verbatim, no quote

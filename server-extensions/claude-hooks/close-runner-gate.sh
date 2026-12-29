@@ -429,7 +429,12 @@ protocol-close.md называет раннер обязательным пер�
 буквально (найдено живьём 24.07: LLM продублировал шаги Close руками, несмотря на
 прямую инструкцию в тексте протокола).
 
-Сначала:
+Если пилот закрывал не сессию (фазу, запрос, репозиторий) — это ложное срабатывание, сними его
+с точным обоснованием (запись остаётся в журнале) и скажи об этом пилоту:
+  python3 "$OBLIGATION_CLI" cancel --session-id "$SESSION_ID" \\
+    --action cancel-close --actor claude-code --reason "<что именно закрывал пилот, его слова>"
+
+Если пилот закрывает сессию, сначала:
   cd DS-my-strategy && python3 scripts/process-runner.py start quick-close --slug <slug> \\
     --input '{"agent":"<agent>","slug":"<slug>","session_file":"<путь или null>","repos":["<repo1>", ...]}'
 

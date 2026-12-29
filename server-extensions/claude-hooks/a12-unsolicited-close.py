@@ -41,17 +41,81 @@ CLOSE_PROPOSAL_RE = re.compile(
 # the slash commands whose command block is otherwise a synthetic record.
 # "закрой шаг / фазу / пункт ..." names a non-session object, so it is not a
 # close command (РП-605, 30.10.2026: a pasted "закрой шаг «...»" armed the
-# close obligation and blocked a commit). The object list is explicit (P13):
-# "закрой задачу / РП / сессию" stay close triggers, extend only from misses.
+# close obligation and blocked a commit): closes_another_object() below. Its object
+# list is explicit (P13): "закрой задачу / РП / сессию" stay close triggers, extend
+# only from misses.
+PUSH_WORD_RE = re.compile(r"заливай|запуши|запушь", re.IGNORECASE)
 CLOSE_INTENT_RE = re.compile(
     r"(?:закрывай|закрываю|закрой(?:те)?|закрываем|закроем)\b"
-    r"(?!\s+(?:этот\s+|данный\s+|тот\s+|ещё\s+)?(?:шаг|фаз|пункт|вопрос|issue|тикет|баг|файл|окн|ветк))"
     r"|можно\s+закрывать|пора\s+закрыва"
-    r"|заливай|запуши|запушь"
+    r"|" + PUSH_WORD_RE.pattern +
     r"|/(?:day|week|month|quick)-close\b|/run-protocol\s+(?:day-|week-|month-)?close\b",
     re.IGNORECASE,
 )
 STANDALONE_ALL_RE = re.compile(r"^\s*вс[её]\W*$", re.IGNORECASE)
+
+# The object of a close word, when it is not the session (WP-616 F28, 29.12: ten bug files
+# since 30.09, each one a commit blocked by «закрывай Ф80», «закрой #1715», «закрой четыре
+# факта», «№1769 закрывай»).
+OBJECT_CODE = r"(?:ф[ -]?\d+|[идц]-?\d+|[#№][ \t]?\d+|pr)"
+NUMBER_WORD = r"(?:\d+(?!:\d)|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять)"
+# «закрывай 5 минут осталось», «закрывай две сессии»: the number does not count objects.
+NOT_COUNTED = r"(?![ \t]+(?:\w+[ \t]+)?(?:мин|час|сек|день|дня|дней|недел|раз\b|процент|сесси|разговор|бесед|чат))"
+OBJECT_NOUN = (
+    r"(?:(?:шаг|этап|фаз|пункт|строк|вопрос|issue|тикет|баг|ошибк|файл|окн|вкладк|ветк|запрос|обращени"
+    r"|дыр|пробел|хвост|долг|факт|письм|заявк|отметк|репозитори|доступ)\w*|задачи|задач|дел[оа])"
+)
+# Words that may stand between the close word and its noun: «все просроченные отметки».
+OBJECT_MODIFIER = (
+    r"(?:\w*(?:ый|ий|ой|ую|юю|ые|ие|их|ых|ое|ее|ого|его)|эт\w+|вс[её]|весь|всю|сво\w|мо\w|наш\w*|обе|оба"
+    r"|тот|ту|те|ещ[её]|также|сначала|тогда|уже|теперь|пожалуйста)"
+)
+# «закрывай все пункты выполнены»: a statement about the points, the close is the session's.
+# Whole word forms only: «закрой фазу проверки» names the phase.
+NOT_A_STATEMENT = (
+    r"(?![ \t]+(?:(?:уже|вс[её]|больше|был[аио]?)[ \t]+){0,2}"
+    r"(?:(?:(?:выполн|законч|заверш|провер|реш|исправл|подчищ|устран|почин|см[её]рж|отправл|одобр|получ"
+    r"|обновл|удал)(?:ен|ён)|готов|сделан|доделан|разобран|закрыт|слит|влит|залит|принят|снят|выдан)[аоы]?"
+    r"|(?:провер|сл|вл|зал|законч|исправ|отправ)ил|сделал|закрыл|осталось|нет(?=[ \t]*(?:[.,;!\n]|$))"
+    r"|есть(?![ \t]+ли\b))(?!\w))"
+)
+CLOSE_WORD_RE = re.compile(r"закр(?:ыва(?:й|ю|ем)|ой(?:те)?|оем)\b", re.IGNORECASE)
+OBJECT_AFTER_RE = re.compile(
+    r"\w+[ \t]+(?:" + OBJECT_MODIFIER + r"[ \t]+){0,3}"
+    r"(?:" + OBJECT_CODE + r"|" + NUMBER_WORD + r"(?!\w)" + NOT_COUNTED + r"|" + OBJECT_NOUN + r")(?!\w)"
+    + NOT_A_STATEMENT +
+    # «закрывай как дубль» marks an item, «закрывай как закончишь» closes the session. The
+    # quotes are already masked with spaces: a wide gap is a quoted mark («как «не нужно»»).
+    r"|\w+[ \t]+как(?:[ \t]{4,}|[ \t]+(?:дубл|не[ \t]?нужн|неактуальн|выполненн|сделанн|отклон|отмен))",
+    re.IGNORECASE,
+)
+# «Ф69 закрывай», «№1769 закрывай», «фазы закрывай»: the object opens its clause. In «слил
+# №1998 закрывай» and «после Ф80 закрывай» it belongs to the words before it.
+OBJECT_BEFORE_RE = re.compile(
+    r"(?:^|[.,;:!?\n—–])[ \t]*(?:(?:да|ок|и|а|то|потом|затем)[ \t]+)?(?:" + OBJECT_MODIFIER + r"[ \t]+){0,2}"
+    r"(?:" + OBJECT_CODE + r"|(?:фаз|запрос|обращени|пункт)\w*(?:[ \t]+[#№]?\d+)?)[ \t]+(?:тоже[ \t]+)?$",
+    re.IGNORECASE,
+)
+# The session joined to the object is closed as well: «закрывай Ф80, потом сессию». The word
+# elsewhere («хук требует твою сессию», «и открой новую сессию») is not about closing it.
+BEFORE_SESSION = (
+    r"(?:(?:(?!нов|друг|соседн|следующ)" + OBJECT_MODIFIER +
+    r"|заодно|сразу|сам(?:[уо]\w*)?|после[ \t]+этого|заканчива\w+|заверша\w+)[ \t]+){0,3}"
+)
+SESSION_TOO_RE = re.compile(
+    r"(?:[.,;\n]|(?<!\w)(?:и|потом|затем|плюс|вместе[ \t]+с))[ \t]*(?<!\w)(?:(?:и|потом|затем)[ \t]+)?"
+    + BEFORE_SESSION +
+    r"(?:сесси(?:ю|ей)|разговор(?:ом)?|бесед(?:у|ой)|чат(?:ом)?|рп(?![ \t-]*\d)|задачу)(?!\w)"
+    r"(?![ \t]+(?:не|пока|остав|продолж)\w*)"
+    # «и РП-605» at the end of a sentence; in «и РП-5 обнови» the number has its own verb.
+    r"|(?<!\w)(?:и|потом|затем|плюс|вместе[ \t]+с)[ \t]+" + BEFORE_SESSION +
+    r"рп[ \t-]*\d+(?:[ \t]+(?:тоже|целиком))?(?=[ \t]*(?:[.,;!\n]|$))", re.IGNORECASE
+)
+# Only a session close has a reflection question, so its refusal settles what is closed.
+# «реф» alone allows for the pilot's typos («рефоексии»), but not «рефакторинга».
+REFLECTION_REFUSED_RE = re.compile(
+    r"(?<!\w)без\s+реф(?!ак|ер)|(?<!\w)рефл\w*\s+(?:нет|не\s)|(?<!\w)нет\s+рефл", re.IGNORECASE
+)
 
 # A negation, question or condition shortly BEFORE the trigger cancels that
 # occurrence ("не закрывай", "почему ты пишешь закрывай", "если я скажу закрывай").
@@ -269,12 +333,44 @@ def valid_trigger_starts(text, pattern=CLOSE_INTENT_RE, paste_limit=PASTE_PREFIX
     threshold in close-gate-reminder.sh measure the same prefix.
     """
     stripped = mask_quoted_spans(text)
+    session_until = session_named_until(stripped)
     for match in pattern.finditer(stripped):
         if paste_limit is not None and match.start() > paste_limit:
             continue  # buried in pasted text, not a direct command
         if NEGATION_BEFORE_RE.search(stripped[max(0, match.start() - 40):match.start()]):
             continue
+        if closes_another_object(stripped, match.start(), session_until):
+            continue
         yield match.start()
+
+
+def session_named_until(text):
+    """A close word before this offset closes the session whatever object it names."""
+    if REFLECTION_REFUSED_RE.search(text):
+        return len(text)
+    return max((match.start() for match in SESSION_TOO_RE.finditer(text)), default=0)
+
+
+def closes_another_object(text, start, session_until):
+    """True when the close word at `start` names a phase, a request, a question and the like."""
+    if start < session_until or not CLOSE_WORD_RE.match(text, start):
+        return False
+    if OBJECT_AFTER_RE.match(text, start):
+        return True
+    line = text[max(0, start - 60):start]
+    if start > 60:
+        line = "x" + line  # a cut-off beginning is not the beginning of a clause
+    return bool(OBJECT_BEFORE_RE.search(line))
+
+
+def only_closes_another_object(text):
+    stripped = mask_quoted_spans(text)
+    # Any other command ("/day-close", «можно закрывать») is about the session.
+    if any(not PUSH_WORD_RE.match(stripped, start) for start in valid_trigger_starts(text, paste_limit=None)):
+        return False
+    session_until = session_named_until(stripped)
+    return any(closes_another_object(stripped, match.start(), session_until)
+               for match in CLOSE_WORD_RE.finditer(stripped, 0, PASTE_PREFIX_LIMIT))
 
 
 def pilot_intends_to_close(text, paste_limit=PASTE_PREFIX_LIMIT):
@@ -453,8 +549,14 @@ if __name__ == "__main__":
         start = next(valid_trigger_starts(prompt, pattern, paste_limit=None), None)
         print("" if start is None else start)
         sys.exit(0)
+    if len(sys.argv) == 2 and sys.argv[1] == "--close-names-another-object":
+        # «заливай и закрой фазу Ф6»: "yes" when the close words in the prompt are only
+        # about another object, so what remains is the push command.
+        print("yes" if only_closes_another_object(sys.stdin.buffer.read().decode("utf-8", errors="replace")) else "no")
+        sys.exit(0)
     if len(sys.argv) != 2:
-        sys.exit("usage: a12-unsolicited-close.py <transcript.jsonl> | --prompt-intends-close | --valid-prefix <regex>")
+        sys.exit("usage: a12-unsolicited-close.py <transcript.jsonl> | --prompt-intends-close"
+                 " | --close-names-another-object | --valid-prefix <regex>")
     hit = detect(sys.argv[1])
     if hit:
         print(hit)

@@ -29,12 +29,15 @@
 # by this version on purpose — same principle close-runner-gate.sh already
 # states: "patching the regex for every variant is an arms race, not a fix"):
 #   - variable indirection (`D=.iwe-runtime/pilot-witness; echo x >> "$D/y"`)
+#   - a glob in place of the name (`cat .iwe-runtime/pilot-w*/y`)
 #   - a symlink alias to the protected directory under an unprotected path
 #   - writing via an interpreter rather than a literal path in the command line
 #     (`python3 -c "open('.iwe' + '-runtime/...', 'a')..."`)
 # Round 1 found a direct path mention (closed below); round 2 found `cd DIR &&
 # <relative command>` without repeating the path (also closed below, via a
 # dedicated `cd` branch, since that's the obvious/likely case, not an exotic one).
+# `cd .iwe-runtime && <name>`, `//`, `/./`, `x/..` and split quotes were found open on
+# 29.12 and are closed by lib/witness_paths.py (WP-616 F28).
 #
 # Protected paths: .iwe-runtime/pilot-witness/**, .iwe-runtime/quick-close-
 # harness-session/**, .iwe-runtime/autonomous-run.marker — written ONLY by
@@ -80,7 +83,22 @@ case "$TOOL_NAME" in
 esac
 [ -n "$TARGET" ] || exit 0
 
-echo "$TARGET" | grep -qE "$PROTECTED_RE" || exit 0
+# A relative name after cd and other spellings of the same path (WP-616 F28, 29.12):
+# lib/witness_paths.py. It runs only when a protected name is present; the characters
+# that can split the name (quotes, backslash, line break, $'') are dropped first. A
+# failed check blocks. No pipe into grep -q: under pipefail a long command would be
+# reported as "not found" (grep leaves at the first match, printf gets SIGPIPE).
+_names_protected_path() {
+  local bare kind=--file cwd verdict
+  grep -qE "$PROTECTED_RE" <<<"$TARGET" && return 0
+  bare=$(printf '%s' "$TARGET" | tr -d "\"'\\\\\n\$")
+  grep -qiE 'pilot-witness|quick-close-harness-session|autonomous-run\.marker' <<<"$bare" || return 1
+  [ "$TOOL_NAME" = Bash ] && kind=--command
+  cwd=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+  verdict=$(printf '%s' "$TARGET" | python3 "${BASH_SOURCE[0]%/*}/lib/witness_paths.py" "$kind" "${cwd:-$PWD}")
+  [ "$verdict" != clear ]
+}
+_names_protected_path || exit 0
 
 echo "[witness-write-guard] заблокировано прямое обращение агента к $PROTECTED_RE -- эти файлы пишутся/читаются только .claude/hooks/pilot-witness-recorder.sh, close-runner-gate.sh или доверенным планировщиком, никогда закрывающим агентом напрямую (WP-484 Ф56, session-reflection-append.sh сам читает witness как подпроцесс раннера). Продолжай через process-runner.py next -- witness обрабатывается внутри хендлера." >&2
 exit 2

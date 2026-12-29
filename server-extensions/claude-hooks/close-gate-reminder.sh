@@ -342,6 +342,15 @@ _close_filter_says_mention_only() {
 FILTER_NO=false
 _close_filter_says_mention_only && FILTER_NO=true
 
+# WP-616 F28 (29.12): «заливай и закрой фазу Ф6» is a push command, its close word is not
+# about the session. Exactly "yes" from the filter means that; anything else = the old way.
+_has_close_command() {
+  [ "$FILTER_NO" != true ] || return 1
+  echo "$PROMPT" | grep -qE "($CLOSE_TRIGGER_RE)" || return 1
+  [ -f "$CLOSE_INTENT_FILTER" ] || return 0
+  [ "$(printf '%s' "$PROMPT_ORIGINAL_CASE" | python3 "$CLOSE_INTENT_FILTER" --close-names-another-object 2>/dev/null)" != yes ]
+}
+
 _prefix_char_len_before_trigger() {
   # WP-561: first try the shared filter — offset of the first VALID trigger
   # (a quoted or negated mention is not the trigger the threshold is about).
@@ -559,7 +568,7 @@ fi
 }
 if [ -n "$CLOSE_PATH_MATCH" ] && grep -q '^close_path: peer-session$' "$CLOSE_PATH_MATCH" 2>/dev/null \
     && ! close_route_enforced "$CLOSE_ROUTE_SWITCH_ROOT"; then
-  if [ "$FILTER_NO" != true ] && echo "$PROMPT" | grep -qE "($CLOSE_TRIGGER_RE)"; then
+  if _has_close_command; then
     PREFIX_LEN=$(_prefix_char_len_before_trigger "$CLOSE_TRIGGER_RE")
     if [ -n "$PREFIX_LEN" ] && [ "$PREFIX_LEN" -gt "$CLOSE_TRIGGER_PREFIX_THRESHOLD" ] 2>/dev/null; then
       echo "[close-gate-reminder] session=$SESSION_ID peer close-trigger ignored: prefix_len=$PREFIX_LEN > $CLOSE_TRIGGER_PREFIX_THRESHOLD" >&2
@@ -597,7 +606,7 @@ if [ "$SZ_TRAILING" = true ]; then
   exit 0
 fi
 
-if [ "$FILTER_NO" != true ] && echo "$PROMPT" | grep -qE "($CLOSE_TRIGGER_RE)"; then
+if _has_close_command; then
   PREFIX_LEN=$(_prefix_char_len_before_trigger "$CLOSE_TRIGGER_RE")
   if [ -n "$PREFIX_LEN" ] && [ "$PREFIX_LEN" -gt "$CLOSE_TRIGGER_PREFIX_THRESHOLD" ] 2>/dev/null; then
     echo "[close-gate-reminder] session=$SESSION_ID close-trigger matched but prefix_len=$PREFIX_LEN > $CLOSE_TRIGGER_PREFIX_THRESHOLD chars — treated as quoted/pasted text, not armed" >&2
