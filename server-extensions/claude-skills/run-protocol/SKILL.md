@@ -72,7 +72,7 @@ Exit 1 (нет файлов) → пропустить молча. Несколь
 5. Верификация по чеклисту (`/verify`)
 
 - Каждый основной шаг = отдельная задача
-- Последняя задача ВСЕГДА = «Верификация по чеклисту (/verify)»
+- Последняя задача ВСЕГДА = «Верификация по чеклисту (/verify)». Исключение — `day-close`: верификация стоит до отправки (шаг 15в.2 навыка), последняя задача — «Завершение» (15г, код 0); второй раз верификацию не заводить
 - Статус: pending
 
 ## Шаг 3. Удовлетворять ограничения (gate — обязательно, narrative — по вниманию)
@@ -93,7 +93,7 @@ Exit 1 (нет файлов) → пропустить молча. Несколь
 1. Для Close-протоколов — сначала `check-trace-satisfaction` со scope, соответствующим строке из таблицы Шага 1 (WP-481 Ф5.1 — один файл держит 3 масштаба, без scope гейты чужого масштаба попадают в проверку и блокируют гарантированно):
    - `close` / `close session` → `bash .claude/hooks/rule-engine.sh check-trace-satisfaction --section "Quick Close"`
    - `week-close` → `bash .claude/hooks/rule-engine.sh check-trace-satisfaction --section "Week Close"`
-   - `day-close` / `close day` → `DC_SHA=<из шага 15в> DC_PUBLISHED_REVISION=<из шага 15в> bash .claude/hooks/rule-engine.sh check-trace-satisfaction --protocol .claude/skills/day-close/SKILL.md` (публикация AR.005 — по опубликованной ревизии, РП-484 Ф309; 18 гейтов размечены прямо в Skill-файле, WP-481 Ф5.1)
+   - `day-close` / `close day` → шаг 4 целиком заменяют шаги 15в.2–15г навыка: до отправки `check-trace-satisfaction --protocol .claude/skills/day-close/SKILL.md --exclude "AR.007,AR.005"`, после отправки — `DC_SHA=<из 15в.3> DC_PUBLISHED_REVISION=<из 15в.3> bash .claude/hooks/rule-engine.sh check-trace-satisfaction --protocol .claude/skills/day-close/SKILL.md` (публикация AR.005 — по опубликованной ревизии, РП-484 Ф309; 18 гейтов размечены прямо в Skill-файле, WP-481 Ф5.1)
 
    block = есть незакрытый gate → вернуться и закрыть; ok → дальше. Narrative-пропуски вердикт не меняют.
 2. Вызови `/verify` с указанием артефактов протокола

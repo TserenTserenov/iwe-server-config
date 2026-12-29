@@ -309,7 +309,8 @@ class AgentAdmissionTest(unittest.TestCase):
         prose = re.sub(r"```.*?```", "", tail, flags=re.DOTALL)
         inline = re.findall(r"`((?:bash|git -C ~|grep -|grep \"|python3|TZ=UTC |DC_SHA=)[^`]* [^`]*)`", prose)
         self.assertTrue(any("--finish" in block for block in blocks))
-        self.assertGreaterEqual(len(inline), 8, inline)
+        # The verification moved before the send (WP-484 F352): only the finish itself is left here.
+        self.assertGreaterEqual(len(blocks), 3)
         for command in blocks + inline:
             literal = re.sub(r"<[^<>]*>", "2026", command)
             result = self.check("kimi", self.shell(literal, KIMI_ID))
