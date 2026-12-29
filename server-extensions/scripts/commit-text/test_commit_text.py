@@ -81,6 +81,7 @@ class RealCommits(unittest.TestCase):
         for name, value in (("user.name", "t"), ("user.email", "t@example.org"), ("init.defaultBranch", "main")):
             self.git("config", "--global", name, value, folder=self.home)
         self.git("init", "-q", str(self.repository), folder=self.home)
+        self.git("config", "remote.origin.url", "https://example.org/repo.git")
         # The classic hook works in any version of git; the global setting is tested separately.
         hook = self.repository / ".git/hooks/commit-msg"
         hook.parent.mkdir(exist_ok=True)
@@ -101,6 +102,12 @@ class RealCommits(unittest.TestCase):
         self.assertIn("ничего не останавливает", result.stderr)
         self.assertEqual(self.git("log", "--format=%s").stdout, "WP-1\n")
         self.assertEqual(self.log.read_text().rstrip("\n").split("\t")[1:], ["repo", "short-title,no-explanation"])
+
+    def test_repository_without_a_remote_is_skipped(self):
+        self.git("config", "--unset", "remote.origin.url")
+        self.change()
+        self.assertEqual(self.git("commit", "-m", "WP-1").stderr, "")
+        self.assertFalse(self.log.exists())
 
     def test_clear_commit_is_silent_and_logged_as_ok(self):
         self.change()

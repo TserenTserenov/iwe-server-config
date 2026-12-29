@@ -10,6 +10,7 @@ more than a task number. Whether the text is clear is checked by the reading tes
 It does not know that a commit is amended: with new changes only they are counted, and an empty
 commit is taken for an amended text of the last one.
 Rules: memory/change-request-rules.md. Settings: settings.json next to this file.
+A repository without a remote is skipped: tests create such repositories by the dozen.
 COMMIT_TEXT_CHECK=off turns the hint off for a program that writes commits itself.
 """
 
@@ -115,6 +116,8 @@ def hint(path):
         return
     if any(Path(git("rev-parse", "--git-path", name).strip()).exists() for name in IN_PROGRESS):
         return  # the text was written earlier, in another commit
+    if not git("remote").strip():
+        return  # a test repository, its commits would spoil the log
     settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
     message = Path(path).read_text(encoding="utf-8", errors="replace")
     title = split(message)[0]
