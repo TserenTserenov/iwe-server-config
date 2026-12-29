@@ -42,6 +42,8 @@ HEARTBEAT_FILE="$STATE_DIR/heartbeat.json"
 LOG_FILE="$STATE_DIR/broker.log"
 STALE_AFTER_SECONDS="${REFS_SYNC_STALE_AFTER:-180}"   # ~3x the intended 60s poll interval
 FETCH_TIMEOUT_SECONDS="${REFS_SYNC_FETCH_TIMEOUT:-30}"
+LOG_MAX_BYTES="${REFS_SYNC_LOG_MAX_BYTES:-10485760}"
+LOG_KEEP_BYTES="${REFS_SYNC_LOG_KEEP_BYTES:-1048576}"
 
 mkdir -p "$STATE_DIR"
 
@@ -64,6 +66,31 @@ log() {
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"
   printf '%s\n' "$line" >> "$LOG_FILE"
   printf '%s\n' "$line" >&2
+}
+
+# Bounds broker.log (WP-530 F167: it had reached 179 MB on tsekh-1). Called
+# under the run lock. The previous log stays as broker.log.1. The new log keeps
+# the last OK line of every repo ahead of the recent tail, because
+# convergence-report.py reads this file for the last confirmed fetch of each
+# repo, however old. A notify-peer line written between the copy and the
+# rename survives only in broker.log.1.
+rotate_log() {
+  local size tmp
+  [ -f "$LOG_FILE" ] || return 0
+  size=$(wc -c < "$LOG_FILE" | tr -d ' ') || return 1
+  [ "$size" -gt "$LOG_MAX_BYTES" ] || return 0
+  rm -f "$LOG_FILE".tmp.*   # left by a run killed halfway
+  tmp=$(mktemp "${LOG_FILE}.tmp.XXXXXX") || return 1
+  if awk '$2 == "OK" { last[$3 " " $6] = $0 } END { for (key in last) print last[key] }' "$LOG_FILE" | sort > "$tmp" \
+      && tail -c "$LOG_KEEP_BYTES" "$LOG_FILE" | sed 1d >> "$tmp" \
+      && chmod 644 "$tmp" \
+      && ln -f "$LOG_FILE" "${LOG_FILE}.1" \
+      && mv -f "$tmp" "$LOG_FILE"; then
+    log "ROTATED broker.log: was $size bytes, previous log kept as broker.log.1"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 require_registry() {
@@ -146,44 +173,104 @@ print(json.dumps({'ts': int(sys.argv[1]), 'fetched': int(sys.argv[2]), 'failed':
   mv -f "$tmp" "$HEARTBEAT_FILE"
 }
 
+# start_clock <kind> <safe path> <now>: records when a condition was first seen;
+# keeps a running clock, replaces an unreadable one.
+start_clock() {
+  local file="$STATE_DIR/$1-first-seen.$2"
+  if ! [[ "$(cat "$file" 2>/dev/null)" =~ ^[0-9]+$ ]]; then
+    echo "$3" > "$file"
+    log "EPISODE $2: $1"
+  fi
+}
+
 # Ahead>0 and behind>0 together means real two-sided divergence, not a
 # normal lag. Alert only (this script's whole contract is fetch-only);
 # resolution is scripts/canon-reconcile-published.sh or a manual merge.
-# Debounced twice: age (must persist past REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS,
-# not a one-tick mid-rebase blip) and repeat interval (don't re-page every tick).
+# Own commits are counted by content, not by SHA (WP-530 F167): ds-publish.sh
+# delivers by cherry-pick, so a published commit keeps its old SHA locally.
+# Two kinds of alert, each with its own clock:
+#   divergence -- some own commits have no equivalent on the server (a squash
+#                 or a rebuilt hot file also looks like this, so the message
+#                 says "no same change found", not "unpublished");
+#   stuck      -- all of them do. No work waits for delivery, but main no longer
+#                 fast-forwards, and tsekh-1 has no other alarm for that
+#                 (02.12: 2554 min). Reported on main only and much later.
+# Debounced twice: age (must persist past the threshold of its kind, not a
+# one-tick mid-rebase blip) and repeat interval (don't re-page every tick).
 check_divergence_alert() {
-  local path="$1" full_path="$2" remote_ref="$3" safe_path counts ahead behind
+  local path="$1" full_path="$2" remote_ref="$3" safe_path counts ahead behind branch head_sha remote_sha
   safe_path=$(printf '%s' "$path" | tr '/' '_')
-  counts=$(git -C "$full_path" rev-list --left-right --count "HEAD...$remote_ref" 2>/dev/null) || return 0
+  branch=$(git -C "$full_path" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch=""
+  # Both counts below must describe the same pair of commits: other processes
+  # move HEAD and the remote ref while this one runs.
+  head_sha=$(git -C "$full_path" rev-parse HEAD 2>/dev/null) || return 0
+  remote_sha=$(git -C "$full_path" rev-parse "$remote_ref" 2>/dev/null) || return 0
+  counts=$(git -C "$full_path" rev-list --left-right --count "$head_sha...$remote_sha" 2>/dev/null) || return 0
   read -r ahead behind <<< "$counts"
   if [ "${ahead:-0}" -eq 0 ] || [ "${behind:-0}" -eq 0 ]; then
-    rm -f "$STATE_DIR/divergence-first-seen.$safe_path"
+    rm -f "$STATE_DIR/divergence-first-seen.$safe_path" "$STATE_DIR/stuck-first-seen.$safe_path"
     return 0
   fi
 
-  local first_seen_file="$STATE_DIR/divergence-first-seen.$safe_path" now first_seen age
+  # `git cherry` marks a commit "-" when the server has the same patch. It
+  # skips merge commits, so subtracting keeps those counted as unpublished.
+  local cherry published unpublished merges own_note
+  if cherry=$(git -C "$full_path" cherry "$remote_sha" "$head_sha" 2>>"$LOG_FILE"); then
+    published=$(printf '%s\n' "$cherry" | grep -c '^-') || true
+    unpublished=$(( ahead - published ))
+    merges=$(( ahead - $(printf '%s\n' "$cherry" | grep -c '^[-+]' || true) ))
+    own_note="для ${unpublished} из ${ahead} своих коммитов на сервере не найдено такой же правки"
+    [ "$merges" -eq 0 ] || own_note="${own_note} (в том числе слияний: ${merges})"
+  else
+    log "WARN $path: git cherry failed, the number of unpublished commits is unknown"
+    unpublished=unknown
+    own_note="своих коммитов ${ahead}, сколько из них уже на сервере, проверить не удалось"
+  fi
+
+  # Two independent clocks. "stuck" covers the whole time main cannot follow the
+  # server, whatever the state of its own commits: a busy checkout gains and
+  # delivers new ones all day, and restarting on each would hide a stuck main.
+  local now kind first_seen alert_after age
   now=$(date +%s)
-  first_seen=$(cat "$first_seen_file" 2>/dev/null || echo "")
-  if ! [[ "$first_seen" =~ ^[0-9]+$ ]]; then
-    echo "$now" > "$first_seen_file"
-    return 0
+  case "$branch" in
+    main|master) start_clock "stuck" "$safe_path" "$now" ;;
+    *) rm -f "$STATE_DIR/stuck-first-seen.$safe_path" ;;
+  esac
+  if [ "$unpublished" = 0 ]; then
+    rm -f "$STATE_DIR/divergence-first-seen.$safe_path"
+    kind=stuck
+    alert_after="${REFS_SYNC_STUCK_ALERT_AFTER_SECONDS:-21600}"
+    own_note="для всех ${ahead} своих коммитов на сервере есть такая же правка, но копия сама не обновляется"
+  else
+    start_clock "divergence" "$safe_path" "$now"
+    kind=divergence
+    alert_after="${REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS:-1800}"
   fi
+  first_seen=$(cat "$STATE_DIR/$kind-first-seen.$safe_path" 2>/dev/null) || return 0
   age=$(( now - first_seen ))
-  [ "$age" -ge "${REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS:-1800}" ] || return 0
+  [ "$age" -ge "$alert_after" ] || return 0
 
-  local alert_state="$STATE_DIR/divergence-alerted.$safe_path" last_alert interval
+  local alert_state="$STATE_DIR/$kind-alerted.$safe_path" last_alert interval
   interval="${REFS_SYNC_DIVERGENCE_ALERT_INTERVAL_SECONDS:-21600}"
   last_alert=$(cat "$alert_state" 2>/dev/null || echo 0)
   [[ "$last_alert" =~ ^[0-9]+$ ]] || last_alert=0
   [ $(( now - last_alert )) -ge "$interval" ] || return 0
+  # The counts and the advice describe one branch and one pair of commits: if
+  # another process moved any of them meanwhile, leave the message to the next tick.
+  if [ "$(git -C "$full_path" rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$branch" ] \
+      || [ "$(git -C "$full_path" rev-parse HEAD 2>/dev/null)" != "$head_sha" ] \
+      || [ "$(git -C "$full_path" rev-parse "$remote_ref" 2>/dev/null)" != "$remote_sha" ]; then
+    log "WARN $path: branch, HEAD or remote ref changed during the check, alert postponed"
+    return 0
+  fi
   echo "$now" > "$alert_state"
 
-  log "DIVERGED $path: ahead=$ahead behind=$behind vs $remote_ref (age ${age}s)"
+  log "DIVERGED $path: ahead=$ahead unpublished=$unpublished behind=$behind vs $remote_ref (age ${age}s)"
   local telegram_lib="$IWE_ROOT/DS-my-strategy/scripts/lib/telegram.sh"
   [ -f "$telegram_lib" ] || return 0
   # shellcheck disable=SC1090
   . "$telegram_lib"
-  local host_label branch branch_note=""
+  local host_label branch_note=""
   local advice="Что делать: попросите любого агента в чате: «Сведи репозиторий ${path} с общей версией». Он сверит сам и спросит вас только если нужен выбор."
   # The NixOS service PATH has no `hostname` binary, so the old fallback
   # printed a nameless "хост" for tsekh-1 (WP-568 Ф12, 05.11). Bash sets
@@ -195,7 +282,6 @@ check_divergence_alert() {
   # A checkout left on a work branch (05.11: PACK-personal on a WP-518 branch)
   # is not the same case as a diverged main; name the branch so the reader
   # does not try to merge someone's unfinished work.
-  branch=$(git -C "$full_path" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch=""
   case "$branch" in
     ""|HEAD|main|master) ;;
     *)
@@ -203,7 +289,8 @@ check_divergence_alert() {
       advice="Что делать: ничего сейчас. Не сводить: это незаконченная работа на ветке; решение - у владельца этой работы."
       ;;
   esac
-  telegram_send "⚠️ ${host_label}: репозиторий ${path}${branch_note} разошёлся с сервером - ${ahead} своих коммитов и ${behind} серверных не слиты уже $(( age / 60 )) мин. ${advice}" || true
+  # notify-digest-render.py (DS-my-strategy) matches "не слиты уже N мин".
+  telegram_send "⚠️ ${host_label}: репозиторий ${path}${branch_note} разошёлся с сервером: ${own_note}; отстаёт на ${behind} серверных; не слиты уже $(( age / 60 )) мин. ${advice}" || true
 }
 
 run_once() {
@@ -294,6 +381,8 @@ cmd_run() {
     log "FATAL: flock failed (exit $lock_rc)"
     return "$lock_rc"
   fi
+  # A log that cannot be rotated must not stop the sync itself.
+  rotate_log || log "WARN: broker.log rotation failed"
   run_once
 }
 

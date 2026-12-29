@@ -708,40 +708,43 @@ python3 $HOME/IWE/.claude/scripts/rule-classifier.py
 
 ## Чеклист Day Close
 
-- [ ] **Единый блок вопросов задан одним ходом (шаг 2, Часть А, WP-484 Ф36):** ретро (оба вопроса, ответ записан в ledger через `pilot_answer/preclose_retro`, пустой ответ — «нет ответа», не пропуск), приоритеты (`current/priorities.yaml` обновлён или пилот явно пропустил), часы саморазвития (подсказка `/slot` дана или пилот пропустил) — всё за один раунд-трип, не три отдельных
-- [ ] **Сверка дня записана (шаг 2 п.4, РП-561 Ф77/Ф78):** в журнале дня есть событие `pilot_answer` с `subtype: slot_day_check` за сегодня; пропущенные пилотом ответы — `null`, не 0. Пилоту показана таблица дня; фокус на завтра предложен (в воскресенье — открытый вопрос)
-- [ ] **«Ты свободен» сказано и записано в ledger (шаг 3)** — Часть Б идёт без пилота
-- [ ] **Git-lock взят перед началом работы (шаг 0.6, WP-484 Ф2):** `day-close-lock.sh acquire` вернул 0, день не был закрыт/не закрывался параллельно (финальный коммит `day-close: YYYY-MM-DD` на шаге 15 сам служит завершающей меткой — отдельного снятия лока не требуется)
-- [ ] Все изменения закоммичены и запушены (по всем репо)
-- [ ] MEMORY.md: пока раздел «Текущая работа» есть — done-РП из него удалены; drift-scan выполнен (шаг 7)
-- [ ] Index Health Check (шаг 8): `check-index-health.py` — все FAIL/WARN разобраны или помечены skip
-- [ ] **FPF sync decision-log (РП499 Ф15 Б3):** нет строк `pending` старше 7 дней в `DS-my-strategy/inbox/fpf-sync-decision-log.md` — сначала `date -v-7d +%Y-%m-%d`, его вывод подставить вместо `<дата неделю назад>`: `awk -F'|' -v cutoff="<дата неделю назад>" 'NR>2{gsub(/ /,"",$2);gsub(/ /,"",$5);if($5=="pending"&&$2<cutoff)print $2}' DS-my-strategy/inbox/fpf-sync-decision-log.md`; непустой вывод → сообщить пилоту список дат, не решать самостоятельно (решение задним числом — за пилотом)
-- [ ] WP-REGISTRY.md обновлён: статусы + done-форматирование (done-строки зачёркнуты, ✅ не зачёркнут)
-- [ ] WeekPlan обновлён (grep по номерам РП — ВСЕ упоминания)
-- [ ] DayPlan обновлён (статусы ВСЕХ строк: РП + ad-hoc)
-- [ ] **WP Context Freshness (шаг 5h):** для каждого РП с сессией сегодня — `inbox/WP-N/WP-N.md` сверен с §4/§6 сегодняшних отчётов, суб-пункты done отмечены в контекст-файле (не только в трекерах)
-- [ ] Снимок открытых сессий обновлён в изолированной копии; общий журнал не менялся
-- [ ] Captures за день применены (все Quick Close → KE пройден)
-- [ ] Синхронизация downstream: сначала только предпросмотр `bash ~/IWE/FMT-exocortex-template/update.sh --check`; при откате установка автора новее выпуска — пункт не применим, обновление не запускать
-- [ ] **Трёхточечная синхронизация (поручение пилота 21.08):** Мак ↔ цех (tsekh-1) ↔ GitHub синхронизированы, за исключением работающих сейчас сессий. Проверка: `git -C ~/IWE/DS-my-strategy status -sb` (без ahead/behind) + `bash ~/IWE/DS-my-strategy/scripts/tsekh1-git-sync.sh --dry-run` (только читает: печатает последнее известное отставание и что синк сделал бы; ключа `--status` у скрипта нет — РП-484 И-21). На Цехе без Мака проверяются две точки (Цех ↔ GitHub); синхронность Мака отметить «не проверено с Цеха», это не провал пункта. «Deferred из-за живого семафора» — норма, если семафор свежий и сессия реально работает; протухший семафор при запушенном отчёте (отчёт есть, close не вызван) — аномалия: закрыть семафор до завершения Day Close. Молчащий сторож (machine/state/supervisor-*.json старше суток) — тоже аномалия, записать в «Требует внимания».
-- [ ] Linear sync: статусы соответствуют git. Пост-sync чек: кол-во active РП в REGISTRY = кол-во active issues в Linear
-- [ ] Repo CLAUDE.md: feat-коммиты → новые правила?
-- [ ] DayPlan сегодня → `archive/day-plans/` (старые DayPlan'ы в `current/` тоже); плана не было в обычный день → там файл с `plan_kind: no-plan`
-- [ ] WP context: done → `mv inbox/ → archive/wp-contexts/`
-- [ ] Lesson Hygiene: новые уроки — файл + указатель в «Индексе», подзаголовка со словом «HOT» в «Индексе» нет
-- [ ] Draft-list: Pack обогащён → кандидат записан в draft-list.md?
-- [ ] Видео: обработанные помечены (если video.enabled)
-- [ ] Governance: REPOSITORY-REGISTRY, navigation.md, MAP.002
-- [ ] Backup: `day-close.sh` выполнен
-- [ ] **Rule-engine FP-stats** (WP-272 Ф2.5): `python3 ~/IWE/.claude/scripts/fp-stats.py --date $IWE_CLOSE_DATE` → если есть `⚠️ REVISE` (FP > 20%) — записать в «Завтра начать с» правило + FP%. Флоу ревизии: `~/IWE/PACK-agent-rules/revision-flow.md`.
-- [ ] Верификация compliance: /verify запускался сегодня?
-- [ ] **Итоговый мультипликатор записан в журнал (шаг 12 п.5):** в `day-YYYY-MM-DD.yaml` есть событие `facts_digest` с `multiplier_final` за сегодня; без него Day Open покажет авто-снимок скрипта. Верификатор проверяет grep-ом
-- [ ] WakaTime + Мультипликатор: часы / **бюджет ПО ФАКТУ** (MC-sessions/00-index.md перечислен ИЛИ, если он неполон, папки сессий обойдены напрямую; ad-hoc peer-сессии оценены по факту содержания карточки, не только по числу ходов; сверхплановая работа в плановом РП — по факту); остаток недели. Sanity check: мультипликатор <1.5x при ≥10 peer-сессий = ПЕРЕСЧИТАТЬ СЕЙЧАС ЖЕ (не отложить, не пометить и продолжить)
-- [ ] **Заготовка Визионера на завтра (шаг 14в, РП-622 П8):** `visionary-journal.py issue --date <завтра>` вернул номер выдачи без `unavailable`, либо в отчёте закрытия записана причина «не собрана» (если расширения Визионера нет — пункт неприменим)
-- [ ] Итоги дня записаны в DayPlan **(postcondition 14a: grep подтверждён)**
-- [ ] Handoff-валидация: «Завтра начать с» содержит ВСЕ pending РП с конкретным next action
-- [ ] Сводка итогов записана в WeekReport (`<details>`, обратная хронология) **(postcondition 14b: grep подтверждён)**
-- [ ] Новое репо → MAPSTRATEGIC.md + Strategy.md
-- [ ] **Тайминг шагов (WP-484, не блокирует закрытие):** `day-close-integrity.log` за сегодня пуст (нет аномалий) И число `start`/`end` в `day-close-steps.log` за сегодня совпадает — при расхождении просто пометить «данные тайминга за сегодня не заслуживают доверия», не чинить постфактум
+> Метка `dc:…` в начале пункта — его код и вид доказательства для `day-close-evidence.py` (репозиторий стратегии; значения описаны в начале программы). Новый пункт без метки программа не принимает.
 
-Все ✅ (кроме тайминга шагов — этот пункт информативный, не блокирует) → «День закрыт.» Иначе — указать что осталось.
+- [ ] <!-- dc:questions before log need=preclose_retro --> **Единый блок вопросов задан одним ходом (шаг 2, Часть А, WP-484 Ф36):** ретро (оба вопроса, ответ записан в ledger через `pilot_answer/preclose_retro`, пустой ответ — «нет ответа», не пропуск), приоритеты (`current/priorities.yaml` обновлён или пилот явно пропустил), часы саморазвития (подсказка `/slot` дана или пилот пропустил) — всё за один раунд-трип, не три отдельных
+- [ ] <!-- dc:slot-check before log need=slot_day_check --> **Сверка дня записана (шаг 2 п.4, РП-561 Ф77/Ф78):** в журнале дня есть событие `pilot_answer` с `subtype: slot_day_check` за сегодня; пропущенные пилотом ответы — `null`, не 0. Пилоту показана таблица дня; фокус на завтра предложен (в воскресенье — открытый вопрос)
+- [ ] <!-- dc:pilot-free before log need=pilot_free --> **«Ты свободен» сказано и записано в ledger (шаг 3)** — Часть Б идёт без пилота
+- [ ] <!-- dc:git-lock before verdict --> **Git-lock взят перед началом работы (шаг 0.6, WP-484 Ф2):** `day-close-lock.sh acquire` вернул 0, день не был закрыт/не закрывался параллельно (финальный коммит `day-close: YYYY-MM-DD` на шаге 15 сам служит завершающей меткой — отдельного снятия лока не требуется)
+- [ ] <!-- dc:day-delivered after delivery --> Коммит закрытия дня доставлен в origin/main
+- [ ] <!-- dc:repos-pushed after verdict --> Все изменения закоммичены и запушены (по всем репо)
+- [ ] <!-- dc:memory before verdict --> MEMORY.md: пока раздел «Текущая работа» есть — done-РП из него удалены; drift-scan выполнен (шаг 7)
+- [ ] <!-- dc:index-health before verdict skip --> Index Health Check (шаг 8): `check-index-health.py` — все FAIL/WARN разобраны или помечены skip
+- [ ] <!-- dc:fpf-sync before verdict --> **FPF sync decision-log (РП499 Ф15 Б3):** нет строк `pending` старше 7 дней в `DS-my-strategy/inbox/fpf-sync-decision-log.md` — сначала `date -v-7d +%Y-%m-%d`, его вывод подставить вместо `<дата неделю назад>`: `awk -F'|' -v cutoff="<дата неделю назад>" 'NR>2{gsub(/ /,"",$2);gsub(/ /,"",$5);if($5=="pending"&&$2<cutoff)print $2}' DS-my-strategy/inbox/fpf-sync-decision-log.md`; непустой вывод → сообщить пилоту список дат, не решать самостоятельно (решение задним числом — за пилотом)
+- [ ] <!-- dc:registry before verdict --> WP-REGISTRY.md обновлён: статусы + done-форматирование (done-строки зачёркнуты, ✅ не зачёркнут)
+- [ ] <!-- dc:week-plan before verdict --> WeekPlan обновлён (grep по номерам РП — ВСЕ упоминания)
+- [ ] <!-- dc:day-plan-rows before verdict na --> DayPlan обновлён (статусы ВСЕХ строк: РП + ad-hoc)
+- [ ] <!-- dc:wp-context before verdict --> **WP Context Freshness (шаг 5h):** для каждого РП с сессией сегодня — `inbox/WP-N/WP-N.md` сверен с §4/§6 сегодняшних отчётов, суб-пункты done отмечены в контекст-файле (не только в трекерах)
+- [ ] <!-- dc:open-sessions before verdict --> Снимок открытых сессий обновлён в изолированной копии; общий журнал не менялся
+- [ ] <!-- dc:captures before verdict --> Captures за день применены (все Quick Close → KE пройден)
+- [ ] <!-- dc:downstream before verdict na --> Синхронизация downstream: сначала только предпросмотр `bash ~/IWE/FMT-exocortex-template/update.sh --check`; при откате установка автора новее выпуска — пункт не применим, обновление не запускать
+- [ ] <!-- dc:three-point-sync after verdict --> **Трёхточечная синхронизация (поручение пилота 21.08):** Мак ↔ цех (tsekh-1) ↔ GitHub синхронизированы, за исключением работающих сейчас сессий. Проверка: `git -C ~/IWE/DS-my-strategy status -sb` (без ahead/behind) + `bash ~/IWE/DS-my-strategy/scripts/tsekh1-git-sync.sh --dry-run` (только читает: печатает последнее известное отставание и что синк сделал бы; ключа `--status` у скрипта нет — РП-484 И-21). На Цехе без Мака проверяются две точки (Цех ↔ GitHub); синхронность Мака отметить «не проверено с Цеха», это не провал пункта. «Deferred из-за живого семафора» — норма, если семафор свежий и сессия реально работает; протухший семафор при запушенном отчёте (отчёт есть, close не вызван) — аномалия: закрыть семафор до завершения Day Close. Молчащий сторож (machine/state/supervisor-*.json старше суток) — тоже аномалия, записать в «Требует внимания».
+- [ ] <!-- dc:linear before verdict na --> Linear sync: статусы соответствуют git. Пост-sync чек: кол-во active РП в REGISTRY = кол-во active issues в Linear
+- [ ] <!-- dc:repo-rules before verdict na --> Repo CLAUDE.md: feat-коммиты → новые правила?
+- [ ] <!-- dc:day-plan-archive before file na in=archive/day-plans/ --> DayPlan сегодня → `archive/day-plans/` (старые DayPlan'ы в `current/` тоже); плана не было в обычный день → там файл с `plan_kind: no-plan`
+- [ ] <!-- dc:wp-archive before verdict na --> WP context: done → `mv inbox/ → archive/wp-contexts/`
+- [ ] <!-- dc:lessons before verdict na --> Lesson Hygiene: новые уроки — файл + указатель в «Индексе», подзаголовка со словом «HOT» в «Индексе» нет
+- [ ] <!-- dc:draft-list before verdict na --> Draft-list: Pack обогащён → кандидат записан в draft-list.md?
+- [ ] <!-- dc:video before verdict na --> Видео: обработанные помечены (если video.enabled)
+- [ ] <!-- dc:governance before verdict na --> Governance: REPOSITORY-REGISTRY, navigation.md, MAP.002
+- [ ] <!-- dc:backup before verdict --> Backup: `day-close.sh` выполнен
+- [ ] <!-- dc:rule-fp before verdict --> **Rule-engine FP-stats** (WP-272 Ф2.5): `python3 ~/IWE/.claude/scripts/fp-stats.py --date $IWE_CLOSE_DATE` → если есть `⚠️ REVISE` (FP > 20%) — записать в «Завтра начать с» правило + FP%. Флоу ревизии: `~/IWE/PACK-agent-rules/revision-flow.md`.
+- [ ] <!-- dc:compliance before verdict na --> Верификация compliance: /verify запускался сегодня?
+- [ ] <!-- dc:multiplier-ledger before log need=multiplier_final --> **Итоговый мультипликатор записан в журнал (шаг 12 п.5):** в `day-YYYY-MM-DD.yaml` есть событие `facts_digest` с `multiplier_final` за сегодня; без него Day Open покажет авто-снимок скрипта. Верификатор проверяет grep-ом
+- [ ] <!-- dc:multiplier-budget before verdict --> WakaTime + Мультипликатор: часы / **бюджет ПО ФАКТУ** (MC-sessions/00-index.md перечислен ИЛИ, если он неполон, папки сессий обойдены напрямую; ad-hoc peer-сессии оценены по факту содержания карточки, не только по числу ходов; сверхплановая работа в плановом РП — по факту); остаток недели. Sanity check: мультипликатор <1.5x при ≥10 peer-сессий = ПЕРЕСЧИТАТЬ СЕЙЧАС ЖЕ (не отложить, не пометить и продолжить)
+- [ ] <!-- dc:visionary before verdict na --> **Заготовка Визионера на завтра (шаг 14в, РП-622 П8):** `visionary-journal.py issue --date <завтра>` вернул номер выдачи без `unavailable`, либо в отчёте закрытия записана причина «не собрана» (если расширения Визионера нет — пункт неприменим)
+- [ ] <!-- dc:day-results before file in=archive/day-plans/,current/Week need=Итоги --> Итоги дня записаны в DayPlan (в день стратегирования без плана дня — в WeekReport) **(postcondition 14a: grep подтверждён)**
+- [ ] <!-- dc:tomorrow before verdict --> Handoff-валидация: «Завтра начать с» содержит ВСЕ pending РП с конкретным next action
+- [ ] <!-- dc:week-report before file in=current/Week --> Сводка итогов записана в WeekReport (`<details>`, обратная хронология) **(postcondition 14b: grep подтверждён)**
+- [ ] <!-- dc:new-repo before verdict na --> Новое репо → MAPSTRATEGIC.md + Strategy.md
+- [ ] <!-- dc:step-timing before verdict info --> **Тайминг шагов (WP-484, не блокирует закрытие):** `day-close-integrity.log` за сегодня пуст (нет аномалий) И число `start`/`end` в `day-close-steps.log` за сегодня совпадает — при расхождении просто пометить «данные тайминга за сегодня не заслуживают доверия», не чинить постфактум
+
+Все ✅ (кроме тайминга шагов — этот пункт информативный, не блокирует) и нет открытых замечаний проверяющего → «День закрыт.» Иначе слов «День закрыт» не говорить: «Итог отправлен, закрытие не завершено: <незакрытые пункты и замечания>».

@@ -337,6 +337,9 @@ grep -qF "Не сводить: это незаконченная работа н
   || fail "divergence on a work branch must not advise a merge: $(cat "$TG_LOG")"
 grep -qF "Что делать: ничего сейчас" "$TG_LOG" \
   || fail "divergence on a work branch must start its advice with 'Что делать:': $(cat "$TG_LOG")"
+# The pattern notify-digest-render.py uses to recognise long-lived work branches.
+grep -qE "репозиторий gov-repo \(стоит на рабочей ветке wp-test-branch\).*не слиты уже [0-9]+ мин" "$TG_LOG" \
+  || fail "the digest renderer can no longer recognise this message: $(cat "$TG_LOG")"
 pass "divergence alert names the machine and the work branch, without merge advice"
 
 # WP-538 Ф10: a diverged main must tell the reader what to do in plain words,
@@ -354,5 +357,173 @@ grep -qF "Что делать: попросите любого агента в �
 grep -qE "canon-reconcile|merge" "$TG_LOG" \
   && fail "divergence advice must not use script names or merge jargon: $(cat "$TG_LOG")"
 pass "divergence alert on main says what to do in plain words"
+
+# WP-530 F167: own commits are counted by content. The only own commit gets
+# delivered by cherry-pick (new SHA on the server) -> no "unpublished" alert, only
+# a calm late one on main that the copy is stuck; one more
+# undelivered commit -> "1 of 2"; a merge commit is never counted as published.
+diverged_ticks() {
+  : > "$TG_LOG"
+  rm -f "$IWE_RUNTIME"/refs-sync-broker/{divergence,stuck}-*
+  REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS=0 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+  REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS=0 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+}
+commit_in() { git -C "$1" -c user.email=t@t -c user.name=t "${@:2}" >/dev/null; }
+BROKER_LOG="$IWE_RUNTIME/refs-sync-broker/broker.log"
+
+git -C "$OTHER" pull -q origin main
+git -C "$OTHER" fetch -q "$REPO" main
+commit_in "$OTHER" cherry-pick FETCH_HEAD
+git -C "$OTHER" push -q origin main
+[ "$(git -C "$REPO" rev-parse HEAD)" != "$(git -C "$BARE" rev-parse main)" ] || fail "fixture: delivery must change the SHA"
+: > "$BROKER_LOG"
+diverged_ticks
+[ ! -s "$TG_LOG" ] || fail "all own commits are on the server by content, no alert expected yet: $(cat "$TG_LOG")"
+[ "$(grep -c "EPISODE gov-repo: stuck" "$BROKER_LOG")" -eq 1 ] \
+  || fail "the stuck state must be logged once per episode"
+[ ! -e "$IWE_RUNTIME/refs-sync-broker/divergence-first-seen.gov-repo" ] || fail "published-by-content must not age as a divergence"
+REFS_SYNC_STUCK_ALERT_AFTER_SECONDS=0 diverged_ticks
+grep -qF "для всех 1 своих коммитов на сервере есть такая же правка" "$TG_LOG" \
+  || fail "a stuck main must be reported after its own threshold: $(cat "$TG_LOG")"
+grep -qF "не найдено такой же правки" "$TG_LOG" && fail "published commits reported as unpublished: $(cat "$TG_LOG")"
+git -C "$REPO" checkout -q -b wp-published-branch
+REFS_SYNC_STUCK_ALERT_AFTER_SECONDS=0 diverged_ticks
+[ ! -s "$TG_LOG" ] || fail "a fully published work branch needs no alert: $(cat "$TG_LOG")"
+[ ! -e "$IWE_RUNTIME/refs-sync-broker/stuck-first-seen.gov-repo" ] || fail "a work branch must not age as a stuck main"
+git -C "$REPO" checkout -q main
+pass "own commits delivered by cherry-pick are never reported as unpublished"
+
+echo "undelivered" > "$REPO/undelivered.md"
+git -C "$REPO" add undelivered.md
+commit_in "$REPO" commit -m "undelivered"
+diverged_ticks
+grep -qF "для 1 из 2 своих коммитов на сервере не найдено такой же правки;" "$TG_LOG" \
+  || fail "expected '1 of 2 unpublished': $(cat "$TG_LOG")"
+pass "alert counts only undelivered commits"
+
+git -C "$REPO" checkout -q -b side HEAD~1
+echo "side" > "$REPO/side.md"
+git -C "$REPO" add side.md
+commit_in "$REPO" commit -m "side"
+git -C "$REPO" checkout -q main
+commit_in "$REPO" merge --no-ff -m "merge side" side
+diverged_ticks
+grep -qF "для 3 из 4 своих коммитов на сервере не найдено такой же правки (в том числе слияний: 1)" "$TG_LOG" \
+  || fail "a merge commit must count as unpublished: $(cat "$TG_LOG")"
+pass "merge commit is counted as unpublished"
+
+# A failing `git cherry` must keep the alert and say the count is unverified.
+FAKE_BIN="$SANDBOX/fake-bin"
+mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/git" <<STUB
+#!/usr/bin/env bash
+case " \$* " in *" cherry "*) echo "forced cherry failure" >&2; exit 128 ;; esac
+exec "$(command -v git)" "\$@"
+STUB
+chmod +x "$FAKE_BIN/git"
+PATH="$FAKE_BIN:$PATH" diverged_ticks
+grep -qF "своих коммитов 4, сколько из них уже на сервере, проверить не удалось" "$TG_LOG" \
+  || fail "a failed content check must still alert: $(cat "$TG_LOG")"
+STATE="$IWE_RUNTIME/refs-sync-broker"
+
+# A branch switched between the check and the alert postpones the alert.
+SWITCH_BIN="$SANDBOX/switch-bin"
+mkdir -p "$SWITCH_BIN"
+cat > "$SWITCH_BIN/git" <<STUB
+#!/usr/bin/env bash
+case " \$* " in *" cherry "*) "$(command -v git)" -C "$REPO" symbolic-ref HEAD refs/heads/side ;; esac
+exec "$(command -v git)" "\$@"
+STUB
+chmod +x "$SWITCH_BIN/git"
+diverged_ticks   # starts the clock on main
+: > "$TG_LOG"
+rm -f "$STATE/divergence-alerted.gov-repo"
+PATH="$SWITCH_BIN:$PATH" REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS=0 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+git -C "$REPO" symbolic-ref HEAD refs/heads/main
+[ ! -s "$TG_LOG" ] || fail "alert sent about a branch that was switched meanwhile: $(cat "$TG_LOG")"
+[ ! -e "$STATE/divergence-alerted.gov-repo" ] || fail "a postponed alert must not be marked as sent"
+grep -q "WARN gov-repo: branch, HEAD or remote ref changed" "$BROKER_LOG" || fail "a postponed alert must be logged"
+# So does a delivery that moves only the remote ref.
+cat > "$SWITCH_BIN/git" <<STUB
+#!/usr/bin/env bash
+case " \$* " in *" cherry "*)
+  "$(command -v git)" "\$@"
+  exec "$(command -v git)" -C "$REPO" update-ref refs/remotes/origin/main HEAD ;;
+esac
+exec "$(command -v git)" "\$@"
+STUB
+PATH="$SWITCH_BIN:$PATH" REFS_SYNC_DIVERGENCE_ALERT_AFTER_SECONDS=0 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+[ ! -s "$TG_LOG" ] || fail "alert sent from an outdated remote ref: $(cat "$TG_LOG")"
+[ ! -e "$STATE/divergence-alerted.gov-repo" ] || fail "an outdated remote ref must not mark the alert as sent"
+pass "a branch or a remote ref moved during the check postpones the alert"
+
+echo 1000 > "$STATE/stuck-first-seen.gov-repo"
+echo 2000 > "$STATE/divergence-first-seen.gov-repo"
+PATH="$FAKE_BIN:$PATH" bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+[ "$(cat "$STATE/stuck-first-seen.gov-repo") $(cat "$STATE/divergence-first-seen.gov-repo")" = "1000 2000" ] \
+  || fail "a failed content check must not reset any clock"
+pass "failed content check still alerts and keeps both clocks"
+
+# A busy main (new own commits come and get delivered all day) stays stuck: its
+# clock runs through all of them, while the divergence clock ends on delivery.
+bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+[ "$(cat "$STATE/stuck-first-seen.gov-repo")" = 1000 ] || fail "an undelivered commit must not restart the stuck clock"
+git -C "$REPO" reset -q --hard HEAD~2   # leaves only the delivered commit
+: > "$TG_LOG"
+rm -f "$STATE"/*-alerted.gov-repo
+bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+[ "$(cat "$STATE/stuck-first-seen.gov-repo")" = 1000 ] || fail "delivery must not restart the stuck clock"
+[ ! -e "$STATE/divergence-first-seen.gov-repo" ] || fail "delivery must end the divergence clock"
+grep -qF "копия сама не обновляется" "$TG_LOG" || fail "a long stuck main must be reported with default thresholds: $(cat "$TG_LOG")"
+pass "a stuck main is reported however often its own commits come and go"
+
+# Trouble with one repo must not stop the others.
+git clone -q "$BARE" "$IWE_ROOT/second-repo"
+cp "$REGISTRY" "$SANDBOX/registry.one"
+cat >> "$REGISTRY" <<EOF
+  - path: second-repo
+    remote: origin
+    refspec: "+refs/heads/main:refs/remotes/origin/main"
+EOF
+: > "$BROKER_LOG"
+PATH="$FAKE_BIN:$PATH" bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+grep -q "WARN gov-repo: git cherry failed" "$BROKER_LOG" || fail "fixture: the first repo must hit the failure"
+grep -q " OK second-repo " "$BROKER_LOG" || fail "a failure in one repo stopped the rest"
+cp "$SANDBOX/registry.one" "$REGISTRY"
+pass "a failed content check does not stop the other repos"
+
+# WP-530 F167: log rotation keeps the newest lines and the last OK of a repo
+# whose fetch has been failing for longer than the kept tail.
+{
+  echo "2026-01-01T00:00:00Z OK long-broken <- origin +refs/heads/main:refs/remotes/origin/main"
+  for i in $(seq 1 200); do echo "2026-01-02T00:00:00Z FAIL long-broken filler $i"; done
+} > "$BROKER_LOG"
+REFS_SYNC_LOG_MAX_BYTES=1000000 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+[ ! -e "$BROKER_LOG.1" ] || fail "a log under the limit must not be rotated"
+# A rotation failing at its last step leaves the log as it was.
+cat > "$FAKE_BIN/mv" <<STUB
+#!/usr/bin/env bash
+case " \$* " in *broker.log*) exit 1 ;; esac
+exec "$(command -v mv)" "\$@"
+STUB
+chmod +x "$FAKE_BIN/mv"
+PATH="$FAKE_BIN:$PATH" REFS_SYNC_LOG_MAX_BYTES=5000 bash "$BROKER" run >/dev/null 2>&1 || fail "a failed rotation must not fail the run"
+grep -q "filler 1$" "$BROKER_LOG" || fail "a failed rotation must keep the log"
+grep -q "WARN.*rotat" "$BROKER_LOG" || fail "a failed rotation must be logged"
+[ -z "$(find "$(dirname "$BROKER_LOG")" -name 'broker.log.tmp.*')" ] || fail "a failed rotation left a temporary file"
+rm -f "$BROKER_LOG.1"
+OLD_SUM=$(cksum < "$BROKER_LOG")
+REFS_SYNC_LOG_MAX_BYTES=5000 REFS_SYNC_LOG_KEEP_BYTES=1000 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+[ "$(cksum < "$BROKER_LOG.1")" = "$OLD_SUM" ] || fail "the previous log must be kept unchanged as broker.log.1"
+[ -n "$(find "$BROKER_LOG" -perm 644)" ] || fail "rotation must keep the log readable by others"
+[ "$(wc -c < "$BROKER_LOG")" -lt 5000 ] || fail "rotated log is still over the limit"
+grep -q "^2026-01-01T00:00:00Z OK long-broken" "$BROKER_LOG" || fail "rotation lost the last OK of a failing repo"
+REFS_SYNC_LOG_MAX_BYTES=1200 REFS_SYNC_LOG_KEEP_BYTES=100 bash "$BROKER" run >/dev/null 2>&1 || fail "broker run failed"
+grep -q "^2026-01-01T00:00:00Z OK long-broken" "$BROKER_LOG" || fail "a second rotation lost the last OK of a failing repo"
+grep -q "filler 200$" "$BROKER_LOG.1" || fail "rotation lost the recent tail"
+grep -q "filler 1$" "$BROKER_LOG" && fail "rotation kept old filler lines"
+grep -vqE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ (OK|FAIL|ROTATED|EPISODE|DIVERGED|RETRY|SKIP|WARN)" <(grep -v "^From \|^ " "$BROKER_LOG") \
+  && fail "rotation left a torn line"
+pass "log rotation keeps the tail and the last OK of every repo"
 
 echo "ALL PASS"
