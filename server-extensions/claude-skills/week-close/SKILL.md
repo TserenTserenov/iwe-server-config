@@ -479,7 +479,9 @@ python3 "${IWE_TEMPLATE:-$HOME/IWE/FMT-exocortex-template}/scripts/week-plan-rev
 На шаге `verify-r23` передать модели только смысловой чеклист ниже без пункта
 «Все изменения закоммичены и запушены», итоги недели, список обновлённых
 файлов и JSON trace-satisfaction. Ответ —
-`{"verdict":"pass|fail","scope":"semantic"}`. Модель не переоценивает
+`{"verdict":"pass|fail","scope":"semantic"}`, при `fail` ещё
+`"defects":[{"what":"что не так","where":"файл и раздел"}]`: без причины
+раннер отказ не принимает. Модель не переоценивает
 `verify-r23-mechanical` и не пишет `passed`.
 
 В режиме `shadow` раннер затем остановится на отдельном
@@ -489,7 +491,7 @@ python3 "${IWE_TEMPLATE:-$HOME/IWE/FMT-exocortex-template}/scripts/week-plan-rev
 `{"observations":{"<check>":"pass|fail|notRun|notApplicable"}}`.
 Значения диагностического сравнения не меняют `verdict`/`block`, но полная
 валидная карта обязательна для завершения shadow-прогона и зачёта серии 5/5. В `off`
-использовать полный прежний чеклист и прежний ответ `{"verdict":"pass|fail"}`;
+использовать полный прежний чеклист и прежний ответ `{"verdict":"pass|fail"}` (при `fail` ещё `defects`);
 handler и второй вызов не выполняются. В `enforce` второй вызов не выполняется.
 
 ### Recovery: `night_cycle_complete`/`week_close_done` за эту неделю уже есть (WP-484 Нить 4) [[narrative]]
