@@ -1,5 +1,6 @@
 agent-architecture-framework.md
 agent-vendor-connect-pattern.md
+change-request-rules.md
 checklists.md
 feedback_response_clarity_for_pilot.md
 fpf-reference.md

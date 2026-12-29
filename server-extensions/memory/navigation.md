@@ -25,6 +25,7 @@ description: "Операционный файл памяти IWE"
 | FPF (навигация, принципы) | `memory/fpf-reference.md` |
 | Правила по типам репо | `memory/repo-type-rules.md` |
 | Чеклисты | `memory/checklists.md` |
+| Правила запроса на слияние (pull request) | `memory/change-request-rules.md` |
 | SOTA-практики (18 шт.) | `memory/sota-reference.md` |
 | Протокол Open (WP Gate, Ритуал) | `memory/protocol-open.md` |
 | Протокол Close (маршрутизация, Quick Close) | `memory/protocol-close.md` |
