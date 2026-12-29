@@ -36,6 +36,15 @@
 #   canon       the semaphore names the canonical checkout instead of a linked
 #               copy -> exit 7, the canonical branch is neither rebased nor
 #               reset.
+#   cardplaces  both sides edited different phases of one WP card, the registry
+#               moved too -> rebuilt and closed, origin keeps both card edits.
+#   cardphase   both sides edited one phase in two places of the card (the lines
+#               merge cleanly) -> exit 7 naming the phase, copy restored; after a
+#               manual rebase and a new note-commit the close goes through.
+#   cardonly    the same with the registry left alone on origin -> refused too.
+#   cardrenamed a section of the card renamed on origin -> refused.
+#   cardsbroken the card check itself fails (an old hot_publish_cas.py without
+#               --cards) -> exit 7 "сверка не отработала", copy restored.
 #   abandon     after a rebuild PREPARED gets stuck (origin moved the hot file
 #               again) -> close --abandon-prepared with the rebuilt SHA passes,
 #               because the note-commit claims were rewritten to it.
@@ -45,6 +54,9 @@
 # Needs the governance scripts isolate-push.sh and hot_publish_cas.py:
 # IWE_HOT_SCRIPTS_DIR or $IWE_ROOT/DS-my-strategy/scripts; exit 77 (not verified) when absent.
 set -euo pipefail
+# WP-561 (18.11): peer-session close needs --pilot-close-word; this smoke checks other close
+# behaviour, so the word check is switched off here (covered by test_pilot_close_word.py).
+export IWE_PEER_CLOSE_WORD_ENFORCE=0
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 REAL_GUARD="$ROOT_DIR/session-guard.sh"
@@ -56,6 +68,7 @@ if [ ! -f "$HOT_SCRIPTS_DIR/isolate-push.sh" ] || [ ! -f "$HOT_SCRIPTS_DIR/hot_p
   exit 77  # not verified (WP-484 F274): a missing prerequisite is not a pass
 fi
 
+CARD=inbox/WP-1/WP-1.md
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/session-guard-hot-rebuild.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -108,7 +121,7 @@ PY
 # Builds one sandbox with an open isolated session that committed a change to
 # line2 of the shared registry; origin then receives the foreign edit(s) given
 # as "old=new" pairs. Knobs (env, default off): FIRST_COMMIT_PUBLISHED,
-# DIRTY_COPY, AUTOSTASH, CAS_BROKEN, CANON_SEMAPHORE, MERGE_COMMIT,
+# CARD_EDITS ("<session old=new>|<foreign old=new>"), DIRTY_COPY, AUTOSTASH, CAS_BROKEN, CANON_SEMAPHORE, MERGE_COMMIT,
 # REBASE_IN_PROGRESS. Sets E2E GOV WT SEM SESS_SLUG ORIGIN OLD_HEAD.
 build_sandbox() {  # <name> <foreign old=new>...
   local name="$1" pair orz work_sha clone base
@@ -126,7 +139,11 @@ build_sandbox() {  # <name> <foreign old=new>...
   git_identity "$GOV"
   git -C "$GOV" remote add origin "$ORIGIN"
   printf '#!/usr/bin/env python3\nprint("{}")\n' > "$GOV/scripts/process-runner.py"
-  cp "$HOT_SCRIPTS_DIR/isolate-push.sh" "$HOT_SCRIPTS_DIR/hot_publish_cas.py" "$GOV/scripts/"
+  # Every program isolate-push.sh calls next to itself: a hand-kept list went stale
+  # twice and failed the publishing cases for a reason of the fixture.
+  cp "$HOT_SCRIPTS_DIR/isolate-push.sh" "$GOV/scripts/"
+  sed -n 's|.*$(dirname "${BASH_SOURCE\[0\]}")/\([A-Za-z_-]*\.py\).*|\1|p' "$HOT_SCRIPTS_DIR/isolate-push.sh" \
+    | sort -u | while IFS= read -r helper; do cp "$HOT_SCRIPTS_DIR/$helper" "$GOV/scripts/"; done
   # isolate-push.sh resolves guard-archive-commits as $(dirname isolate-push.sh)/lib/...
   # (added after this fixture was written) -- without the full lib/ copy, the
   # guard call crashes on a missing module (ledger-source-snapshot.py imports
@@ -140,7 +157,9 @@ EOF2
   chmod +x "$GOV/scripts/process-runner.py" "$GOV/scripts/isolate-push.sh" "$GOV/scripts/ledger-append.sh"
   printf 'line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\n' > "$GOV/docs/WP-REGISTRY.md"
   printf 'note1\nnote2\nnote3\n' > "$GOV/docs/notes.md"
-  git -C "$GOV" add scripts docs
+  mkdir -p "$GOV/$(dirname "$CARD")"
+  printf '# Card\n\n## Осталось\n\n- Ф1 — item one\n\n## Ф1 — Alpha\n\nalpha\n\n## Notes\n\nnotes\n\n## Ф2 — Beta\n\nbeta\n' > "$GOV/$CARD"
+  git -C "$GOV" add scripts docs "$CARD"
   git -C "$GOV" commit -qm init
   git -C "$GOV" push -q origin main
   SESS="$E2E/MC-sessions-fixture"
@@ -170,6 +189,10 @@ EOF2
   git -C "$SESS" push -q origin main
 
   edit_line "$WT/docs/WP-REGISTRY.md" line2 line2-session
+  if [ -n "${CARD_EDITS:-}" ]; then
+    pair=${CARD_EDITS%%|*}
+    edit_line "$WT/$CARD" "${pair%%=*}" "${pair#*=}"
+  fi
   session_commit "$WT" -qam "session: registry line2"
   work_sha=$(git -C "$WT" rev-parse HEAD)
   OLD_HEAD="$work_sha"
@@ -214,6 +237,10 @@ EOF2
   for pair in "$@"; do
     edit_line "$clone/docs/WP-REGISTRY.md" "${pair%%=*}" "${pair#*=}"
   done
+  if [ -n "${CARD_EDITS:-}" ]; then
+    pair=${CARD_EDITS#*|}
+    edit_line "$clone/$CARD" "${pair%%=*}" "${pair#*=}"
+  fi
   git -C "$clone" commit -qam "foreign: registry edit"
   git -C "$clone" push -q origin main
 
@@ -240,6 +267,22 @@ run_close() {  # <guard script> [extra close args]...
   CLOSE_ERR="$E2E/close.err"
   (cd "$E2E" && bash "$guard" close --wp WP-484 --slug "$SESS_SLUG" --agent fixture "$@") \
     >"$E2E/close.out" 2>"$CLOSE_ERR" || CLOSE_RC=$?
+}
+
+# Refused close, then the way out the refusal names: rebase by hand, declare, close.
+run_cardphase() {  # <guard script>
+  run_close "$1"
+  FIRST_RC="$CLOSE_RC"
+  FIRST_REFUSED_CLEANLY=0
+  semaphore_unchanged && semaphore_has_no_delivery_record && copy_is_back_on_old_tip \
+    && origin_has_line line8-foreign && ! origin_has_line line2-session && FIRST_REFUSED_CLEANLY=1
+  cp "$CLOSE_ERR" "$E2E/first-close.err"
+  [ -e "$SEM" ] || return 0  # closed at once (the mutant): there is nothing to redo
+  git -C "$WT" rebase -q origin/main >/dev/null 2>&1 || true
+  (cd "$E2E" && bash "$1" note-commit "$(git -C "$WT" rev-parse HEAD)" --source-checkout "$WT" \
+    --branch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" --repo DS-strategy --agent fixture \
+    --session-id "$(sed -n 's/^session_id: //p' "$SEM")") >"$E2E/note.out" 2>&1 || cat "$E2E/note.out" >&2
+  run_close "$1"
 }
 
 # First close against the mid-rebase copy, manual abort, second close.
@@ -437,6 +480,38 @@ assert_other() {
   expect_that "the note-commit claim names the rebuilt (prepared) commit" closed_claims_name_prepared_head
 }
 
+origin_card_has() {
+  git --git-dir="$ORIGIN" show "main:$CARD" | grep -xF -- "$1" >/dev/null
+}
+
+assert_cardplaces() {
+  assert_other
+  expect_that "origin holds the session edit of the card" origin_card_has alpha-session
+  expect_that "origin keeps the foreign edit of the card" origin_card_has beta-foreign
+}
+
+assert_card_refused() {  # <text of the refusal>
+  expect_that "close refuses with exit 7 (got $CLOSE_RC)" test "$CLOSE_RC" -eq 7
+  expect_that "close says why: $1" close_said "$1"
+  expect_that "the semaphore is byte-for-byte unchanged" semaphore_unchanged
+  expect_that "PREPARED was not written to the semaphore" semaphore_has_no_delivery_record
+  expect_that "the copy is back on its previous tip" copy_is_back_on_old_tip
+  expect_that "origin did not get the session edit" test ! "$(origin_has_line line2-session && echo yes)"
+}
+assert_cardonly() { assert_card_refused 'правки карточки РП нельзя соединить автоматически'; }
+assert_cardrenamed() { assert_card_refused 'правки карточки РП нельзя соединить автоматически'; }
+assert_cardsbroken() { assert_card_refused 'сверка карточек РП не отработала'; }
+
+assert_cardphase() {
+  expect_that "the first close refuses with exit 7 (got $FIRST_RC)" test "$FIRST_RC" -eq 7
+  expect_that "it names the card and the phase" close_said 'WP-1.md (both sides changed: Ф1' "$E2E/first-close.err"
+  expect_that "it says that the edits cannot be joined" close_said 'правки карточки РП нельзя соединить автоматически' "$E2E/first-close.err"
+  expect_that "nothing was published, the copy and the semaphore are as before" test "$FIRST_REFUSED_CLEANLY" -eq 1
+  expect_that "the close after a manual rebase exits 0 (got $CLOSE_RC)" test "$CLOSE_RC" -eq 0
+  expect_that "origin holds the session edit of the card" origin_card_has '- Ф1 — item closed'
+  expect_that "origin keeps the foreign edit of the card" origin_card_has alpha-foreign
+}
+
 assert_same() {
   expect_that "close refuses with exit 7 (got $CLOSE_RC)" test "$CLOSE_RC" -eq 7
   expect_that "close names the conflicting file" close_said 'конфликт в docs/WP-REGISTRY.md'
@@ -589,6 +664,12 @@ check_case() {  # <label> <expect: pass|fail> <kind> <guard>
     inprogress) REBASE_IN_PROGRESS=1 build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign ;;
     merge) MERGE_COMMIT=1 build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign ;;
     casbroken) CAS_BROKEN=1 build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign ;;
+    cardplaces) CARD_EDITS='alpha=alpha-session|beta=beta-foreign' build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign ;;
+    cardonly) CARD_EDITS='- Ф1 — item one=- Ф1 — item closed|alpha=alpha-foreign' build_sandbox "$kind-$SANDBOX_N" ;;
+    cardrenamed) CARD_EDITS='alpha=alpha-session|## Notes=## Remarks' build_sandbox "$kind-$SANDBOX_N" ;;
+    cardsbroken) build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign
+      sed -i.bak "s/== '--cards'/== '--none'/" "$GOV/scripts/hot_publish_cas.py" ;;
+    cardphase) CARD_EDITS='- Ф1 — item one=- Ф1 — item closed|alpha=alpha-foreign' build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign ;;
     canon) CANON_SEMAPHORE=1 build_sandbox "$kind-$SANDBOX_N" line8=line8-foreign ;;
   esac
   case "$kind" in
@@ -598,6 +679,7 @@ check_case() {  # <label> <expect: pass|fail> <kind> <guard>
     claimsbefore) run_claim_interrupt "$guard" before ;;
     claimsafter) run_claim_interrupt "$guard" after ;;
     abandon) run_abandon "$guard" ;;
+    cardphase) run_cardphase "$guard" ;;
     *) run_close "$guard" ;;
   esac
   CASE_OK=0
@@ -630,6 +712,11 @@ check_case "empty source commit is rejected even without the hot-file check" pas
 check_case "merge commit in the set: refused as such, no rebase attempted" pass merge "$REAL_GUARD"
 check_case "hot-file check itself fails: refused with its reason, no rebase attempted" pass casbroken "$REAL_GUARD"
 check_case "semaphore names the canonical checkout: refused, canon untouched" pass canon "$REAL_GUARD"
+check_case "different phases of one card: rebuilt and closed, both edits kept" pass cardplaces "$REAL_GUARD"
+check_case "one phase in two places of a card: refused, closes after a manual rebase" pass cardphase "$REAL_GUARD"
+check_case "one phase in two places, registry not moved: refused" pass cardonly "$REAL_GUARD"
+check_case "a section of the card renamed on origin: refused" pass cardrenamed "$REAL_GUARD"
+check_case "the card check itself fails: refused with its reason" pass cardsbroken "$REAL_GUARD"
 check_case "stuck after a rebuild: --abandon-prepared with the rebuilt SHA passes" pass abandon "$REAL_GUARD"
 
 REBASE='git -C "$worktree" -c rebase.autoStash=false rebase --onto "$remote_head" "$old_base"'
@@ -647,6 +734,8 @@ LINKED='_isolated_copy_is_linked "$worktree" \'
 CLAIMS='rewritten=$(_rewrite_commit_claims_atomic "$semaphore" "$GOV_REPO" "$old_commits" "$new_commits") || {'
 make_mutant no-rebase "$REBASE" 'true'
 check_case "mutant without rebase: the other-line case must fail" fail other "$MUTANT_GUARD"
+make_mutant no-card-check '"$cas_script" --cards "$worktree" "$remote_head" "$new_head" $old_commits' '-c pass'
+check_case "mutant without the card check: the one-phase case must fail" fail cardphase "$MUTANT_GUARD"
 make_mutant no-abort "$ABORT" ':'
 check_case "mutant without abort: the same-line case must fail" fail same "$MUTANT_GUARD"
 make_mutant no-reset "$RESET" 'true'

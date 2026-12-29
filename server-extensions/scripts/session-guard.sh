@@ -13803,6 +13803,18 @@ _rebuild_source_for_hot_files() {  # <semaphore> <worktree> <hot_publish_cas.py>
     _restore_copy_tip "$worktree" "$old_head" "пересобранный набор не прошёл проверку горячих файлов"
     fail "close: пересобранный набор коммитов не прошёл проверку горячих файлов: ${cas_reason}; копия возвращена на прежнюю вершину, PREPARED не записан" 7
   fi
+  # A rebase joins line by line, and the check above sees only the rebuilt commits,
+  # already based on the fresh card. So the two edits of a WP card are compared here
+  # by the rule publication itself uses: different places only (WP-530 Ф169).
+  if ! cas_reason=$(python3 "$cas_script" --cards "$worktree" "$remote_head" "$new_head" $old_commits 2>&1); then
+    _restore_copy_tip "$worktree" "$old_head" "карточка РП не прошла сверку по разделам"
+    case "$cas_reason" in
+      *"hot-file version conflict"*)
+        fail "close: правки карточки РП нельзя соединить автоматически: ${cas_reason}; копия возвращена на прежнюю вершину, PREPARED не записан. Прочитай свежую карточку на origin/main, сверь обе правки по смыслу, пересобери копию (git rebase origin/main), заяви новые коммиты (note-commit) и повтори close" 7 ;;
+      *)
+        fail "close: сверка карточек РП не отработала: ${cas_reason}; копия возвращена на прежнюю вершину, PREPARED не записан" 7 ;;
+    esac
+  fi
   # The note-commit claims must name the commits PREPARED is about to publish:
   # left on the replaced SHAs they have no publish proof once the rebuilt set
   # gets stuck, and --abandon-prepared (the documented way out) refuses them.
