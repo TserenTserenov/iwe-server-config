@@ -1048,6 +1048,52 @@
         StandardError=journal
       '';
     };
+    "iwe-integration-review-period.timer" = {
+      wantedBy = [ "timers.target" ];
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE monthly and yearly integration review (WP-637 F11)
+
+        [Timer]
+        # the month that has ended, after the last try of the nightly review (06:08 local);
+        # the 2nd is a second try, after success it does nothing
+        OnCalendar=*-*-01,02 05:10:00 UTC
+        # the year, before the yearly strategy session of 31 December
+        OnCalendar=*-12-30,31 05:10:00 UTC
+        Unit=iwe-integration-review-period.service
+        Persistent=true
+        AccuracySec=1min
+
+        [Install]
+        WantedBy=timers.target
+      '';
+    };
+    "iwe-integration-review-period.service" = {
+      text = ''
+        [Unit]
+        ConditionUser=tseren
+        Description=IWE monthly and yearly integration review by Claude with read-only file tools (WP-637 F11)
+        After=network.target
+
+        [Service]
+        Type=oneshot
+        WorkingDirectory=%h/IWE/DS-my-strategy
+        ExecStart=/run/current-system/sw/bin/python3 %h/IWE/DS-my-strategy/scripts/integration-review-period.py
+        # AISYSTANT_PG_URL for read-only totals; without it the review says that there are none
+        EnvironmentFile=-%h/.secrets/lms-wg.env
+        Environment=HOME=%h
+        Environment=PATH=%h/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin
+        # the strategy repo's commit hooks refuse to guess the governance repo
+        Environment=IWE_WORKSPACE=%h/IWE
+        Environment=IWE_GOVERNANCE_REPO=DS-my-strategy
+        # two model answers of up to 25 minutes, inputs and publication
+        TimeoutStartSec=3900
+        KillMode=control-group
+        StandardOutput=journal
+        StandardError=journal
+      '';
+    };
     "iwe-maintenance-cycle.timer" = {
       wantedBy = [ "timers.target" ];
       text = ''
