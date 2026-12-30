@@ -175,6 +175,15 @@ time.sleep(20)
             with self.assertRaisesRegex(dispatcher.DispatchError, "owns this Codex thread"):
                 dispatcher.dispatch(SimpleNamespace(client="codex", session=SESSION))
 
+    def test_completion_note_never_leaves_unfinished_work_silent(self):
+        note = dispatcher.completion_note(TASK, "успех")
+        waiting, unfinished, finished = note.split("1) ")[1].replace("3) ", "2) ").split("2) ")
+        self.assertIn("«Принято.»", waiting)
+        self.assertIn("ошибка в сказанном раньше или срочный риск", waiting)
+        self.assertIn("Дальше: вы: написать «продолжай»", unfinished)
+        self.assertNotIn("Принято", unfinished)
+        self.assertIn(f"задача {TASK} завершена", finished)
+
     def test_completion_enters_the_thread_as_tool_output(self):
         def completed(session, turn):
             return {"method": "turn/completed", "params": {

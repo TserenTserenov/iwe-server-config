@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A12-next-block detector (РП-605 Ф1, 22.10.2026).
 
-Six independent warn-only signals about the mandatory "Дальше:" line (A12,
+Eight independent warn-only signals about the mandatory "Дальше:" line (A12,
 pack `communication-style-base.md` rule 6), one per output line so a caller
 can tell "no signal" from "detector found nothing to say" by line count:
 
@@ -19,6 +19,9 @@ can tell "no signal" from "detector found nothing to say" by line count:
   A12_NEXT_NO_WHO              the line does not start with "вы" or "я": rule 6 has
                                two forms only, whose move it is (pilot 12.12.2026;
                                done work is "вы: решить, что дальше: … выполнено").
+  A12_NEXT_YOU_WHILE_BUSY      the line starts with "вы" while a background command or
+                               helper of this conversation still runs (pilot 30.12.2026).
+  A12_SAME_STEP_PHRASE         the reply says "шаг прежний" (pilot 30.12.2026).
 
 The former A12_NEXT_NO_PILOT_ADDRESSEE signal was removed in РП-605 Ф6
 (23.10.2026). Since 12.12.2026 every line starts with «вы» or «я»
@@ -172,7 +175,7 @@ def line_still_valid(rows):
             continue
         shown = _segment_next_line(rows[i + 1:end]) if end is not None else None
         if shown is not None:
-            return not I_LINE_RE.search(shown) or promise_pending(shown, rows)
+            return not I_LINE_RE.search(shown) or has_wake_source(rows)
         if kind != "service":
             return False
         end = i
@@ -193,6 +196,8 @@ I_LINE_RE = re.compile(
 # the same text inside a Read/grep result (a test file, a transcript) is not a task.
 AGENT_START_RE = re.compile(r"agentId:\s*(\w+)|resumedAgentId\W+(\w+)|Resuming agent\s+(\w+)")
 BASH_START_RE = re.compile(r"running in background with ID:\s*(\w+)|moved to the background \(ID:\s*(\w+)\)")
+# The result content is JSON here: a string, or a list whose first block holds the text.
+BASH_NOTICE_RE = re.compile(r'(?:\[\{.*?"text": )?"Command (?:running in background|did not complete|was manually)')
 MONITOR_START_RE = re.compile(r"Monitor started \(task\s+(\w+)")
 START_BY_TOOL = (
     (("Agent", "Task", "SendMessage"), AGENT_START_RE),
@@ -225,11 +230,11 @@ def _ids(regex, text):
     return {g[:7] for m in regex.finditer(text) for g in m.groups() if g}
 
 
-def _done_ids(text):
+def _done_ids(text, interim_is_end=False):
     done = _ids(STOPPED_RE, text)
     for m in NOTIFICATION_RE.finditer(text):
         body = m.group(1)
-        if INTERIM_RE.search(body):
+        if INTERIM_RE.search(body) and not interim_is_end:
             continue
         if FINAL_STATUS_RE.search(body) or MONITOR_EXPIRED_RE.search(body):
             done |= {i[:7] for i in TASK_ID_RE.findall(body)}
@@ -243,7 +248,7 @@ def _blocks(row, kind):
     return [b for b in content if isinstance(b, dict) and b.get("type") == kind]
 
 
-def _started_ids(row, tool_names):
+def _started_ids(row, tool_names, start_by_tool):
     """Ids of background tasks started by the tool results of a user record."""
     result = row.get("toolUseResult")
     foreground = isinstance(result, dict) and result.get("status") == "completed"
@@ -251,19 +256,26 @@ def _started_ids(row, tool_names):
     for block in _blocks(row, "tool_result"):
         name = tool_names.get(block.get("tool_use_id"))
         text = json.dumps(block.get("content"), ensure_ascii=False)
-        for tools, regex in START_BY_TOOL:
+        for tools, regex in start_by_tool:
+            # The start notice opens the result; the same words deeper in it are printed text
+            # (a diff, a transcript), a task that would never finish.
+            if regex is BASH_START_RE:
+                started = isinstance(result, dict) and result.get("backgroundTaskId")
+                if name in tools and started:
+                    found.add(started[:7])  # the record's own id; the output may print other ids
+                if started or not BASH_NOTICE_RE.match(text):
+                    continue
             # A helper that finished in the foreground leaves no notification to wait for.
             if name in tools and not (regex is AGENT_START_RE and foreground):
                 found |= _ids(regex, text)
     return found
 
 
-def wake_state(rows):
-    """(ids of running background tasks, ids of finished ones, whether an alarm is set)."""
+def wake_state(rows, start_by_tool=START_BY_TOOL, interim_is_end=False):
+    """(ids of running background tasks, whether an alarm is set)."""
     # Records are replayed in order, so a resumed agent (same id started again after it
     # finished) counts as pending again: the last event of each id wins.
     running = set()
-    finished = set()
     tool_names = {}
     humans = [i for i, r in enumerate(rows) if _a12._human_text(r) is not None]
     alarm_from = humans[-2] if len(humans) >= 2 else 0
@@ -283,28 +295,15 @@ def wake_state(rows):
                 elif name in (WAKEUP_TOOL, CRON_TOOL) and i >= alarm_from:
                     wakeup_set = True
         if role == "user":
-            started = _started_ids(row, tool_names)
-            running |= started
-            finished -= started
+            running |= _started_ids(row, tool_names, start_by_tool)
         if role in ("user", "attachment") or "attachment" in row:
-            done = _done_ids(json.dumps(row, ensure_ascii=False))
-            running -= done
-            finished |= done
-    return running, finished, cron_alive or wakeup_set
+            running -= _done_ids(json.dumps(row, ensure_ascii=False), interim_is_end)
+    return running, cron_alive or wakeup_set
 
 
 def has_wake_source(rows):
     """True if a started background task is not finished, or a wake-up alarm is set."""
-    running, _, alarm = wake_state(rows)
-    return bool(running) or alarm
-
-
-def promise_pending(shown, rows):
-    """False once the shown "я" promise is fulfilled or broken: nothing will wake the agent,
-    or every task the line names has finished while only unrelated ones still run."""
-    running, finished, alarm = wake_state(rows)
-    if any(i in shown for i in finished) and not any(i in shown for i in running):
-        return False
+    running, alarm = wake_state(rows)
     return bool(running) or alarm
 
 
@@ -363,6 +362,38 @@ def no_who_line(next_line):
     return None if WHO_START_RE.match(next_line) else next_line
 
 
+YOU_START_RE = re.compile(r"^(?:\d+[.)]\s*)?[*_\s«\"`]*вы(?![^\W_])", re.IGNORECASE)
+# A Monitor watches without an end of its own, so it does not make the agent busy.
+FINITE_START_BY_TOOL = tuple(pair for pair in START_BY_TOOL if pair[1] is not MONITOR_START_RE)
+
+
+def you_while_busy_line(next_line, rows):
+    """The line when it hands the move to the pilot while the agent's own task still runs,
+    with the ids of those tasks. A helper that reported an interim result often never
+    notifies again, so here its report counts as the end: a missed hint is cheaper than a false one."""
+    if not YOU_START_RE.match(next_line):
+        return None
+    running, _ = wake_state(rows, FINITE_START_BY_TOOL, interim_is_end=True)
+    return f"{next_line} [идёт задача: {', '.join(sorted(running))}]" if running else None
+
+
+# Only the reminder itself: a mention in quotes or a "> " line is not one.
+QUOTED_RE = re.compile(r"«[^»]*»|„[^“”]*[“”]|“[^”]*”|‘[^’]*’|\"[^\"]*\"|`[^`]*`")
+SAME_STEP_RE = re.compile(
+    r"\b(?:"
+    r"(?:следующий\s+)?(?:шаг|ход)(?:\s+за\s+вами)?[\s*:—–-]+прежний\b(?!\s+\w)"
+    r"|ваш\s+(?:следующий\s+)?(?:шаг|ход)[\s*:—–-]+(?:(?:пока|вс[её]|по-прежнему|оста[её]тся|остался)\s+)*"
+    r"(?:прежн(?:ий|им)\b|(?:тот|тем)\s+же(?=\W*$|\s*[.:;])|без\s+изменений|не\s+изменился|по-прежнему\s*:)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def same_step_line(tail):
+    """The closing line that reminds the pilot of an unchanged step, else None."""
+    return next((ln for ln in tail if not ln.startswith(">") and SAME_STEP_RE.search(QUOTED_RE.sub("", ln))), None)
+
+
 def no_wake_kind(no_wake_line):
     """"COND" for a step that waits for the pilot or a later session, "FREE" otherwise, "" for none."""
     if not no_wake_line:
@@ -375,19 +406,20 @@ def no_wake_kind(no_wake_line):
 
 def detect(path, agent="", session_id="", kimi_journal=""):
     """Returns (missing, empty_content_line, unnamed_launcher_line, this_chat_line, i_no_wake_line,
-    no_who_line)."""
+    no_who_line, you_while_busy_line, same_step_line)."""
     # Rule 6 covers replies to the pilot only. A peer's turn in a peer
     # session is addressed to the writer, so no signal applies there
     # (style-check-text.sh sets STYLE_CONTEXT=peer for peer adapters).
     if os.environ.get("STYLE_CONTEXT") == "peer":
-        return False, None, None, None, None, None
+        return False, None, None, None, None, None, None, None
     rows = list(_a12._rows(path))
     tail = final_assistant_lines(rows)
+    same_step = same_step_line(tail)
     next_line = next((m.group(1) for ln in tail if (m := NEXT_LINE_RE.match(ln))), None)
     if next_line is None:
-        return not line_still_valid(rows), None, None, None, None, None
+        return not line_still_valid(rows), None, None, None, None, None, None, same_step
     if not LETTER_RE.search(next_line):
-        return False, next_line, None, None, None, None
+        return False, next_line, None, None, None, None, None, same_step
     return (
         False,
         None,
@@ -395,13 +427,17 @@ def detect(path, agent="", session_id="", kimi_journal=""):
         this_chat_place_line(next_line),
         i_without_wake_line(next_line, rows, agent, session_id, kimi_journal),
         no_who_line(next_line),
+        you_while_busy_line(next_line, rows),
+        same_step,
     )
 
 
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 4, 5):
         sys.exit("usage: a12-next-block.py <transcript.jsonl> [agent session-id [kimi-journal]]")
-    missing, empty_content_line, unnamed_line, this_chat_line, no_wake_line, no_who = detect(*sys.argv[1:])
+    missing, empty_content_line, unnamed_line, this_chat_line, no_wake_line, no_who, you_busy, same_step = detect(
+        *sys.argv[1:]
+    )
     print("MISSING" if missing else "")
     print(empty_content_line or "")
     print(unnamed_line or "")
@@ -409,3 +445,5 @@ if __name__ == "__main__":
     print(no_wake_line or "")
     print(no_wake_kind(no_wake_line))  # sixth line: "COND" / "FREE" / empty
     print(no_who or "")  # seventh line: the line when it starts with neither "вы" nor "я"
+    print(you_busy or "")  # eighth line: "вы" while a background task runs
+    print(same_step or "")  # ninth line: the «шаг прежний» reminder

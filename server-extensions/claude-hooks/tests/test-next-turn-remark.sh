@@ -73,7 +73,7 @@ inject_note() { # $1 prompt
 }
 got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>')
 check "notification turn gets the note and no style part" \
-  "$([[ "$got" == *"Ваш шаг прежний"* && "$got" == *"Главное правило стиля"* && "$got" != *"стиль IWE: часть"* ]] && echo yes || echo no)" "$got"
+  "$([[ "$got" == *"если ты ждёшь ответа пилота, молчи. Промежуточный результат ему не сообщай"* && "$got" == *"Главное правило стиля"* && "$got" != *"стиль IWE: часть"* ]] && echo yes || echo no)" "$got"
 got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>\nпочему ты повторил строку?')
 check "pilot's words after a pasted notification get no note" \
   "$([[ -n "$got" && "$got" != *"Этот ход начал не пилот"* ]] && echo yes || echo no)" "$got"
@@ -85,6 +85,28 @@ check "deferred remark is delivered on a notification turn" \
 got=$(inject_note "что значит <task-notification>?")
 check "pilot's message gets no note" \
   "$([[ -n "$got" && "$got" != *"Этот ход начал не пилот"* ]] && echo yes || echo no)" "$got"
+
+# --- 1c. «шаг прежний» and a "вы" line during a running task become remarks (pilot 30.12.2026) ---
+clarity_rows() { # $1 id, $2 JSON lines of the transcript
+  mkdir -p "$TMP/$1/home" "$TMP/$1/proj"
+  printf '%s\n' "$2" > "$TMP/$1/t.jsonl"
+  jq -n --arg t "$TMP/$1/t.jsonl" --arg s "$1" '{transcript_path: $t, session_id: $s}' \
+    | env HOME="$TMP/$1/home" CLAUDE_PROJECT_DIR="$TMP/$1/proj" STYLE_AGENT=claude-code \
+      bash "$HOOKS/response-clarity-hook.sh" 2>/dev/null
+}
+PILOT_ROW='{"type":"user","message":{"content":"Проверь."}}'
+START_ROWS='{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background with ID: abc1111222"}]}}'
+say() { jq -cn --arg t "$1" '{type:"assistant",message:{content:[{type:"text",text:$t}]}}'; }
+out=$(clarity_rows busy "$PILOT_ROW
+$START_ROWS
+$(say $'Проверка идёт.\n\nДальше: вы: ответить на вопрос.')")
+check "a line for the pilot during a running task becomes a remark, no return" \
+  "$(grep -q 'пока твоя фоновая задача ещё шла (начало номера: abc1111). Прошлый ответ не переписывай' "$TMP/busy/proj/.claude/state/next-turn-remarks-busy" 2>/dev/null && [[ "$out" != *'"block"'* ]] && echo yes || echo no)" "$out"
+out=$(clarity_rows same "$PILOT_ROW
+$(say 'Проверка прошла. Ваш шаг прежний.')")
+check "the same-step reminder becomes a remark, no return" \
+  "$(grep -q 'пилот просил так не писать' "$TMP/same/proj/.claude/state/next-turn-remarks-same" 2>/dev/null && [[ "$out" != *'"block"'* ]] && echo yes || echo no)" "$out"
 
 # --- 2. delivery by the UserPromptSubmit hook ---
 PROJ="$TMP/inject/proj"

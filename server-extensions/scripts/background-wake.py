@@ -215,6 +215,22 @@ def codex_registration(codex, session_id, task_id, timeout, log_path):
         yield
 
 
+def completion_note(task_id, status):
+    # This turn is read-only and nothing wakes Codex after it, so unfinished work that no
+    # other task will continue must be handed to the pilot, not left silent.
+    return (
+        f"Диспетчер IWE завершил задачу {task_id}. Итог: {status}. "
+        "Это служебное сообщение, пилот ничего не писал. Инструменты не вызывай. "
+        "Выбери первый подходящий случай. "
+        "1) Ты ждёшь ответа пилота или по поручению ещё идёт другая задача диспетчера: "
+        "итог не пересказывай, ответь только «Принято.»; исключение: ошибка в сказанном раньше или срочный риск, о них одна фраза. "
+        "2) Работа не закончена, продолжить её можешь только ты: одна фраза об итоге и строка "
+        "«Дальше: вы: написать «продолжай», после этого я <следующий шаг>.» "
+        "3) Поручение закончено: один общий итог и строка "
+        f"«Дальше: вы: решить, что дальше: задача {task_id} завершена.»"
+    )
+
+
 def dispatch_codex(args, task_id, log_path):
     with subprocess.Popen(["codex", "app-server", "--stdio"], cwd=args.cwd, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
@@ -226,13 +242,7 @@ def dispatch_codex(args, task_id, log_path):
             emit("finished", task=task_id, status=status, log=str(log_path))
             # Do not retry an uncertain RPC: Codex may have accepted it before disconnecting.
             try:
-                done = codex.deliver(args.session, (
-                    f"Диспетчер IWE завершил задачу {task_id}. Итог: {status}. "
-                    "Сообщи участнику итог только этой задачи. "
-                    "Если пилот уже видел строку «Дальше: вы: …» и его шаг прежний, не повторяй её, добавь «Ваш шаг прежний». "
-                    f"Иначе закончи одной строкой «Дальше: вы: решить, что дальше: задача {task_id} завершена.» "
-                    "Инструменты не вызывай."
-                ))
+                done = codex.deliver(args.session, completion_note(task_id, status))
             except (DispatchError, OSError):
                 emit("delivery_unconfirmed", task=task_id, session=args.session, log=str(log_path))
                 raise

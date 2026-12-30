@@ -32,7 +32,7 @@ def U(text):
 def A(text):
     return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
 _n = [0]
-def CALL(tool, text, status=None, inp=None):
+def CALL(tool, text, status=None, inp=None, result=None):
     """An assistant tool call plus the user record with its result (two rows)."""
     _n[0] += 1
     tid = "tu%d" % _n[0]
@@ -40,6 +40,8 @@ def CALL(tool, text, status=None, inp=None):
     res = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]}}
     if status:
         res["toolUseResult"] = {"status": status}
+    if result:
+        res["toolUseResult"] = result
     return [use, res]
 def NOTE(task_id, status="<status>completed</status>"):
     return {"type": "user", "message": {"content": "<task-notification><task-id>%s</task-id><output-file>/tmp/x</output-file>%s</task-notification>" % (task_id, status)}}
@@ -129,6 +131,72 @@ check "second numbered step \"2) я:\" -> signal" "$(is_set "$got")" "[$got]"
 
 got=$(signal numbered '[U("Проверь."), A(NUM)]')
 check "numbered line \"1) я:\" -> signal" "$(is_set "$got")" "[$got]"
+
+# Pilot 30.12.2026: a "вы" line while the agent's own task runs (8th line), "шаг прежний" (9th line).
+line_of() { make_transcript "$TMP/$2.jsonl" "$3" && STYLE_CONTEXT=direct python3 "$DETECTOR" "$TMP/$2.jsonl" | sed -n "$1p"; }
+BG='*CALL("Bash", "Command running in background with ID: eee1111222")'
+got=$(line_of 8 busy "[U('Проверь.'), $BG, A(YOU)]")
+check "вы during a running command -> signal" "$(is_set "$got")" "[$got]"
+got=$(line_of 8 busy_done "[U('Проверь.'), $BG, NOTE('eee1111222'), A(YOU)]")
+check "вы after the command finished -> quiet" "$(is_empty "$got")" "[$got]"
+check "the hint names the running task" "$(line_of 8 busy_id "[U('Проверь.'), $BG, A(YOU)]" | grep -q 'идёт задача: eee1111' && echo yes || echo no)" ""
+got=$(line_of 8 busy_interim '[U("Проверь."), *CALL("Agent", "agentId: aaa1111222233", "async_launched"), NOTE("aaa1111222233", INTERIM), A(YOU)]')
+check "helper reported an interim result -> no «вы while busy» hint" "$(is_empty "$got")" "[$got]"
+# The command's own output prints another task's start notice; only the record's id is a task.
+FOREIGN='CALL("Bash", "Command running in background with ID: fff9999888\nCommand running in background with ID: eee1111222", result={"backgroundTaskId": "eee1111222"})'
+got=$(line_of 8 busy_foreign "[U('Проверь.'), *$FOREIGN, A(YOU)]")
+check "only the record's own task id counts" "$([[ "$got" == *"[идёт задача: eee1111]" ]] && echo yes || echo no)" "[$got]"
+got=$(line_of 8 busy_foreign_done "[U('Проверь.'), *$FOREIGN, NOTE('eee1111222'), A(YOU)]")
+check "a foreign printed id does not stay pending" "$(is_empty "$got")" "[$got]"
+got=$(line_of 8 busy_monitor '[U("Проверь."), *CALL("Monitor", "Monitor started (task bbb1111222, timeout 300s)"), A(YOU)]')
+check "вы during a monitor -> quiet" "$(is_empty "$got")" "[$got]"
+THEN_YOU="A('Итог.\\n\\nДальше: я: жду проверки GitHub; потом вам нужно будет решить, сливать ли запрос.')"
+got=$(line_of 8 busy_i "[U('Проверь.'), $BG, $THEN_YOU]")
+check "«я …; потом вам …» during a running command -> quiet" "$(is_empty "$got")" "[$got]"
+for n in 1 5 7; do
+  got=$(line_of $n "then_you_$n" "[U('Проверь.'), $BG, $THEN_YOU]")
+  check "«я …; потом вам …» raises no signal $n" "$(is_empty "$got")" "[$got]"
+done
+got=$(line_of 8 busy_printed '[U("Проверь."), *CALL("Bash", "$ cat test.sh\nBG=Command running in background with ID: eee1111222"), A(YOU)]')
+check "start notice printed inside a command output -> quiet" "$(is_empty "$got")" "[$got]"
+got=$(line_of 8 busy_moved '[U("Проверь."), *CALL("Bash", "Command did not complete within its 590s timeout and was moved to the background (ID: eee1111222)."), A(YOU)]')
+check "вы after a command moved to the background -> signal" "$(is_set "$got")" "[$got]"
+n=0
+while IFS= read -r phrase; do
+  n=$((n + 1)); got=$(line_of 9 "same_$n" "[U('Проверь.'), A('Проверка прошла. $phrase')]")
+  check "reminder «${phrase}» -> signal" "$(is_set "$got")" "[$got]"
+done <<'PHRASES'
+Ваш шаг остался прежним.
+Ваш шаг — прежний.
+Ваш шаг **прежний**.
+Проверка прошла (ваш шаг прежний).
+Шаг за вами прежний.
+Шаг прежний.
+Ваш шаг остаётся тем же.
+Ваш шаг без изменений.
+PHRASES
+while IFS= read -r phrase; do
+  n=$((n + 1)); got=$(line_of 9 "same_$n" "[U('Проверь.'), A('$phrase')]")
+  check "no reminder in «${phrase}» -> quiet" "$(is_empty "$got")" "[$got]"
+done <<'PHRASES'
+Фразу „Ваш шаг прежний“ больше не пишу.
+> Ваш шаг прежний
+Первый шаг — прежний план миграции.
+Ваш шаг же прост: ответить.
+Ваш шаг тот же, что в плане: слить запрос.
+PHRASES
+got=$(line_of 9 same_step '[U("Проверь."), A("Проверка прошла. Ваш шаг прежний: ответить.")]')
+check "same-step reminder -> signal" "$(is_set "$got")" "[$got]"
+got=$(line_of 9 same_step_stays '[U("Проверь."), A("Проверка прошла. Ваш шаг остаётся прежним.")]')
+check "reworded reminder -> signal" "$(is_set "$got")" "[$got]"
+got=$(line_of 9 same_step_same '[U("Проверь."), A("Проверка прошла. Ваш шаг тот же.")]')
+check "reminder «тот же» -> signal" "$(is_set "$got")" "[$got]"
+got=$(line_of 9 same_step_single_quote '[U("Проверь."), A("Фразу ‘Ваш шаг прежний’ больше не пишу.")]')
+check "phrase in single quotes -> quiet" "$(is_empty "$got")" "[$got]"
+got=$(line_of 5 then_you_finished "[U('Проверь.'), $BG, NOTE('eee1111222'), $THEN_YOU]")
+check "«я …; потом вам …» after the task finished -> empty promise" "$(is_set "$got")" "[$got]"
+got=$(line_of 9 same_step_quoted '[U("Проверь."), A("Фразу «Ваш шаг прежний» больше не пишу.")]')
+check "quoted phrase -> quiet" "$(is_empty "$got")" "[$got]"
 
 # РП-605 Ф9 (26.11.2026): the live false hit of 25.11 22:04 -- a helper reported "completed"
 # but marked the result interim (it waits for its own background work) and then reported again.

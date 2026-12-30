@@ -32,7 +32,7 @@ A12_MARKER = "**A12 (БЛОКИРУЮЩЕЕ, все агенты, любая с�
 CORE_CLAUSES = {
     "one line per turn": "ответ пилоту заканчивай одной строкой",
     "line format": "«Дальше: вы: …» или «Дальше: я: …»",
-    "no repeat of a shown line": "строку не повторяй: сообщи результат и добавь «Ваш шаг прежний»",
+    "wait silently after a line for the pilot": "После «вы» молча жди ответа",
     "pointer names the register list": "(полный текст — пак, регистр 6)",
 }
 PACK_FILE = "PACK-digital-platform/pack/digital-platform/02-domain-entities/communication-style-base.md"

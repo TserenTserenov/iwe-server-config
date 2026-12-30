@@ -638,7 +638,7 @@ fi
 # Наличие и непустота строки «Дальше:» (A12, пак правило 6) — не её ясность
 # (двусмысленность проверяется выборочным чтением, не лексиконом; сигнал
 # «нет обращения к пилоту» снят в Ф6, 23.10.2026) и не истинность (РП-603).
-# Warn-only, в BLOCKABLE не входят: a12-next-block.py печатает ровно семь
+# Warn-only, в BLOCKABLE не входят: a12-next-block.py печатает ровно девять
 # строк (пусто = нет сигнала), не ломает ход при сбое. Третья строка —
 # A12_NEXT_UNNAMED_LAUNCHER: «следующая сессия ...» без названного запускающего
 # (РП-605 Ф6, 30.10.2026, разрешение пилота). Четвёртая — A12_NEXT_PLACE_THIS_CHAT:
@@ -648,7 +648,7 @@ fi
 A12_NEXT_FAILED=
 A12_NEXT_RESULT=$(python3 "$(dirname "${BASH_SOURCE[0]}")/a12-next-block.py" \
   "$TRANSCRIPT_PATH" "$AGENT" "$SESSION_ID" "${STYLE_KIMI_JOURNAL:-}" 2>/dev/null) \
-  || { A12_NEXT_FAILED=1; A12_NEXT_RESULT=$(printf '\n\n\n\n\n\n\n'); }
+  || { A12_NEXT_FAILED=1; A12_NEXT_RESULT=$(printf '\n\n\n\n\n\n\n\n\n'); }
 A12_NEXT_MISSING_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '1p')
 A12_NEXT_EMPTY_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '2p')
 A12_NEXT_UNNAMED_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '3p')
@@ -658,6 +658,13 @@ A12_NEXT_NO_WAKE_KIND=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '6p')
 # Seventh signal (РП-605, rule 6 of 12.12.2026, pilot's word): the line starts with neither «вы» nor «я».
 A12_NEXT_NO_WHO_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '7p')
 [ -n "$A12_NEXT_NO_WHO_LINE" ] && echo "$TIMESTAMP | $AGENT | A12_NEXT_NO_WHO | next-line-not-vy-or-ya | $(redact "$A12_NEXT_NO_WHO_LINE")" >> "$LOG_FILE" 2>/dev/null || true
+# Eighth and ninth signals (РП-605, pilot's word 30.12.2026): a "вы" line while the agent's own task
+# still runs, and the phrase «шаг прежний» in the reply. Journal plus a next-turn remark, no return:
+# a return would itself make a second message.
+A12_NEXT_YOU_BUSY_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '8p')
+A12_SAME_STEP_LINE=$(printf '%s\n' "$A12_NEXT_RESULT" | sed -n '9p')
+[ -n "$A12_NEXT_YOU_BUSY_LINE" ] && echo "$TIMESTAMP | $AGENT | A12_NEXT_YOU_WHILE_BUSY | pilot-asked-while-task-runs | $(redact "$A12_NEXT_YOU_BUSY_LINE")" >> "$LOG_FILE" 2>/dev/null || true
+[ -n "$A12_SAME_STEP_LINE" ] && echo "$TIMESTAMP | $AGENT | A12_SAME_STEP_PHRASE | same-step-reminder | $(redact "$A12_SAME_STEP_LINE")" >> "$LOG_FILE" 2>/dev/null || true
 # Fifth signal (РП-605 Ф7, 24.11.2026, pilot permission): "Дальше: я ..." with no unfinished
 # background task and no alarm in the transcript. Always logged; not in BLOCKABLE. Since
 # РП-605 Ф9 (26.11.2026, pilot "делайте все") it also reaches the agent, see the block below.
@@ -678,7 +685,7 @@ A12_RETURN_PENDING=0
 A12_AGENT_RETURN=""
 A12_RETURN_NEXT_NOTE="Если пилот уже видел строку «Дальше:» и следующий шаг тот же, уточни действие обычным предложением без префикса «Дальше:». Ошибка в формулировке сама по себе не меняет следующий шаг. Новая строка «Дальше:» нужна, если прежнюю строку пилот ещё не видел или если изменился следующий шаг."
 A12_MISSING_REMARK_PENDING=0
-A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Ответ пилоту заканчивается одной строкой «Дальше:» (не повторяй её, только если пилот после показанной строки не писал и его шаг тот же: тогда «Ваш шаг прежний»), и сразу после неё стоит, чей ход: «вы: <действие>, после этого я <что сделаю>» (выполненная работа: «вы: решить, что дальше: <что> выполнено; я предлагаю <шаг>») или «я: …» только при запущенной задаче. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
+A12_MISSING_REMARK="Прошлый ответ пилоту закончился без строки «Дальше:». Ответ пилоту заканчивается одной строкой «Дальше:» (не повторяй её, только если пилот после показанной строки не писал и его шаг тот же), и сразу после неё стоит, чей ход: «вы: <действие>, после этого я <что сделаю>» (выполненная работа: «вы: решить, что дальше: <что> выполнено; я предлагаю <шаг>») или «я: …» только при запущенной задаче. Прошлый ответ не повторяй, пилоту об этом замечании не пиши."
 # Every exit that does not send the answer back for a rewrite goes through here, so the
 # missing-line remark is stored only when nobody already asked this turn to add the line
 # (WP-592 F6 review: a block text that asks for «Дальше:» plus this remark nagged twice).
@@ -756,6 +763,13 @@ if [ "${STYLE_CONTEXT:-}" != "peer" ]; then
   fi
   if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_THIS_CHAT_LINE" ]; then
     next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» назвала шаг «здесь» или «в этом чате». Пиши место, только если это не этот чат. Если сессия уже закрыта, из неё ничего не публикуется: доступное сделай до закрытия, а то, что осталось, называй как «вы, в новой беседе по РП-N: сказать …». Пилоту об этом не пиши." || true
+  fi
+  if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_YOU_BUSY_LINE" ]; then
+    A12_BUSY_IDS="${A12_NEXT_YOU_BUSY_LINE##*\[идёт задача: }"
+    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "Прошлая строка «Дальше:» обратилась к пилоту («вы»), пока твоя фоновая задача ещё шла (начало номера: ${A12_BUSY_IDS%]}). Прошлый ответ не переписывай; в следующем пиши «я: <что делаю>; потом вам нужно будет <действие>», а «вы» ставь, когда всё закончено. Если задача к поручению не относится (например, постоянно работающий сервер), не обращай внимания. Пилоту об этом не пиши." || true
+  fi
+  if [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_SAME_STEP_LINE" ]; then
+    next_turn_remark_add "$COUNT_DIR" "$SESSION_ID" "В прошлом ответе было напоминание «шаг прежний»: пилот просил так не писать. Ждёшь его ответа: молчи. Пилоту об этом не пиши." || true
   fi
   # WP-592 F6: a missing "Дальше:" line was journal-only for every agent; stored at exit.
   [ "$A12_REMARKS_ON" = 1 ] && [ -n "$A12_NEXT_MISSING_LINE" ] && A12_MISSING_REMARK_PENDING=1

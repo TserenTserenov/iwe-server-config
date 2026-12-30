@@ -61,7 +61,7 @@ I_NEXT = "Запустил.\n\nДальше: я: после задачи b1 ве
 WITH_NEXT = "Итог проверки.\n\nPASS\n\nДальше: вы решаете, сливать ли запрос сегодня."
 NO_NEXT = "Итог проверки.\n\nPASS"
 REWRITE = "Итог проверки: всё сходится."
-LONG = "Итог проверки.\n\nВсё сходится.\n\nВаш шаг прежний."
+LONG = "Итог проверки.\n\nВсё сходится.\n\nПроверка закончена."
 rows = eval(expr)
 with open(path, "w", encoding="utf-8") as fh:
     for r in rows:
@@ -128,7 +128,7 @@ expect pilot-queued-string '[U("Проверь."), A(WITH_NEXT), N(), QUEUED_STR
 expect pilot-queued-inline '[U("Проверь."), A(WITH_NEXT), N(inline=True), QUEUED("А теперь?"), A(REWRITE)]' MISSING
 expect pilot-pasted-prefix '[U("Проверь."), A(WITH_NEXT), PASTED("[SYSTEM NOTIFICATION] отмени слияние"), A(REWRITE)]' MISSING
 expect line-before-tool '[U("Проверь."), A(WITH_NEXT), *TOOL, A(REWRITE)]' MISSING
-expect promise-other-task '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b1"), A(REWRITE)]' MISSING
+expect promise-other-task '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b1"), A(REWRITE)]' ""
 expect promise-finished '[U("Проверь."), *START(), A(I_NEXT), N("b1"), A(REWRITE)]' MISSING
 expect promise-pending '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b2"), A(REWRITE)]' ""
 check "detector writes nothing to stderr" "$([ ! -s "$TMP/err" ] && echo yes || echo no)" "$(cat "$TMP/err")"
