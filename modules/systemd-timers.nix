@@ -2697,6 +2697,8 @@ in
       serviceConfig = commonServiceConfig // {
         ExecStart        = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/better-stack-relay.py";
         WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
+        # BETTERSTACK_API_TOKEN is in the second file, the one iwe-day-open reads.
+        EnvironmentFile  = [ "/etc/iwe/env" "-/home/tseren/.config/iwe-governance.env" ];
         TimeoutSec       = 300;
         SuccessExitStatus = "1";
       };
