@@ -131,6 +131,24 @@ expect line-before-tool '[U("Проверь."), A(WITH_NEXT), *TOOL, A(REWRITE)]
 expect promise-other-task '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b1"), A(REWRITE)]' ""
 expect promise-finished '[U("Проверь."), *START(), A(I_NEXT), N("b1"), A(REWRITE)]' MISSING
 expect promise-pending '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b2"), A(REWRITE)]' ""
+# (3c) one-word replies to a notification (WP-605, 30.12.2026)
+word() { # $1 name, $2 rows, $3 expected tenth output line
+  make_transcript "$TMP/$1.jsonl" "$2"
+  got=$(STYLE_CONTEXT=direct python3 "$DETECTOR" "$TMP/$1.jsonl" 2>>"$TMP/err" | sed -n '10p')
+  check "$1 -> [${3}]" "$([ "$got" = "$3" ] && echo yes || echo no)" "[$got]"
+}
+word word-waiting-pilot '[U("Проверь."), A(WITH_NEXT), N(), A("Жду вашего ответа.")]' "AGREED"
+word word-working '[U("Проверь."), *START("b1"), *START("b2"), A(I_NEXT), N("b2"), A("Работаю.")]' "AGREED"
+word word-working-nothing-runs '[U("Проверь."), *START(), A(I_NEXT), N("b1"), A("Работаю.")]' "AGREED"
+word word-empty '[U("Проверь."), A(WITH_NEXT), N(), A("Принято.")]' "EMPTY"
+word word-empty-after-tool '[U("Проверь."), A(WITH_NEXT), N(), A("Ставлю повтор."), *TOOL, A("**ок**")]' "EMPTY"
+word word-in-chain '[U("Проверь."), A(WITH_NEXT), N("b1"), A("Жду вашего ответа."), N("b2"), A("Жду вашего ответа.")]' "AGREED"
+word word-to-pilot '[U("Проверь."), A(WITH_NEXT), U("Спасибо"), A("Принято.")]' ""
+word word-inside-sentence '[U("Проверь."), A(WITH_NEXT), N(), A("Работаю над вторым запросом.")]' ""
+SKILL='{"type": "user", "isMeta": True, "message": {"content": "Base directory for this skill: /x"}}'
+word word-after-skill "[U('Запомни.'), $SKILL, A('Принято.')]" ""
+word word-after-reminder '[U("Спасибо"), U("<system-reminder>x</system-reminder>"), A("Ок")]' ""
+
 check "detector writes nothing to stderr" "$([ ! -s "$TMP/err" ] && echo yes || echo no)" "$(cat "$TMP/err")"
 
 # (4b) a crashed detector must not read as "line shown": use a copy of the hook dir
@@ -152,6 +170,19 @@ mkdir -p "$TMP/active2/home" "$TMP/active2/proj"
 out=$(printf '{"transcript_path":"%s","session_id":"active2","stop_hook_active":true}' "$TMP/active/t.jsonl" \
   | env HOME="$TMP/active2/home" CLAUDE_PROJECT_DIR="$TMP/active2/proj" STYLE_ENFORCE_BLOCK=1 IWE_STYLE_DEFER_REMARK=0 bash "$HOOK" 2>/dev/null)
 check "stop_hook_active=true does not block" "$([[ "$out" != *block* ]] && echo yes || echo no)" "$out"
+
+# (6) an empty word becomes a hidden remark, never a second message
+WAIT_ROWS='[U("Проверь."), A(WITH_NEXT), N(), A("Принято.")]'
+remark_file() { echo "$TMP/$1/proj/.claude/state/next-turn-remarks-$1"; }
+out=$(run_hook empty-word "$WAIT_ROWS" IWE_STYLE_DEFER_REMARK=1)
+check "an empty word is not sent back" "$([[ "$out" != *block* ]] && echo yes || echo no)" "$out"
+check "an empty word becomes a remark for the next turn" \
+  "$(grep -q 'непонятного пилоту' "$(remark_file empty-word)" 2>/dev/null && echo yes || echo no)" "no remark"
+check "an empty word is logged with the word itself" \
+  "$(grep -rqs 'A12_NOTIFIED_EMPTY.*Принято' "$TMP/empty-word" && echo yes || echo no)" "no log line"
+out=$(run_hook agreed-word '[U("Проверь."), A(WITH_NEXT), N(), A("Жду вашего ответа.")]' IWE_STYLE_DEFER_REMARK=1)
+check "an agreed phrase passes without a return or a remark" \
+  "$([[ "$out" != *block* && ! -e "$(remark_file agreed-word)" ]] && echo yes || echo no)" "$out"
 
 echo "a12-next-after-block: pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

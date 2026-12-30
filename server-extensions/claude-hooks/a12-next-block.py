@@ -182,6 +182,38 @@ def line_still_valid(rows):
     return False
 
 
+# A12_NOTIFIED (РП-605 Ф13, 30.12.2026, pilot's decision): a turn opened by a background-task
+# notification that cannot end silently ends with "Работаю." while work goes on or "Жду вашего
+# ответа." after a "вы" line. Any other bare word tells the pilot nothing.
+# Whole reply only, explicit lists, extend them from real misses.
+AGREED_WORD_RE = re.compile(r"[*_\s]*(?:работаю|жду вашего ответа)[\s.!…*_]*", re.IGNORECASE)
+EMPTY_WORD_RE = re.compile(
+    r"[*_\s]*(?:принято|ок|окей|понял|поняла|понятно|ясно|жду|продолжаю)[\s.!…*_]*", re.IGNORECASE
+)
+
+
+# Other service records (a skill's text, a system reminder) also arrive inside the pilot's own turn.
+WAKE_UP_PREFIXES = ("<task-notification", "[system notification", "<agent-message", "another claude session sent")
+
+
+def notified_word(rows):
+    """What the whole reply to a background-task notification is: "AGREED" for one of the two
+    agreed phrases, "EMPTY" for another bare word, "" for anything else."""
+    episodes = _repeat.episodes(rows)
+    if not episodes or episodes[-1]["detail"] != "notification":
+        return ""
+    opener = rows[episodes[-1]["row"]]
+    opener_text = _repeat._queued_prompt(opener) or "\n".join(_a12._text_blocks(opener))
+    if not opener_text.lstrip().lower().startswith(WAKE_UP_PREFIXES):
+        return ""
+    reply = _repeat.final_reply(episodes[-1])
+    if reply is None:
+        return ""
+    if AGREED_WORD_RE.fullmatch(reply):
+        return "AGREED"
+    return "EMPTY" if EMPTY_WORD_RE.fullmatch(reply) else ""
+
+
 # A12_NEXT_I_NO_WAKE (РП-605 Ф7, 24.11.2026, решение пилота, journal mode first):
 # "Дальше: я ..." promises the agent's own step, but nothing in the transcript will
 # wake the agent: no background task started and not yet finished, no alarm. Measured
@@ -447,3 +479,5 @@ if __name__ == "__main__":
     print(no_who or "")  # seventh line: the line when it starts with neither "вы" nor "я"
     print(you_busy or "")  # eighth line: "вы" while a background task runs
     print(same_step or "")  # ninth line: the «шаг прежний» reminder
+    word_rows = [] if os.environ.get("STYLE_CONTEXT") == "peer" else list(_a12._rows(sys.argv[1]))
+    print(notified_word(word_rows))  # tenth line: "AGREED" / "EMPTY" / empty

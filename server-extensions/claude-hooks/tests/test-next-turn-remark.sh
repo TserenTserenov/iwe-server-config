@@ -73,7 +73,7 @@ inject_note() { # $1 prompt
 }
 got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>')
 check "notification turn gets the note and no style part" \
-  "$([[ "$got" == *"если ты ждёшь ответа пилота, молчи. Промежуточный результат ему не сообщай"* && "$got" == *"Главное правило стиля"* && "$got" != *"стиль IWE: часть"* ]] && echo yes || echo no)" "$got"
+  "$([[ "$got" == *"напиши только «Работаю.»"*"прежнюю строку «Дальше:» не пиши"* && "$got" == *"Главное правило стиля"* && "$got" != *"стиль IWE: часть"* ]] && echo yes || echo no)" "$got"
 got=$(inject_note $'<task-notification>\n<task-id>b1</task-id>\n</task-notification>\nпочему ты повторил строку?')
 check "pilot's words after a pasted notification get no note" \
   "$([[ -n "$got" && "$got" != *"Этот ход начал не пилот"* ]] && echo yes || echo no)" "$got"

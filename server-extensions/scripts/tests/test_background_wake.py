@@ -178,7 +178,7 @@ time.sleep(20)
     def test_completion_note_never_leaves_unfinished_work_silent(self):
         note = dispatcher.completion_note(TASK, "успех")
         waiting, unfinished, finished = note.split("1) ")[1].replace("3) ", "2) ").split("2) ")
-        self.assertIn("«Принято.»", waiting)
+        self.assertIn("только «Жду вашего ответа.», если ждёшь пилота, иначе только «Работаю.»", waiting)
         self.assertIn("ошибка в сказанном раньше или срочный риск", waiting)
         self.assertIn("Дальше: вы: написать «продолжай»", unfinished)
         self.assertNotIn("Принято", unfinished)
