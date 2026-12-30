@@ -139,7 +139,7 @@ write_semaphore() {  # <path> <claimed OIDs...>
 SEM1="$TEST_ROOT/t1.open"
 write_semaphore "$SEM1" "$SOURCE" "$OVERSIZED" "$GOOD"
 set +e
-out=$(_commit_claim_supersession_has_publish_proof "$REPO" "$SOURCE" "$OVERSIZED" "$SEM1" repo 2>&1)
+out=$(_commit_claim_supersession_has_publish_proof "$REPO" "$SOURCE" "$OVERSIZED" "$SEM1" repo refs/remotes/origin/main 2>&1)
 rc=$?
 set -e
 [ "$rc" -eq 0 ] || fail_test "T1: large-file rebased successor refused (rc=$rc): $out"
@@ -157,7 +157,7 @@ BAD=$(commit_big "lossy successor")
 SEM2="$TEST_ROOT/t2.open"
 write_semaphore "$SEM2" "$SOURCE" "$BAD"
 set +e
-out=$(_commit_claim_supersession_has_publish_proof "$REPO" "$SOURCE" "$BAD" "$SEM2" repo 2>&1)
+out=$(_commit_claim_supersession_has_publish_proof "$REPO" "$SOURCE" "$BAD" "$SEM2" repo refs/remotes/origin/main 2>&1)
 rc=$?
 set -e
 [ "$rc" -eq 1 ] || fail_test "T2: lossy successor was not refused (rc=$rc): $out"
@@ -226,7 +226,7 @@ REBASE_GOOD=$(git -C "$REBASE_REPO" rev-parse HEAD)
 REBASE_SEM="$TEST_ROOT/rebase-good.open"
 write_semaphore "$REBASE_SEM" "$REBASE_SOURCE" "$REBASE_GOOD"
 out=$(_commit_claim_supersession_has_publish_proof "$REBASE_REPO" "$REBASE_SOURCE" \
-  "$REBASE_GOOD" "$REBASE_SEM" repo 2>&1) \
+  "$REBASE_GOOD" "$REBASE_SEM" repo refs/remotes/origin/main 2>&1) \
   || fail_test "T4: exact rebased replacement refused: $out"
 grep -qF "claimed changes preserved in OID-published claim: repo $REBASE_SOURCE -> $REBASE_GOOD" <<< "$out" \
   || fail_test "T4: expected exact successor message, got: $out"
@@ -248,7 +248,7 @@ REBASE_BAD_SEM="$TEST_ROOT/rebase-bad.open"
 write_semaphore "$REBASE_BAD_SEM" "$REBASE_SOURCE" "$REBASE_BAD"
 set +e
 out=$(_commit_claim_supersession_has_publish_proof "$REBASE_REPO" "$REBASE_SOURCE" \
-  "$REBASE_BAD" "$REBASE_BAD_SEM" repo 2>&1)
+  "$REBASE_BAD" "$REBASE_BAD_SEM" repo refs/remotes/origin/main 2>&1)
 rc=$?
 set -e
 [ "$rc" -eq 1 ] || fail_test "T5: changed session row was accepted (rc=$rc): $out"
@@ -275,7 +275,7 @@ done
 check_multi_proof() {  # <label> <semaphore> <remote> <expected rc> <expected diagnostic>
   local result result_rc=0
   result=$(_commit_claim_supersession_has_publish_proof "$REBASE_REPO" "$REBASE_SOURCE" \
-    "$3" "$2" repo 2>&1) || result_rc=$?
+    "$3" "$2" repo refs/remotes/origin/main 2>&1) || result_rc=$?
   [ "$result_rc" -eq "$4" ] || fail_test "$1: unexpected rc $result_rc: $result"
   grep -qF "$5" <<< "$result" || fail_test "$1: unexpected proof outcome: $result"
   echo "PASS $1"
@@ -328,7 +328,7 @@ extract_fn _commit_automerge_has_publish_proof > "$TEST_ROOT/history.sh"
 source "$TEST_ROOT/history.sh"
 git -C "$REBASE_REPO" update-ref refs/remotes/origin/main "$MULTI_REMOTE"
 out=$(_commit_automerge_has_publish_proof "$REBASE_REPO" "$REBASE_GOOD" \
-  "$MULTI_REMOTE" "$MULTI_SEM" repo 2>&1) \
+  "$MULTI_REMOTE" "$MULTI_SEM" repo refs/remotes/origin/main 2>&1) \
   || fail_test "T15: 40-claim historical replay refused: $out"
 grep -qF "exact historical replay: repo $REBASE_GOOD -> $REBASE_GOOD" <<< "$out" \
   || fail_test "T15: expected exact historical replay, got: $out"
@@ -336,7 +336,7 @@ echo "PASS T15: historical replay with 40 claims"
 
 for scenario in boundary malformed foreign-successor oversized; do
   if out=$(_commit_automerge_has_publish_proof "$REBASE_REPO" "$REBASE_GOOD" \
-      "$MULTI_REMOTE" "$TEST_ROOT/$scenario.open" repo 2>&1); then
+      "$MULTI_REMOTE" "$TEST_ROOT/$scenario.open" repo refs/remotes/origin/main 2>&1); then
     fail_test "T16: historical replay accepted $scenario"
   fi
 done

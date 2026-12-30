@@ -9384,7 +9384,7 @@ _manual_abandon_cleanup_has_publish_proof() {  # <worktree> <attested source hea
   fi
 }
 
-_commit_claim_supersession_has_publish_proof() {  # <repo> <source> <remote OID> <semaphore> <repo name>
+_commit_claim_supersession_has_publish_proof() {  # <repo> <source> <remote OID> <semaphore> <repo name> <default branch ref>
   # Prove preservation in an OID-published successor claimed directly or bound
   # by a reconstructed publication receipt. Neither a declaration of
   # supersession nor patch-id/receipt transitivity is sufficient.
@@ -9404,7 +9404,7 @@ import sys
 import tempfile
 import time
 
-repo, source, remote, semaphore, repo_name, receipt_module = sys.argv[1:]
+repo, source, remote, semaphore, repo_name, default_ref, receipt_module = sys.argv[1:]
 deadline = time.monotonic() + 40
 # Anti-DoS proof budget, identical in every heredoc that diffs blobs (drift is
 # checked by scripts/tests/session-guard-supersession-large-blob-smoke.sh).
@@ -9705,7 +9705,7 @@ try:
                 if time.monotonic() >= deadline:
                     raise ValueError("proof deadline exceeded")
                 if (candidate in receipt_candidates and git(repo, "rev-parse", "--verify",
-                        "refs/remotes/origin/main^{commit}").stdout.strip().decode("ascii") != remote):
+                        default_ref + "^{commit}").stdout.strip().decode("ascii") != remote):
                     raise ValueError("remote changed during receipt supersession proof")
                 if Path(semaphore).read_bytes() != snapshot:
                     raise ValueError("claim snapshot changed during proof")
@@ -10222,7 +10222,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.Sub
 PY
 }
 
-_claimed_source_chain_has_publish_proof() {  # <repo> <source> <fresh main OID> <exact semaphore> <repo name>
+_claimed_source_chain_has_publish_proof() {  # <repo> <source> <fresh main OID> <exact semaphore> <repo name> <default branch ref>
   # Explicitly claimed report corrections may supersede an earlier packet.
   # Every commit, including intermediate edits, must already be frozen; this
   # is not a lifecycle heuristic or permission to search arbitrary peer history.
@@ -10236,7 +10236,7 @@ import subprocess
 import sys
 import time
 
-repo, source, remote, semaphore, repo_name = sys.argv[1:]
+repo, source, remote, semaphore, repo_name, default_ref = sys.argv[1:]
 deadline = time.monotonic() + 12
 env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -10352,7 +10352,7 @@ try:
                     or ".." in PurePosixPath(path).parts or re.search(r"[\x00\r\n*?\[]", path)):
                 raise ValueError("unsafe registered path")
             scope.add(path.encode())
-    if git("rev-parse", "refs/remotes/origin/main").stdout.strip().decode() != remote:
+    if git("rev-parse", default_ref).stdout.strip().decode() != remote:
         raise ValueError("remote snapshot changed")
     head = git("rev-parse", "HEAD").stdout
     publications = [claim for claim in sorted(claims)
@@ -10387,7 +10387,7 @@ try:
     if not accepted:
         raise ValueError("no exact published frozen source chain")
     if (Path(semaphore).read_bytes() != snapshot or git("rev-parse", "HEAD").stdout != head
-            or git("rev-parse", "refs/remotes/origin/main").stdout.strip().decode() != remote
+            or git("rev-parse", default_ref).stdout.strip().decode() != remote
             or not current_files_match(revision, relevant)):
         raise ValueError("proof inputs changed")
     print("Session CLOSE: frozen source chain published exactly: " + source + " -> " + revision,
@@ -10398,7 +10398,7 @@ except (ValueError, TypeError, KeyError, OSError, UnicodeError, subprocess.Subpr
 PY
 }
 
-_commit_automerge_has_publish_proof() {  # <repo> <source> <fresh remote OID> <semaphore> <repo name>
+_commit_automerge_has_publish_proof() {  # <repo> <source> <fresh remote OID> <semaphore> <repo name> <default branch ref>
   # Reproduce a historical cherry-pick exactly. An OID-published single-parent
   # commit must equal the whole clean merge tree of its parent with source,
   # using source's immediate parent as the explicit cherry-pick base.
@@ -10415,7 +10415,7 @@ import sys
 import tempfile
 import time
 
-repo, source, remote, semaphore, repo_name = sys.argv[1:]
+repo, source, remote, semaphore, repo_name, default_ref = sys.argv[1:]
 deadline = time.monotonic() + 40
 env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -10453,7 +10453,7 @@ try:
             or not any(claim[1] == source for claim in repo_claims)):
         raise ValueError("source is not an exact frozen claim")
     head = git(repo, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
-    if git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").stdout.strip().decode() != remote:
+    if git(repo, "rev-parse", "--verify", default_ref + "^{commit}").stdout.strip().decode() != remote:
         raise ValueError("remote snapshot changed")
     common = git(repo, "rev-parse", "--git-common-dir").stdout.strip().decode()
     objects = (Path(repo) / common / "objects").resolve()
@@ -10495,7 +10495,7 @@ try:
                 continue
             if (Path(semaphore).read_bytes() != snapshot
                     or git(repo, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip() != head
-                    or git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").stdout.strip().decode() != remote):
+                    or git(repo, "rev-parse", "--verify", default_ref + "^{commit}").stdout.strip().decode() != remote):
                 raise ValueError("proof snapshot changed")
             print("Session CLOSE: exact historical replay: " + repo_name + " " + source
                   + " -> " + published, file=sys.stderr)
@@ -10653,14 +10653,18 @@ _claimed_commits_have_publish_proof() {  # <semaphore> [exact claim strings JSON
       # if/elif only so each branch can name itself in claim-proof-trace.
       if _commit_current_tree_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote"; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via current-tree" >&2
-      elif _commit_claim_supersession_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name"; then
+      elif _commit_claim_supersession_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name" "$remote_ref"; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via supersession" >&2
       elif _peer_metadata_claim_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name"; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via peer-metadata" >&2
-      elif _claimed_source_chain_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name"; then
+      elif _claimed_source_chain_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name" "$remote_ref"; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via source-chain" >&2
-      elif _commit_automerge_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name"; then
+      elif _commit_automerge_has_publish_proof "$repo_dir" "$commit_sha" "$current_remote" "$semaphore" "$repo_name" "$remote_ref"; then
         echo "claim-proof-trace: $repo_name $commit_sha -> OK via automerge" >&2
+      # Last, because it asks GitHub: a squash merge leaves no trace of the claim in Git.
+      elif _publication_receipt_tool verify-merged-pr "$semaphore" "$repo_dir" "$repo_name" "$commit_sha" \
+          "$current_remote"; then
+        echo "claim-proof-trace: $repo_name $commit_sha -> OK via merged-pr" >&2
       else
         echo "claim-proof-trace: $repo_name $commit_sha -> FAIL (none matched)" >&2
         echo "Session CLOSE: claimed commit не имеет OID, patch, точного текущего tree, supersession или точного исторического replay proof в origin/main: $repo_name $commit_sha" >&2

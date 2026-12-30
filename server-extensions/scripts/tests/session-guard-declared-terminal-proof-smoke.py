@@ -1235,7 +1235,7 @@ class ClaimedSupersessionTests(unittest.TestCase):
         self.semaphore()
         before = self.immutable_state()
         arguments = [str(self.sem)] if caller else [
-            str(self.repo), self.source, self.remote, str(self.sem), self.repo.name,
+            str(self.repo), self.source, self.remote, str(self.sem), self.repo.name, "refs/remotes/origin/main",
         ]
         target = CLAIMS_TARGET if caller else SUPERSESSION_TARGET
         result = subprocess.run(
@@ -1854,7 +1854,7 @@ class ClaimedSourceChainPublicationTests(unittest.TestCase):
         functions += "\n" + receipt_helpers(source)
         target = CLAIMS_TARGET if caller else self.target
         args = [str(self.sem)] if caller else [
-            str(self.repo), self.source, self.remote, str(self.sem), self.repo.name,
+            str(self.repo), self.source, self.remote, str(self.sem), self.repo.name, "refs/remotes/origin/main",
         ]
         result = subprocess.run(["/bin/bash"], input=functions + "\n" + target + " " + shlex.join(args),
                                 text=True, capture_output=True, cwd=self.root, env=self.env, timeout=CALL_TIMEOUT)
@@ -2044,7 +2044,8 @@ class HistoricalAutomergePublicationTests(unittest.TestCase):
     def invoke(self, caller=False):
         target = CLAIMS_TARGET if caller else AUTOMERGE_TARGET
         args = [str(self.sem)] if caller else [str(self.repo), self.source, self.remote,
-                                             str(self.sem), self.repo.name]
+                                             str(self.sem), self.repo.name,
+                                             "refs/remotes/origin/main"]
         return subprocess.run(["/bin/bash"], input="set -euo pipefail\n" + self.functions
                               + "\n" + target + " " + shlex.join(args),
                               env=self.env, text=True, capture_output=True, timeout=CALL_TIMEOUT)

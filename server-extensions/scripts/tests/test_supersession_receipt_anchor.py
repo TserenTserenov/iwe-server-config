@@ -101,7 +101,8 @@ class ReceiptSupersessionTests(unittest.TestCase):
         before = self.fingerprint()
         command = ("set -euo pipefail\nsource " + shlex.quote(str(self.helper)) + "\n"
                    "_commit_claim_supersession_has_publish_proof " + shlex.join([
-                       str(self.repo), self.source, self.remote, str(self.sem), "repo"]))
+                       str(self.repo), self.source, self.remote, str(self.sem), "repo",
+                       "refs/remotes/origin/main"]))
         result = subprocess.run(["bash"], input=command, text=True, capture_output=True,
                                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=50)
         if check_immutable:

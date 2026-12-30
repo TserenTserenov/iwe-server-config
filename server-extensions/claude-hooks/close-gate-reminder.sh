@@ -342,10 +342,24 @@ _close_filter_says_mention_only() {
 FILTER_NO=false
 _close_filter_says_mention_only && FILTER_NO=true
 
+# WP-484 (26.12, И-123): «да, закрывай» to the agent's question about another object (a
+# repository, a request) is an answer, not the close of the session. Needs the transcript;
+# no transcript, no filter or a failure = the old way (the word arms the close).
+ANSWERED_QUESTION=""
+TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
+if [ "$FILTER_NO" != true ] && [ -f "$TRANSCRIPT_PATH" ] && [ -f "$CLOSE_INTENT_FILTER" ] \
+    && echo "$PROMPT" | grep -qE 'закр(ыва|ой|оем)'; then
+  # The raw prompt: $PROMPT_ORIGINAL_CASE has lost the line breaks that end the answer.
+  ANSWERED_QUESTION=$(printf '%s' "$INPUT" | jq -r '.prompt // empty' 2>/dev/null \
+    | python3 "$CLOSE_INTENT_FILTER" --answers-question-about-object "$TRANSCRIPT_PATH" 2>/dev/null) \
+    || ANSWERED_QUESTION=""
+fi
+
 # WP-616 F28 (29.12): «заливай и закрой фазу Ф6» is a push command, its close word is not
 # about the session. Exactly "yes" from the filter means that; anything else = the old way.
 _has_close_command() {
   [ "$FILTER_NO" != true ] || return 1
+  [ -z "$ANSWERED_QUESTION" ] || return 1
   echo "$PROMPT" | grep -qE "($CLOSE_TRIGGER_RE)" || return 1
   [ -f "$CLOSE_INTENT_FILTER" ] || return 0
   [ "$(printf '%s' "$PROMPT_ORIGINAL_CASE" | python3 "$CLOSE_INTENT_FILTER" --close-names-another-object 2>/dev/null)" != yes ]
@@ -556,6 +570,13 @@ if [ "$PSZ_SHORTHAND" = true ]; then
   PSZ_ORDER_PREFIX=""
   [ "$PSZ_FORM" = trailing ] && PSZ_ORDER_PREFIX="0) «ПСЗ» стоит в конце поручения пилота: сначала выполни само поручение из этого сообщения; "
   _emit_context "«ПСЗ» (CLAUDE.md §9): ${PSZ_ORDER_PREFIX}1) сначала проверь результат сессии субагентом; 2) нашёл проблему — исправь в рамках поручения и проверь заново; нужна новая развилка или решение пилота — остановись и доложи, не заливай и не закрывай (пак, правило 6.5); 3) проверка прошла — закрывай через Skill run-protocol close. Пропуск вопроса о рефлексии уже записан по слову пилота, вопрос задан не будет. Закрытие пока не взведено: Stop-гейт не требует его до твоего запуска."
+  exit 0
+fi
+
+# A push word in the same message keeps its own branch below.
+if [ -n "$ANSWERED_QUESTION" ] && ! echo "$PROMPT" | grep -qE '(заливай|запуши|запушь)'; then
+  _consume_pending_reflection
+  _emit_context "Слово «закрывай» принято как ответ на твой вопрос: «${ANSWERED_QUESTION}». Закрытие сессии НЕ объявлено, сохранять и отправлять работу можно. Выполни ответ и остальные поручения сообщения. Если по смыслу пилот всё же закрывает сессию, переспроси одной фразой."
   exit 0
 fi
 

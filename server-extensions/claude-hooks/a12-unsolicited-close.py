@@ -11,6 +11,8 @@ break the turn): unreadable transcript means no signal.
 Usage: a12-unsolicited-close.py <transcript.jsonl>
        a12-unsolicited-close.py --prompt-intends-close   (prompt on stdin, prints yes|no)
        a12-unsolicited-close.py --valid-prefix <regex>   (prompt on stdin, prints offset of the first command match)
+       a12-unsolicited-close.py --answers-question-about-object <transcript.jsonl>
+                                                         (prompt on stdin, prints the question it answers or "")
        a12-unsolicited-close.py --mask-quotes            (prompt on stdin, prints it with quoted spans blanked)
        a12-unsolicited-close.py --shorthand              (prompt on stdin, prints "psz|sz whole|trailing" or "")
        a12-unsolicited-close.py --shorthand-verdict      (as --shorthand, "miss" or "none"; writes the recognition log)
@@ -116,6 +118,24 @@ SESSION_TOO_RE = re.compile(
 REFLECTION_REFUSED_RE = re.compile(
     r"(?<!\w)без\s+реф(?!ак|ер)|(?<!\w)рефл\w*\s+(?:нет|не\s)|(?<!\w)нет\s+рефл", re.IGNORECASE
 )
+
+# «да, закрывай»: a bare close word that opens the message and ends its clause. Which thing it
+# closes is known only from the question it answers (WP-484, 26.12: the agent asked whether to
+# close a repository to outsiders, the answer armed the close of the session).
+BARE_CLOSE_ANSWER_RE = re.compile(
+    r"\W*(?:(?:да|ага|ок|окей|хорошо|конечно|давай|согласен|согласна|верно)\W+){0,2}"
+    r"закр(?:ывай(?:те)?|ываем|ой(?:те)?|оем)[ \t]*(?:[.,;!\n]|$)", re.IGNORECASE)
+SESSION_WORD_RE = re.compile(r"(?<!\w)(?:сесси|разговор|бесед|чат(?!\w*бот)|рефл)\w*", re.IGNORECASE)
+CLOSE_STEM_RE = re.compile(r"(?<!\w)закры\w*", re.IGNORECASE)
+# Only a direct question about the object: «закрыть ли X» or «Закрыть X?» opening the sentence.
+# «Все задачи закрыты, что ещё?» and «Удалось закрыть X, что дальше?» report finished work,
+# and «закрывай» after them is about the session.
+CLOSE_OBJECT_RE = re.compile(
+    r"(?:(?<!\w)закр(?:ыть|ывать|ываем|оем)\s+ли"
+    r"|^\W*(?:Дальше:\W*вы:\W*)?(?:решить\W+)?закр(?:ыть|ывать|ываем|оем))"
+    r"(?:\s+(?:этот|эту|это|сам|сейчас))?\s+(?:"
+    + OBJECT_CODE + r"|" + OBJECT_NOUN + r")(?!\w)", re.IGNORECASE)
+NEXT_STEP_LINE_RE = re.compile(r"^\W*Дальше:\W*вы:", re.IGNORECASE)
 
 # A negation, question or condition shortly BEFORE the trigger cancels that
 # occurrence ("не закрывай", "почему ты пишешь закрывай", "если я скажу закрывай").
@@ -443,6 +463,35 @@ def said_by_pilot(text, phrase_re, paste_limit=PASTE_PREFIX_LIMIT):
     return False
 
 
+def last_assistant_text(rows):
+    for row in reversed(rows):
+        if _role(row) == "assistant":
+            text = "\n".join(_text_blocks(row)).strip()
+            if text:
+                return text
+    return ""
+
+
+def question_about_object(prompt, rows):
+    """The agent's question that a bare «да, закрывай» answers, when it names another object.
+
+    Empty (the close word is about the session, as before) when the pilot names the session or
+    refuses the reflection, or when the agent's message itself speaks of closing the session.
+    """
+    if not BARE_CLOSE_ANSWER_RE.match(prompt) or SESSION_WORD_RE.search(prompt) or pilot_shorthand(prompt)[0]:
+        return ""
+    asked = ""
+    for sentence in re.findall(r"[^.!?\n]+[.!?]*", last_assistant_text(rows)):
+        if not CLOSE_STEM_RE.search(sentence):
+            continue
+        if SESSION_WORD_RE.search(sentence) or CLOSE_PROPOSAL_RE.search(sentence):
+            return ""
+        if (CLOSE_OBJECT_RE.search(sentence)
+                and (sentence.rstrip().endswith("?") or NEXT_STEP_LINE_RE.match(sentence))):
+            asked = " ".join(sentence.split())
+    return asked
+
+
 def detect(path):
     rows = list(_rows(path))
     line = final_assistant_line(rows)
@@ -553,6 +602,11 @@ if __name__ == "__main__":
         # «заливай и закрой фазу Ф6»: "yes" when the close words in the prompt are only
         # about another object, so what remains is the push command.
         print("yes" if only_closes_another_object(sys.stdin.buffer.read().decode("utf-8", errors="replace")) else "no")
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--answers-question-about-object":
+        # Prompt on stdin, transcript as the argument -> the question it answers or an empty line.
+        prompt = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        print(question_about_object(prompt, list(_rows(sys.argv[2]))))
         sys.exit(0)
     if len(sys.argv) != 2:
         sys.exit("usage: a12-unsolicited-close.py <transcript.jsonl> | --prompt-intends-close"

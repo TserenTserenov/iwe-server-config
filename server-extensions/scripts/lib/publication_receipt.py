@@ -80,6 +80,12 @@ def oid(repo: Path, ref: str) -> str:
     return git(repo, "rev-parse", "--verify", ref).decode().strip()
 
 
+def default_tracking_ref(repo: Path) -> str:
+    """origin/HEAD of the checkout, else origin/main: the rule of session-guard.sh."""
+    value = git(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", allowed=(0, 1))
+    return value.decode().strip() or "refs/remotes/origin/main"
+
+
 def ancestor(repo: Path, before: str, after: str) -> bool:
     return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
                            before, after], env=git_env(), stdout=subprocess.DEVNULL,
@@ -950,7 +956,7 @@ def verified_anchors(repo: Path, semaphore: Path, name: str, remote: str) -> lis
                 anchors.add(anchor)
         except (KeyError, TypeError, ValueError, ProofError):
             continue
-    if (oid(repo, 'refs/remotes/origin/main^{commit}') != remote
+    if (oid(repo, default_tracking_ref(repo) + "^{commit}") != remote
             or snapshot(semaphore) != raw):
         raise ProofError("session or remote changed while verifying anchors")
     if len(anchors) > 32:
@@ -1043,8 +1049,95 @@ def verify_checkout(repo: Path, semaphore: Path, name: str, remote: str) -> bool
         return False
     return (all(verify(repo, semaphore, name, source, remote) for source in pending)
             and snapshot(semaphore) == raw and oid(repo, "HEAD^{commit}") == head
-            and oid(repo, 'refs/remotes/origin/main^{commit}') == remote
+            and oid(repo, default_tracking_ref(repo) + "^{commit}") == remote
             and not git(repo, "status", "--porcelain=v1", "--untracked-files=all"))
+
+
+MERGED_PR_ORIGIN_RE = re.compile(r"github\.com/((?:TserenTserenov|aisystant)/[A-Za-z0-9._-]+)")
+MERGED_PRS_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: MERGED, last: 50, orderBy: {field: UPDATED_AT, direction: ASC}) {
+      nodes {
+        number baseRefName mergeCommit { oid }
+        commits(first: 100) { nodes { commit { oid } } }
+        timelineItems(first: 50, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+          nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
+        }
+      }
+    }
+  }
+}"""
+
+
+def _merged_prs(slug: str) -> list[dict]:
+    owner, name = slug.split("/")
+    result = subprocess.run(
+        ["gh", "api", "graphql", "-f", "query=" + MERGED_PRS_QUERY,
+         "-f", "owner=" + owner, "-f", "name=" + name],
+        env=git_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if result.returncode != 0 or len(result.stdout) > MAX_BYTES:
+        raise ProofError("merged pull requests of " + slug + " not read: "
+                         + result.stderr.decode("utf-8", "replace")[-200:].strip())
+    data = json.loads(result.stdout)
+    try:
+        return [{"number": pr["number"], "base": pr["baseRefName"],
+                 "merge": (pr["mergeCommit"] or {}).get("oid"),
+                 "commits": {node["commit"]["oid"] for node in pr["commits"]["nodes"]},
+                 "replaced_heads": {node["beforeCommit"]["oid"]
+                                    for node in pr["timelineItems"]["nodes"] if node.get("beforeCommit")}}
+                for pr in data["data"]["repository"]["pullRequests"]["nodes"]]
+    except (KeyError, TypeError) as error:
+        raise ProofError("unexpected answer about merged pull requests of " + slug) from error
+
+
+def _merge_answers_for(repo: Path, source: str, merge: str) -> bool:
+    """Every path of `source` was settled by `merge`: changed by it or left as `source` had it.
+
+    Without this a change dropped from the branch before the merge would count as delivered.
+    """
+    # Against the first parent: diff-tree alone prints nothing for a two-parent merge.
+    raw = git(repo, "diff-tree", "--name-only", "--no-renames", "-r", "-z", merge + "^1", merge)
+    settled = {os.fsdecode(item) for item in raw.split(b"\0") if item}
+    paths = changed_paths(repo, source)
+    for claimed, merged in zip(entries(repo, source, paths), entries(repo, merge, paths)):
+        # A file that exists on one side only was lost or kept against the claim, not reviewed.
+        undone = (claimed["entry"] is None) != (merged["entry"] is None)
+        if undone or (claimed != merged and claimed["path"] not in settled):
+            return False
+    return True
+
+
+def verify_merged_pr(repo: Path, semaphore: Path, name: str, source: str, remote: str) -> bool:
+    """A claimed commit that went through a pull request merged into the default branch.
+
+    A squash merge leaves neither the commit nor its patch in the branch (WP-484 Ф367:
+    method-library PR 54, three claims, one commit in master). GitHub keeps the link: the
+    commits of the PR and every head its author replaced by a force-push. The merge commit
+    itself must be in the freshly fetched branch and settle every path of the claimed commit.
+    Lines inside a settled file are not compared: what review changed there, it changed.
+    """
+    raw = snapshot(semaphore)
+    if source not in claims(raw, name, repo):
+        raise ProofError("source commit is not claimed by this session")
+    _, origin = repository_identity(repo)
+    match = MERGED_PR_ORIGIN_RE.fullmatch(origin)
+    if match is None:
+        return False
+    for key in ("governance_worktree", "orz_sessions_dir"):
+        # These two are published without pull requests and always need the branch itself.
+        if repository_identity(Path(field(raw, key)).resolve(strict=True))[1] == origin:
+            return False
+    default_branch = default_tracking_ref(repo).removeprefix("refs/remotes/origin/")
+    for pr in _merged_prs(match[1]):
+        if (pr["base"] == default_branch and pr["merge"]
+                and source in pr["commits"] | pr["replaced_heads"]
+                and ancestor(repo, pr["merge"], remote)
+                and _merge_answers_for(repo, source, pr["merge"])):
+            print(f"claim {source} is part of merged pull request {match[1]}#{pr['number']}",
+                  file=sys.stderr)
+            return snapshot(semaphore) == raw
+    return False
 
 
 def main() -> int:
@@ -1052,7 +1145,7 @@ def main() -> int:
     parser.add_argument("action", choices=("record", "verify", "verify-checkout", "verify-product",
                                            "verify-delivery-branch",
                                            "verify-review-pr", "verify-handed-off-pr",
-                                           "select-checkout"))
+                                           "verify-merged-pr", "select-checkout"))
     parser.add_argument("semaphore", type=Path)
     parser.add_argument("repo", type=Path)
     parser.add_argument("repo_name")
@@ -1099,7 +1192,10 @@ def main() -> int:
         if args.action == "verify-checkout":
             return 0 if verify_checkout(args.repo, args.semaphore, args.repo_name, args.commit) else 1
         if not args.remote:
-            raise ProofError("verify requires the fetched remote commit")
+            raise ProofError(args.action + " requires the fetched remote commit")
+        if args.action == "verify-merged-pr":
+            return 0 if verify_merged_pr(args.repo, args.semaphore, args.repo_name,
+                                         args.commit, args.remote) else 1
         return 0 if verify(args.repo, args.semaphore, args.repo_name, args.commit, args.remote, args.target_ref) else 1
     except (ProofError, OSError, UnicodeError, ValueError, subprocess.SubprocessError) as error:
         print("publication receipt refused: " + str(error), file=sys.stderr)

@@ -194,6 +194,69 @@ class PublicationReceiptTest(unittest.TestCase):
         self.git("push", "-q", "origin", "--delete", branch)
         self.assertFalse(verify_with([pr]), "deleted PR branch is not alive")
 
+    def test_merged_pr_proof_needs_the_claim_in_a_pr_merged_into_the_default_branch(self):
+        # WP-484 Ф367: a squash merge into master left three claims of a session unproven.
+        self.base = self.commit("doomed.txt", "present before the PR\n")
+        deletion = self.commit("a.txt", None)
+        self.git("reset", "-q", "--hard", self.base)
+        replaced = self.commit("a.txt", "first version\n")
+        self.git("reset", "-q", "--hard", self.base)
+        in_pr = self.commit("a.txt", "second version\n")
+        self.git("reset", "-q", "--hard", self.base)
+        dropped = self.commit("dropped.txt", "left out of the PR before the merge\n")
+        self.git("reset", "-q", "--hard", self.base)
+        removed = self.commit("doomed.txt", "changed by the claim\n")
+        self.git("reset", "-q", "--hard", self.base)
+        self.git("rm", "-q", "--", "doomed.txt")
+        merge = self.commit("a.txt", "squash after review\n")
+        unrelated = self.commit("b.txt", "never sent\n")
+        self.git("update-ref", "refs/remotes/origin/master", merge)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+        for source in (replaced, in_pr, unrelated, dropped, removed, deletion):
+            self.claim(source)
+        for key in ("governance_worktree", "orz_sessions_dir"):
+            (self.root / key).mkdir()
+            with self.sem.open("a") as out:
+                out.write(key + ": " + str(self.root / key) + "\n")
+        node = {"number": 54, "baseRefName": "master", "mergeCommit": {"oid": merge},
+                "commits": {"nodes": [{"commit": {"oid": in_pr}}]},
+                "timelineItems": {"nodes": [{"beforeCommit": {"oid": replaced}},
+                                            {"beforeCommit": {"oid": dropped}},
+                                            {"beforeCommit": {"oid": removed}},
+                                            {"beforeCommit": {"oid": deletion}}, {"beforeCommit": None}]}}
+        real_run = subprocess.run
+
+        def verify(source, pr=node, remote=merge, origin="github.com/aisystant/repo", code=0):
+            def run(args, **kwargs):
+                if args[:3] == ["gh", "api", "graphql"]:
+                    body = {"data": {"repository": {"pullRequests": {"nodes": [pr]}}}}
+                    return subprocess.CompletedProcess(args, code, json.dumps(body).encode(), b"offline")
+                return real_run(args, **kwargs)
+
+            def identity(path):
+                return path / ".git", origin if path == self.repo else "github.com/aisystant/" + path.name
+
+            with (patch.object(receipt, "repository_identity", side_effect=identity),
+                  patch.object(receipt.subprocess, "run", side_effect=run)):
+                return receipt.verify_merged_pr(self.repo, self.sem, "repo", source, remote)
+
+        self.assertTrue(verify(in_pr))
+        self.assertTrue(verify(replaced), "a head replaced by force-push belongs to the PR")
+        self.assertFalse(verify(dropped), "its file never reached the default branch")
+        self.assertFalse(verify(removed), "the merge deleted the file the claim changed")
+        self.assertFalse(verify(deletion), "the merge kept the file the claim deleted")
+        self.assertFalse(verify(unrelated), "a commit outside the PR is not delivered by it")
+        self.assertFalse(verify(in_pr, pr={**node, "baseRefName": "feature"}))
+        self.assertFalse(verify(in_pr, pr={**node, "mergeCommit": None}))
+        self.assertFalse(verify(in_pr, remote=self.base), "the merge must be in the fetched branch")
+        self.assertFalse(verify(in_pr, origin="github.com/stranger/repo"))
+        self.assertFalse(verify(in_pr, origin="github.com/aisystant/governance_worktree"),
+                         "the governance repository is proven only by its own branch")
+        with self.assertRaises(receipt.ProofError):
+            verify(in_pr, code=1)
+        with self.assertRaises(receipt.ProofError):
+            verify(self.base)
+
     def test_line_superset_proves_only_exact_unique_replacements(self):
         def commit_files(message, inputs):
             for name, content in inputs.items():
