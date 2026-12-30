@@ -2687,6 +2687,32 @@ in
       };
     };
 
+    # Better Stack relay (WP-581 F41): reads the states of the Aisystant Open monitors
+    # and reports them to the service centre (source class state 15m). Until the source
+    # is listed in notification-center-sources.conf the bridge sends nothing, so the
+    # run only prints the states to the journal.
+    systemd.services."iwe-better-stack-relay" = {
+      description = "WP-581 Better Stack relay — monitor states to the Notification Center";
+      unitConfig   = commonUnitConfig;
+      serviceConfig = commonServiceConfig // {
+        ExecStart        = "${pythonForIWE}/bin/python3 ${iwe}/DS-my-strategy/scripts/better-stack-relay.py";
+        WorkingDirectory = "${iwe}/DS-my-strategy/scripts";
+        TimeoutSec       = 300;
+        SuccessExitStatus = "1";
+      };
+      path        = commonPath;
+      environment = commonEnv;
+    };
+
+    systemd.timers."iwe-better-stack-relay" = {
+      wantedBy    = [ "timers.target" ];
+      description = "WP-581 Better Stack relay — каждые 15 минут";
+      timerConfig = {
+        OnCalendar = "*:7/15";
+        Persistent = false;
+      };
+    };
+
     # =========================================================
     # 15. PREFETCH KNOWLEDGE SNAPSHOT — универсальные руководства для рендера (WP-149 B2)
     # =========================================================
