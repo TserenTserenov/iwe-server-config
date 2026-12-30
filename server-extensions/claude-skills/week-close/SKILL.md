@@ -484,15 +484,9 @@ python3 "${IWE_TEMPLATE:-$HOME/IWE/FMT-exocortex-template}/scripts/week-plan-rev
 раннер отказ не принимает. Модель не переоценивает
 `verify-r23-mechanical` и не пишет `passed`.
 
-В режиме `shadow` раннер затем остановится на отдельном
-`verify-r23-shadow-observation`. Запустить новый context-isolated вызов Haiku:
-передать только реестр из `verify-r23-mechanical.sh --list week` и исходные
-артефакты, но не результат handler'а; вернуть строгую карту
-`{"observations":{"<check>":"pass|fail|notRun|notApplicable"}}`.
-Значения диагностического сравнения не меняют `verdict`/`block`, но полная
-валидная карта обязательна для завершения shadow-прогона и зачёта серии 5/5. В `off`
-использовать полный прежний чеклист и прежний ответ `{"verdict":"pass|fail"}` (при `fail` ещё `defects`);
-handler и второй вызов не выполняются. В `enforce` второй вызов не выполняется.
+Замечания к тексту — вместе с `pass` в поле `remarks` той же формы. Второго вызова модели
+нет (РП-561 Ф125). В `off` использовать полный прежний чеклист и прежний ответ
+`{"verdict":"pass|fail"}` (при `fail` ещё `defects`), handler не выполняется.
 
 ### Recovery: `night_cycle_complete`/`week_close_done` за эту неделю уже есть (WP-484 Нить 4) [[narrative]]
 
