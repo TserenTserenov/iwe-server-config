@@ -255,7 +255,7 @@ bash ${GOV_REPO_ROOT:?}/scripts/ledger-append.sh day "$IWE_CLOSE_DATE" conversat
 
 ## ЧАСТЬ Б. Полное закрытие (агент один, без пилота)
 
-> Всё, что ниже, — существующий состав Day Close без единого удалённого шага (WP-484, исправление 30.07 — night-cycle-day.sh/day-close-mechanical.sh покрывают ТОЛЬКО архивацию DayPlan + чистку open-sessions.log + index-health, не весь governance-batch; удалять остальное значило бы тихо терять WP-REGISTRY-синк, Linear-синк, бэкапы, мультипликатор). Разница с прежним порядком — только в том, что пилот уже свободен и не ждёт.
+> Всё, что ниже, — существующий состав Day Close без единого удалённого шага (WP-484, исправление 30.07 — night-cycle-day.sh/day-close-mechanical.sh покрывают ТОЛЬКО архивацию DayPlan + чистку open-sessions.log + index-health, не весь governance-batch; удалять остальное значило бы тихо терять WP-REGISTRY-синк, бэкапы, мультипликатор). Разница с прежним порядком — только в том, что пилот уже свободен и не ждёт.
 > Нумерация ниже намеренно продолжает старую (5, 6, 7...) — «шаг 4» не существует (Ф36, 01.08 — старые шаги 2+3 слиты в один «2», Часть Б не перенумерована во избежание рассинхрона перекрёстных ссылок между файлами).
 
 ### 5. Governance batch
@@ -270,7 +270,7 @@ bash ${GOV_REPO_ROOT:?}/scripts/ledger-append.sh day "$IWE_CLOSE_DATE" conversat
 
 **5d.1 Зависшие семафоры (WP-484 Ф207, 17.10).** `bash ~/IWE/scripts/stale-sessions-report.sh` — таблица открытых сессий старше 30 мин с причиной (`expired`/`invalid-timestamp`/`long-running-valid`). Непустой вывод → показать пилоту, решение close/renew по каждой строке — его, не авто-закрывать (возраст не доказывает смерть сессии, WP-484 Ф49). [[narrative]]
 
-**5e.** Governance-синхронизация: новые репо/сервисы за день? → REPOSITORY-REGISTRY, navigation.md, MAP.002. Файл в репозитории планов — править в `$GOV_REPO_ROOT` и добавить в `DC_FILES`; файл в другом репозитории или в личной памяти — не править посреди закрытия в общем каталоге, записать в «Требует внимания». [[narrative]]
+**5e.** Governance-синхронизация: новые репо/сервисы за день? → `machine/repositories-registry.yaml` (единый реестр репозиториев, РП-604), navigation.md, для сервиса — DP.MAP.002. Файл в репозитории планов — править в `$GOV_REPO_ROOT` и добавить в `DC_FILES`; файл в другом репозитории или в личной памяти — не править посреди закрытия в общем каталоге, записать в «Требует внимания». [[narrative]]
 
 **5f. WeekReport — ФАКТЫ ДНЯ (новый шаг, ОПТ-5):** [[narrative]] Если Week Open завершена (есть WeekReport W{N}.md):
   - Открыть `$GOV_REPO_ROOT/current/WeekReport W{N} YYYY-MM-DD.md`
@@ -387,7 +387,7 @@ bash ~/IWE/scripts/day-close-step-log.sh start 5
 bash ~/IWE/scripts/day-close-step-log.sh end 5
 ```
 
-Раннер проходит `scripts/processes/day-close.yaml` целиком за один вызов (оба шага — reflex, без паузы на пилота, WP-482 Ф4): `run-automated-steps` вызывает тот же `day-close.sh` (Linear sync, downstream sync, backup memory/+CLAUDE.md+AGENTS.md), но проверяет реальный результат по строке статуса в выводе, а не по exit-коду (`day-close.sh` его не выставляет) — `handlers/day-close-run.sh` ловит то, что раньше при голом вызове проходило молча как успех; затем `facts-digest-append` пишет `facts_digest` в леджер (дублирует шаг 11 ниже — безопасно, тот идемпотентен, не создаёт дубль записи).
+Раннер проходит `scripts/processes/day-close.yaml` целиком за один вызов (оба шага — reflex, без паузы на пилота, WP-482 Ф4): `run-automated-steps` вызывает тот же `day-close.sh` (downstream sync, backup memory/+CLAUDE.md+AGENTS.md), но проверяет реальный результат по строке статуса в выводе, а не по exit-коду (`day-close.sh` его не выставляет) — `handlers/day-close-run.sh` ловит то, что раньше при голом вызове проходило молча как успех; затем `facts-digest-append` пишет `facts_digest` в леджер (дублирует шаг 11 ниже — безопасно, тот идемпотентен, не создаёт дубль записи).
 
 Прочитать JSON-вывод раннера: `"status": "completed"` → всё прошло, продолжать. Другой статус (`waiting_input`/`blocked`, шаг `run-automated-steps` вернул `passed: false`) → пилота уже нет, ждать некого — записать деталь из карточки (`.results."run-automated-steps".detail`) в DayPlan «Требует внимания» и продолжить к шагу 11, не останавливая Часть Б.
 
@@ -774,15 +774,14 @@ python3 $HOME/IWE/.claude/scripts/rule-classifier.py
 - [ ] <!-- dc:open-sessions before verdict --> Снимок открытых сессий обновлён в изолированной копии; общий журнал не менялся
 - [ ] <!-- dc:captures before verdict skip --> Captures за день применены (все Quick Close → KE пройден); ждут решения пилота — «пропущено» с числом отчётов
 - [ ] <!-- dc:downstream before verdict na --> Синхронизация downstream: сначала только предпросмотр `bash ~/IWE/FMT-exocortex-template/update.sh --check`; при откате установка автора новее выпуска — пункт не применим, обновление не запускать
-- [ ] <!-- dc:three-point-sync after verdict --> **Трёхточечная синхронизация (поручение пилота 21.08):** Мак ↔ цех (tsekh-1) ↔ GitHub синхронизированы, за исключением работающих сейчас сессий. Проверка: `git -C ~/IWE/DS-my-strategy status -sb` (без ahead/behind) + `bash ~/IWE/DS-my-strategy/scripts/tsekh1-git-sync.sh --dry-run` (только читает: печатает последнее известное отставание и что синк сделал бы; ключа `--status` у скрипта нет — РП-484 И-21). На Цехе без Мака проверяются две точки (Цех ↔ GitHub); синхронность Мака отметить «не проверено с Цеха», это не провал пункта. «Deferred из-за живого семафора» — норма, если семафор свежий и сессия реально работает; протухший семафор при запушенном отчёте (отчёт есть, close не вызван) — аномалия: закрыть семафор до завершения Day Close. Молчащий сторож (machine/state/supervisor-*.json старше суток) — тоже аномалия, записать в «Требует внимания».
-- [ ] <!-- dc:linear before verdict na --> Linear sync: статусы соответствуют git. Пост-sync чек: кол-во active РП в REGISTRY = кол-во active issues в Linear
+- [ ] <!-- dc:three-point-sync after verdict --> **Трёхточечная синхронизация (поручение пилота 21.08):** Мак ↔ цех (tsekh-1) ↔ GitHub синхронизированы, за исключением работающих сейчас сессий. Проверка: `git -C ~/IWE/DS-my-strategy status -sb` (без ahead/behind) + `bash ~/IWE/DS-my-strategy/scripts/tsekh1-git-sync.sh --dry-run` (только читает: печатает последнее известное отставание и что синк сделал бы; ключа `--status` у скрипта нет — РП-484 И-21). На Цехе без Мака проверяются две точки (Цех ↔ GitHub); синхронность Мака отметить «не проверено с Цеха», это не провал пункта. «Deferred из-за живого семафора» — норма, если семафор свежий и сессия реально работает; протухшую чужую отметку не снимать: назвать в «Требует внимания» с агентом, РП и временем, снимет тот, кто продолжит РП, или пилот; этот пункт она не держит. Молчащий сторож (machine/state/supervisor-*.json старше суток) — тоже аномалия, записать в «Требует внимания».
 - [ ] <!-- dc:repo-rules before verdict na --> Repo CLAUDE.md: feat-коммиты → новые правила?
 - [ ] <!-- dc:day-plan-archive before file na dated in=archive/day-plans/ --> DayPlan сегодня → `archive/day-plans/` (старые DayPlan'ы в `current/` тоже); плана не было в обычный день → там файл с `plan_kind: no-plan`
 - [ ] <!-- dc:wp-archive before verdict na --> WP context: done → `mv inbox/ → archive/wp-contexts/`
 - [ ] <!-- dc:lessons before verdict na --> Lesson Hygiene: новые уроки — файл + указатель в «Индексе», подзаголовка со словом «HOT» в «Индексе» нет
 - [ ] <!-- dc:draft-list before verdict na --> Draft-list: Pack обогащён → кандидат записан в draft-list.md?
-- [ ] <!-- dc:video before verdict na --> Видео: обработанные помечены (если video.enabled)
-- [ ] <!-- dc:governance before verdict na --> Governance: REPOSITORY-REGISTRY, navigation.md, MAP.002
+- [ ] <!-- dc:video before verdict na --> Видео: новые записи за день просмотрены и названы в итогах (если video.enabled)
+- [ ] <!-- dc:governance before verdict na --> Governance (шаг 5e): новый за день репозиторий есть в `DS-my-strategy/machine/repositories-registry.yaml` (единый реестр, РП-604) и в navigation.md, новый сервис — в DP.MAP.002; чего нет, названо в «Требует внимания»
 - [ ] <!-- dc:backup before verdict --> Backup: `day-close.sh` выполнен
 - [ ] <!-- dc:rule-fp before verdict --> **Rule-engine FP-stats** (WP-272 Ф2.5): `python3 ~/IWE/.claude/scripts/fp-stats.py --date $IWE_CLOSE_DATE` → если есть `⚠️ REVISE` (FP > 20%) — записать в «Завтра начать с» правило + FP%. Флоу ревизии: `~/IWE/PACK-agent-rules/revision-flow.md`.
 - [ ] <!-- dc:compliance before verdict na --> Верификация compliance: /verify запускался сегодня?
@@ -792,7 +791,7 @@ python3 $HOME/IWE/.claude/scripts/rule-classifier.py
 - [ ] <!-- dc:day-results before file dated in=archive/day-plans/,current/Week need=Итоги --> Итоги дня записаны в DayPlan (в день стратегирования без плана дня — в WeekReport) **(postcondition 14a: grep подтверждён)**
 - [ ] <!-- dc:tomorrow before verdict --> Handoff-валидация: «Завтра начать с» содержит ВСЕ pending РП с конкретным next action
 - [ ] <!-- dc:week-report before file dated in=current/Week need=Итоги --> Сводка итогов записана в WeekReport (`<details>`, обратная хронология) **(postcondition 14b: grep подтверждён)**
-- [ ] <!-- dc:new-repo before verdict na --> Новое репо → MAPSTRATEGIC.md + Strategy.md
+- [ ] <!-- dc:new-repo before verdict na --> Новое репо → своя карта фаз `MAPSTRATEGIC.md` либо шаг «составить карту фаз» с именем репозитория в «Завтра начать с»; «Текущие фазы» в Strategy.md вручную не править, их собирает подготовка недели
 - [ ] <!-- dc:step-timing before verdict info --> **Тайминг шагов (WP-484, не блокирует закрытие):** `day-close-integrity.log` за сегодня пуст (нет аномалий) И число `start`/`end` в `day-close-steps.log` за сегодня совпадает (в момент сверки начал на два больше: шаги 10 и 11 ещё идут) — при ином расхождении просто пометить «данные тайминга за сегодня не заслуживают доверия», не чинить постфактум
 
 «День закрыт.» — только после кода 0 от завершения (15г). Иначе слов «День закрыт» не говорить: «Итог отправлен, закрытие не завершено: <незакрытые пункты и замечания>», а если отправки не было — «Итог не отправлен, закрытие не завершено: <то же>».

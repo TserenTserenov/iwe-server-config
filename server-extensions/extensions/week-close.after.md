@@ -181,31 +181,6 @@ echo "$MULT_JSON"
 
 ---
 
-### Linear sync — закрытие done-РП (Week Close)
-
-> **Цель:** привести Linear в соответствие с REGISTRY.md — закрыть задачи для всех ✅-РП.
-> **Не блокирует Close.** Ошибки Linear — предупреждение, не стоп.
-
-**Алгоритм:**
-
-1. Получить список done-РП из REGISTRY (номера WP-NNN)
-2. Для каждого — проверить статус в Linear через `mcp__ext-linear__search_issues`
-3. Закрыть те, что ещё `In Progress` / `Todo`, через `mcp__ext-linear__update_issue` (state → Done/Cancelled)
-
-```bash
-# Быстрая выборка done-РП из REGISTRY для передачи в Linear
-grep '✅' ~/IWE/DS-my-strategy/docs/WP-REGISTRY.md | \
-  grep -oP 'WP-\d+' | sort -t- -k2 -n | tail -30
-```
-
-**Чеклист:**
-
-- [ ] **Список done-РП получен** из REGISTRY
-- [ ] **Linear проверен** — найдены расхождения (или их нет)
-- [ ] **Linear обновлён** (или зафиксировано «Linear недоступен» с причиной)
-
----
-
 ### Написание недельного поста из черновика (S-19, тестируется)
 
 > **Источник:** `DS-Knowledge-Index-Tseren/docs/{YYYY}/{NN}-{месяц}/week-draft-w{NN}.md`
