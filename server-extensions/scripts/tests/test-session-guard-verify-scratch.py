@@ -39,7 +39,6 @@ class VerifyScratchTest(unittest.TestCase):
             "IWE_WORKSPACE": str(self.workspace),
             "IWE_GOVERNANCE_REPO": "DS-strategy",
             "IWE_AGENT": "claude-code",
-            "IWE_INTENT_GATE_NOTE_FILE": "off",
             "IWE_SESSIONS_ROOT": str(self.workspace / "MC-sessions"),
         }
 

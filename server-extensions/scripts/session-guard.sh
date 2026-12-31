@@ -14721,169 +14721,6 @@ _record_obligation_clear_action() {  # <semaphore or its .closed record>
   return 1
 }
 
-# --- Intent gate at the claim point (WP-561 Ф33) ---------------------------
-# Opt-in observation: IWE_INTENT_GATE_NOTE_FILE=warn turns it on, anything else
-# (default: unset) keeps note-file exactly as before; rollback is
-# `unset IWE_INTENT_GATE_NOTE_FILE`. After a NEW claim is written and the
-# session lock is released, the claim is declared as an intent through
-# intent-gate.sh and checked against earlier open intents of other agents on
-# the same <repo>:<path> in the same WP. A non-zero check is appended to
-# .iwe-runtime/intent-gate-note-file.log: note-file runs from a PostToolUse hook
-# that discards its output, so stderr alone would never reach anyone. A failed
-# declare is logged with the last line of its stderr as the reason, and every
-# close that had intents logs one `close_resolve` row with how many were
-# resolved, failed and skipped (WP-561 Ф33 acceptance K4/K5, 10.11).
-# There is no refusing mode here: the claim point runs after the file is
-# already written, so refusing the claim cannot prevent the write.
-# Limits (by the gate's key and rules): sessions of DIFFERENT WPs claiming one
-# shared file, and two sessions of the SAME agent name, are not conflicts.
-intent_gate_enabled() {
-  case "${IWE_INTENT_GATE_NOTE_FILE:-off}" in
-    warn) return 0 ;;
-    off) return 1 ;;
-    *)
-      echo "intent gate: unknown IWE_INTENT_GATE_NOTE_FILE='${IWE_INTENT_GATE_NOTE_FILE}', treated as off" >&2
-      mkdir -p "$IWE_ROOT/.iwe-runtime" 2>/dev/null \
-        && printf '%s\tunknown_flag\t%s\n' "$(now_iso)" "${IWE_INTENT_GATE_NOTE_FILE}" \
-          >> "$IWE_ROOT/.iwe-runtime/intent-gate-note-file.log" 2>/dev/null || true
-      return 1
-      ;;
-  esac
-}
-
-intent_gate_script() {
-  printf '%s\n' "$IWE_ROOT/$GOV_REPO/scripts/intent-gate.sh"
-}
-
-# Intents of a session live in their own directory, not beside the semaphore:
-# sweepers treat any `<name>.open.*` file there as a semaphore in a terminal state.
-intent_gate_intents_file() {  # <semaphore path as opened>
-  printf '%s\n' "$IWE_ROOT/.iwe-runtime/intent-gate/$(basename "$1").intents"
-}
-
-intent_gate_wp_number() {  # <semaphore file>; prints N for `wp: WP-N`, fails otherwise
-  local wp
-  wp=$(_unique_record_field "$1" wp 2>/dev/null) || return 1
-  [[ "$wp" =~ ^WP-([0-9]+)$ ]] || return 1
-  printf '%s\n' "${BASH_REMATCH[1]}"
-}
-
-# intent_gate_repo_name <repo root>: the origin repository name, the same on every
-# host and in every worktree; the checkout directory name only when there is no origin.
-intent_gate_repo_name() {
-  local url
-  url=$(git -C "$1" remote get-url origin 2>/dev/null || true)
-  url="${url%/}"
-  url="${url%.git}"
-  if [ -n "$url" ]; then
-    printf '%s\n' "${url##*[/:]}"
-  else
-    basename "$(git -C "$1" rev-parse --show-toplevel)"
-  fi
-}
-
-# intent_gate_last_error_line <file>: the last error-looking stderr line (the
-# prefixes intent-gate.sh and ledger-append.sh fail with, or a Python error), else
-# the last non-blank one; tabs and control characters made spaces so it stays one
-# log field, cut to 200 characters; "no stderr" if none.
-intent_gate_last_error_line() {
-  local line LC_ALL=en_US.UTF-8
-  line=$(grep -E '^(ERROR|ORIGIN_UNREACHABLE|LEDGER_UNREADABLE|INTERNAL_ERROR|Traceback|[A-Za-z]+Error:)' "$1" 2>/dev/null | tail -n 1)
-  [ -n "$line" ] || line=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1)
-  line=$(printf '%s' "$line" | tr '\000-\037\177' ' ')
-  line="${line:0:200}"
-  printf '%s\n' "${line:-no stderr}"
-}
-
-# intent_gate_observe <semaphore> <target> <agent> -- never fails note-file. Must run
-# with the session lock already released: check fetches origin (up to ~20 s).
-intent_gate_observe() {
-  local sem="$1" target="$2" agent="$3" script wp intent_id rc=0
-  local log="$IWE_ROOT/.iwe-runtime/intent-gate-note-file.log"
-  script=$(intent_gate_script)
-  if [ ! -f "$script" ]; then
-    echo "intent gate: $script not found, $target claimed without an intent" >&2
-    return 0
-  fi
-  if ! wp=$(intent_gate_wp_number "$sem"); then
-    echo "intent gate: session wp is not WP-<number>, $target claimed without an intent" >&2
-    return 0
-  fi
-  local declare_err reason
-  declare_err=$(mktemp "${TMPDIR:-/tmp}/intent-gate-declare.XXXXXX") || declare_err=""
-  if ! intent_id=$(bash "$script" declare --wp "$wp" --target "$target" --type note-file \
-      --agent "$agent" </dev/null 2>"${declare_err:-/dev/null}" 195>&- 196>&-); then
-    if [ -n "$declare_err" ]; then
-      reason=$(intent_gate_last_error_line "$declare_err")
-    else
-      reason="stderr not captured (mktemp failed)"
-    fi
-    printf '%s\t%s\tWP-%s\t%s\tdeclare_failed\t%s\n' "$(now_iso)" "$agent" "$wp" "$target" "$reason" >> "$log"
-    [ -z "$declare_err" ] || rm -f "$declare_err"
-    return 0
-  fi
-  [ -z "$declare_err" ] || rm -f "$declare_err"
-  if [ ! -f "$sem" ]; then
-    # The session closed while this claim was being declared: nothing will read
-    # an intents file for it any more, so the intent is withdrawn at once.
-    bash "$script" resolve --intent-id "$intent_id" --wp "$wp" --agent "$agent" \
-      </dev/null >/dev/null 2>&1 195>&- 196>&- || true
-    return 0
-  fi
-  mkdir -p "$IWE_ROOT/.iwe-runtime/intent-gate"
-  printf '%s %s %s\n' "$intent_id" "$agent" "$target" >> "$(intent_gate_intents_file "$sem")"
-  bash "$script" check --wp "$wp" --target "$target" --agent "$agent" --intent-id "$intent_id" \
-    </dev/null >/dev/null 2>&1 195>&- 196>&- || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    printf '%s\t%s\tWP-%s\t%s\tcheck_rc=%s\t%s\n' "$(now_iso)" "$agent" "$wp" "$target" "$rc" "$intent_id" >> "$log"
-    echo "intent gate: check exited $rc for $target (1 = earlier open intent of another agent), see $log" >&2
-  fi
-  return 0
-}
-
-# Intent gate at close (WP-484 И-13, peer session 2026-11-12-07-wp484-intent-batch-resolve):
-# scripts/lib/intent_gate_close.py resolves the session's intents together with
-# leftovers of earlier closes on this host in one `intent-gate.sh resolve-batch`
-# call, under a host-wide flock; what is not resolved goes to a retry file before
-# its sources are removed. Best effort, never fails close. Retry needs a later
-# close on this host -- there is no other trigger (see the module docstring).
-INTENT_GATE_RESOLVE_BUDGET_SEC="${INTENT_GATE_RESOLVE_BUDGET_SEC:-30}"
-INTENT_GATE_RETRY_MAX_AGE_SEC="${INTENT_GATE_RETRY_MAX_AGE_SEC:-172800}"
-INTENT_GATE_LOCK_WAIT_SEC="${INTENT_GATE_LOCK_WAIT_SEC:-5}"
-
-# intent_gate_resolve_session <semaphore path as opened> <closed copy>
-intent_gate_resolve_session() {
-  local sem="$1" closed="$2" dir closer wp session out err kind detail rc=0
-  dir="$IWE_ROOT/.iwe-runtime/intent-gate"
-  # Nothing ever recorded on this host: no file to look at, no python start.
-  [ -d "$dir" ] || return 0
-  closer=$(_unique_record_field "$closed" agent 2>/dev/null) || closer="?"
-  wp=$(intent_gate_wp_number "$closed") || wp="-"
-  session=$(basename "$sem")
-  err=$(mktemp "${TMPDIR:-/tmp}/intent-gate-close.XXXXXX") || err=/dev/null
-  out=$(python3 "$GUARD_LIB_DIR/intent_gate_close.py" --dir "$dir" \
-      --own "$(intent_gate_intents_file "$sem")" --sessions-dir "$SESSION_DIR" \
-      --gate "$(intent_gate_script)" --budget "$INTENT_GATE_RESOLVE_BUDGET_SEC" \
-      --lock-wait "$INTENT_GATE_LOCK_WAIT_SEC" --max-age "$INTENT_GATE_RETRY_MAX_AGE_SEC" \
-      2>"$err" 195>&- 196>&-) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    # The module failed before removing anything it had not published.
-    out="close_resolve	rc=module_failed $(intent_gate_last_error_line "$err")"
-  fi
-  [ "$err" = /dev/null ] || rm -f "$err"
-  while IFS=$'\t' read -r kind detail; do
-    [ -n "$kind" ] || continue
-    [ "$kind" != summary ] || kind=close_resolve
-    printf '%s\t%s\tWP-%s\tsession:%s\t%s\t%s\n' "$(now_iso)" "$closer" "$wp" "$session" "$kind" "$detail" \
-      >> "$IWE_ROOT/.iwe-runtime/intent-gate-note-file.log" 2>/dev/null || true
-    case "$kind" in
-      retry_deferred) echo "intent gate: resolve lock busy; intents left for a later close on this host" >&2 ;;
-      close_resolve) case "$detail" in rc=0\ *) ;; *) echo "intent gate: $detail (unresolved intents kept for retry)" >&2 ;; esac ;;
-    esac
-  done <<< "$out"
-  return 0
-}
-
 if [ "$CMD" = "close" ]; then
   # WP-561 Ф61 stage 1: `close --explain` -- which close route the facts give.
   # Read-only on purpose: no lock, no fetch, no mutation; the facts are a
@@ -16329,8 +16166,6 @@ print(json.dumps({"wp": sys.argv[1], "slug": sys.argv[2], "agent": sys.argv[3], 
 
   prune_closed_session_worktrees "$_sem_read"
 
-  intent_gate_resolve_session "$SEM_FILE" "$_sem_read"
-
   exit 0
 fi
 
@@ -16412,10 +16247,8 @@ if [ "$CMD" = "note-file" ]; then
       || fail "note-file batch: '$REPO_ROOT_ARG' не внутри git-репозитория" 1
     BATCH_COMMON=$(git -C "$BATCH_ROOT" rev-parse --path-format=absolute --git-common-dir) \
       || fail "note-file batch: не удалось определить git-common-dir для '$BATCH_ROOT'" 1
-    NOTE_BATCH_NEW=$(mktemp) || fail "note-file batch: mktemp failed" 1
     python3 - "$SEM_FILE" "$PATHS_FROM0_ARG" "$REPO_ROOT_ARG" "$BATCH_ROOT" "$BATCH_COMMON" \
-        "$NOTE_BATCH_NEW" "$NOTE_LOCK_T0" "$NOTE_LOCK_T1" <<'PY' \
-      || { NOTE_BATCH_RC=$?; rm -f "$NOTE_BATCH_NEW"; exit "$NOTE_BATCH_RC"; }
+        "$NOTE_LOCK_T0" "$NOTE_LOCK_T1" <<'PY' || exit $?
 import json
 import os
 import subprocess
@@ -16423,7 +16256,7 @@ import sys
 import tempfile
 import time
 
-sem, list_file, root_arg, root, common, new_out, lock_t0, lock_t1 = sys.argv[1:9]
+sem, list_file, root_arg, root, common, lock_t0, lock_t1 = sys.argv[1:8]
 started = time.time()
 PREFIX = "note-file batch: "
 MAX_REASONS = 20
@@ -16600,11 +16433,6 @@ if added:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-# Written before the directory fsync. Known limit: if that fsync fails the
-# caller exits non-zero and skips the intent-gate observation of these claims;
-# a retry sees them as already claimed (0 new) and does not observe them either.
-with open(new_out, "wb") as handle:
-    handle.write(b"".join(os.fsencode(rel) + b"\0" for rel in new_rels))
 try:
     dir_fd = os.open(sem_dir, os.O_RDONLY)
     try:
@@ -16622,14 +16450,6 @@ sys.stderr.write(PREFIX + "%d paths, %d new, semaphore %d lines, lock wait %s, t
 print("Noted in scope (batch): %d new of %d paths" % (len(new_rels), total))
 PY
     _note_file_renew_lease "$SEM_FILE"
-    if [ -s "$NOTE_BATCH_NEW" ] && intent_gate_enabled; then
-      release_session_transition_lock || true
-      NOTE_BATCH_REPO=$(intent_gate_repo_name "$BATCH_ROOT")
-      while IFS= read -r -d '' NOTE_BATCH_REL; do
-        intent_gate_observe "$SEM_FILE" "$NOTE_BATCH_REPO:$NOTE_BATCH_REL" "$NOTE_AGENT" || true
-      done < "$NOTE_BATCH_NEW"
-    fi
-    rm -f "$NOTE_BATCH_NEW"
     exit 0
   fi
   # WP-484 (21.09, пир-сессия 2026-09-21-08): --forget снимает заявку на путь,
@@ -17011,10 +16831,8 @@ PY
   NOTE_V2=$(python3 -c 'import json,os,sys; print("file_v2: " + json.dumps({"repo":os.path.realpath(sys.argv[1]),"path":sys.argv[2]},sort_keys=True))' "$NOTE_COMMON" "$REL_PATH") || exit 1
   # Pair only this new legacy-compatible line with its following v2 record.
   # Never reinterpret an older unqualified claim of the same name.
-  NOTE_NEW_CLAIM=false
   if ! grep -qxF "$NOTE_V2" "$SEM_FILE"; then
     printf '%s\n%s\n' "file: $REL_PATH" "$NOTE_V2" >> "$SEM_FILE"
-    NOTE_NEW_CLAIM=true
   fi
 
   # WP-484 Ф133 (24.08, пир-сессия с Codex): авто-продление аренды при
@@ -17030,10 +16848,6 @@ PY
   _note_file_renew_lease "$SEM_FILE"
 
   echo "Noted in scope: $REL_PATH"
-  if [ "$NOTE_NEW_CLAIM" = true ] && intent_gate_enabled; then
-    release_session_transition_lock || true
-    intent_gate_observe "$SEM_FILE" "$(intent_gate_repo_name "$REPO_ROOT"):$REL_PATH" "$NOTE_AGENT" || true
-  fi
   exit 0
 fi
 
