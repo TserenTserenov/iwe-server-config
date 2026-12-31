@@ -2533,24 +2533,28 @@ FIXEOF
         # (Quick Close/Week Close/Exit Protocol) в одном файле; без --section гейты всех
         # масштабов сливались в один список (Quick Close блокировался незакрытыми Week
         # Close-гейтами, которые в 3-минутной сессии физически не выполняются).
+        # Pinned on purpose: a gate added to or lost from Quick Close must be noticed here.
+        # CI cannot see it (tests 44-47 are excluded there), so run this suite on the Mac
+        # after editing the gates of protocol-close.md. 7th gate: inbox before archive, WP-503 F110.
+        QUICK_CLOSE_GATES="quick-close-g1,quick-close-g2,quick-close-g3,quick-close-g4,quick-close-g5,quick-close-g6,quick-close-g7"
         T44=$(bash "$0" list-gates --section "Quick Close" 2>/dev/null)
         T44_KEYS=$(printf '%s' "$T44" | cut -f1 | sort | tr '\n' ',')
-        if [ "$T44_KEYS" = "AR.005,AR.007,quick-close-g1,quick-close-g2,quick-close-g3,quick-close-g4,quick-close-g5,quick-close-g6," ]; then
-            echo "PASS Test 44: list-gates --section 'Quick Close' на protocol-close.md (якорная разметка, WP-481 Ф17) → только гейты Quick Close (Week Close/Exit Protocol не просочились), 6 позиционных + AR.005/AR.007"
+        if [ "$T44_KEYS" = "AR.005,AR.007,${QUICK_CLOSE_GATES}," ]; then
+            echo "PASS Test 44: list-gates --section 'Quick Close' на protocol-close.md (якорная разметка, WP-481 Ф17) → только гейты Quick Close (Week Close/Exit Protocol не просочились), 7 позиционных + AR.005/AR.007"
             PASS=$((PASS+1))
         else
-            echo "FAIL Test 44: expected AR.005,AR.007,quick-close-g1..g6 got $T44_KEYS"
+            echo "FAIL Test 44: expected AR.005,AR.007,${QUICK_CLOSE_GATES} got $T44_KEYS"
             FAIL=$((FAIL+1))
         fi
         TRACE_SID2="test-trace-section-$$"
         T45=$(CLAUDE_SESSION_ID="$TRACE_SID2" bash "$0" check-trace-satisfaction --section "Quick Close" --exclude "AR.007,AR.005" 2>/dev/null)
         T45V=$(printf '%s' "$T45" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["verdict"])' 2>/dev/null)
         T45U=$(printf '%s' "$T45" | python3 -c 'import sys,json; d=json.loads(sys.stdin.read()); print(",".join(sorted(g["key"] for g in d["unsatisfied"])))' 2>/dev/null)
-        if [ "$T45V" = "block" ] && [ "$T45U" = "quick-close-g1,quick-close-g2,quick-close-g3,quick-close-g4,quick-close-g5,quick-close-g6" ]; then
-            echo "PASS Test 45: check-trace-satisfaction --section 'Quick Close' (fresh session, якорная разметка) → unsatisfied = {quick-close-g1..g6}, Week Close/Exit Protocol gates отсутствуют"
+        if [ "$T45V" = "block" ] && [ "$T45U" = "$QUICK_CLOSE_GATES" ]; then
+            echo "PASS Test 45: check-trace-satisfaction --section 'Quick Close' (fresh session, якорная разметка) → unsatisfied = {quick-close-g1..g7}, Week Close/Exit Protocol gates отсутствуют"
             PASS=$((PASS+1))
         else
-            echo "FAIL Test 45: expected block+{quick-close-g1..g6}, got verdict=$T45V unsatisfied=$T45U"
+            echo "FAIL Test 45: expected block+{${QUICK_CLOSE_GATES}}, got verdict=$T45V unsatisfied=$T45U"
             FAIL=$((FAIL+1))
         fi
         T46=$(bash "$0" list-gates --section "Week Close" 2>/dev/null)
