@@ -5,9 +5,7 @@
 # pilot decision: shadow-only rollout (not blocking) until the binding
 # producer side exists and the real volume of unbound actions is known.
 #
-# This is a SEPARATE hook from intent-gate-check.sh (DP.SC.204, warn-only
-# WP-declaration freshness) -- that one is not touched. This hook checks a
-# DIFFERENT, finer-grained thing: whether the specific action has a binding
+# This hook checks whether the specific action has a binding
 # record (scripts/lib/intent_binding.py) linking it to a claimed set of
 # paths. It ALWAYS exits 0 -- it only logs what the decision WOULD be, so
 # the real question ("if this blocked today, what breaks, and how often")
@@ -25,8 +23,8 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
 [ -n "$SESSION_ID" ] && [ -n "$TOOL_NAME" ] || exit 0
 
-# Same dead-end avoidance as intent-gate-check.sh: declare-intent.sh itself
-# must not get gated by a check that exists to observe OTHER actions.
+# declare-intent.sh itself must not get gated by a check that exists to
+# observe OTHER actions.
 if [ "$TOOL_NAME" = "Bash" ]; then
   COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
   case "$COMMAND" in

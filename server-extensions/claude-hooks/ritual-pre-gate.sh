@@ -2,7 +2,7 @@
 # ritual-pre-gate.sh -- TACT-01 pre-action ritual gate, WARN-ONLY rollout
 # (pilot decision 13.10.2026, peer-session
 # MC-sessions:2026-10/13/2026-10-13-19-retroactive-ritual-gate, role
-# DP.ROLE.102). Same rollout discipline as intent-gate-check.sh (DP.SC.204):
+# DP.ROLE.102). Same rollout discipline as the former intent check (DP.SC.204):
 # this hook NEVER blocks -- it always exits 0, only logging what WOULD have
 # blocked. Flip to blocking is a separate, explicit pilot decision.
 #

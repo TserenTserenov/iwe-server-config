@@ -2,7 +2,7 @@
 # declare-intent.sh -- DP.SC.204 (pre-action intent gate). Writes a lightweight
 # record of what the calling agent is about to work on, BEFORE it calls any
 # tool: a WP number or an explicit "outside-wp" marker. Read by
-# .claude/hooks/intent-gate-check.sh. Separate from DP.SC.201/DR-03's
+# ritual-hard-gate.sh and inbox-admission-gate.sh. Separate from DP.SC.201/DR-03's
 # plan-hour admission machinery (plan_allocation.py) -- this is an
 # announcement, not an admission to a contested resource (pilot decision,
 # WP-561 F33, MC-sessions:2026-10/13/2026-10-13-07-wp561-f33-archgate-receiver).
@@ -104,7 +104,7 @@ if [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9_-]+$ ]]; then
 fi
 
 # WP-503 Ф109: admission to execute, checked BEFORE the intent is recorded, so
-# a refused WP leaves no declaration for intent-gate-check.sh to accept.
+# a refused WP leaves no declaration for the gates to accept.
 # A new WP and new phases in progress must link to existing changes owned by
 # this WP (WP-611 lists) or to a pilot decision allowing an exception; a pending
 # request does not admit work. IWE_GOVERNANCE_REPO_PATH points to the copy the
