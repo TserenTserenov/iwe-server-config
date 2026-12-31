@@ -1300,34 +1300,6 @@ in
     # Код в DS-IT-systems/activity-hub/ сохранён для истории/109-Ф9 рефакторинга.
 
     # =========================================================
-    # 5. OVERNIGHT SCOUT — com.iwe.overnight-scout
-    # =========================================================
-    # Ночной разведчик: мировые события, отраслевые новости.
-    # 04:00 МСК — тот же час, что strategist morning в scheduler.sh.
-    # scheduler.sh тоже вызывает SCOUT_SH, но этот таймер запускает его
-    # напрямую как fallback и для независимости от диспетчера.
-
-    systemd.services."iwe-overnight-scout" = {
-      description = "IWE — ночной разведчик (overnight-scout)";
-      unitConfig   = commonUnitConfig;
-      serviceConfig = commonServiceConfig // {
-        ExecStartPre = verifiedSyncPre "DS-autonomous-agents" "main" "ds-autonomous-agents";
-        ExecStart  = "${pkgs.bash}/bin/bash ${iwe}/DS-autonomous-agents/scripts/overnight-scout.sh";
-        TimeoutSec = 1800;
-      };
-      path = commonPath;
-      environment = commonEnv;
-    };
-
-    systemd.timers."iwe-overnight-scout" = {
-      wantedBy    = [ "timers.target" ];
-      timerConfig = {
-        OnCalendar = "*-*-* 04:00:00 Europe/Moscow";
-        Persistent = true;
-      };
-    };
-
-    # =========================================================
     # 6. RULE CLASSIFIER (daily) — com.exocortex.rule-classifier
     # =========================================================
     # Классификация правил агента (AR.NNN → registry).
