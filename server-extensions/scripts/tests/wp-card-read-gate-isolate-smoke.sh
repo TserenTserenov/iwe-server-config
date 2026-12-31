@@ -26,6 +26,7 @@ expect() {  # expect <name> <allow|deny> <payload-json>
 }
 last_log() { tail -1 "$IWE/.claude/logs/wp-card-read-gate.jsonl" 2>/dev/null; }
 read_payload() { jq -nc --arg f "$1" --arg c "${2:-}" '{tool_name:"Read", session_id:"t", tool_input:{file_path:$f}, cwd:$c}'; }
+bash_payload() { jq -nc --arg c "$1" --arg d "$TMP" '{tool_name:"Bash", session_id:"t", tool_input:{command:$c}, cwd:$d}'; }
 grep_payload() { jq -nc --arg p "$1" --arg g "$2" --arg c "$3" '{tool_name:"Grep", session_id:"t", tool_input:({pattern:"x"} + (if $p=="" then {} else {path:$p} end) + (if $g=="" then {} else {glob:$g} end)), cwd:$c}'; }
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/wp-card-read-gate-smoke.XXXXXX")"
@@ -101,6 +102,24 @@ SUB="$(jq -nc --arg f "$ISO/old/$CARD" '{tool_name:"Read", session_id:"t", agent
 printf '%s' "$SUB" | IWE_ROOT="$IWE" bash "$HOOK" >/dev/null 2>&1
 printf '%s' "$(last_log)" | jq -e '.agent_id == "sub-123" and .agent_type == "general-purpose" and (.payload_keys | index("agent_id"))' >/dev/null \
   && ok || bad "agent_id и ключи входа в журнале: $(last_log)"
+
+# 8. reading the server version is allowed, reading the stale file next to it is not
+CANON="$IWE/DS-test"
+expect "cat устаревшей карточки" deny "$(bash_payload "sed -n 1,5p $CANON/$CARD")"
+expect "git -C show серверной версии" allow "$(bash_payload "cd $CANON && git -C $CANON show origin/main:$CARD | head -5")"
+expect "git -C show в подстановке" allow "$(bash_payload "cd $CANON && echo \$(git -C $CANON show origin/main:$CARD | grep -c x)")"
+expect "серверная версия и устаревший файл в одной команде" deny "$(bash_payload "git -C $CANON show origin/main:$CARD | head -5; grep x $CANON/$CARD")"
+expect "git -C show другого файла не прикрывает карточку" deny "$(bash_payload "git -C $CANON show origin/main:README.md; head -5 $CANON/$CARD")"
+expect "git -C show HEAD: не серверная версия" deny "$(bash_payload "cd $CANON && git -C $CANON show HEAD:$CARD | head -5")"
+expect "HEAD: рядом с серверной ссылкой" deny "$(bash_payload "cd $CANON && git -C $CANON show HEAD:$CARD origin/main:README.md | head -5")"
+expect "чтение с диска в подстановке внутри git show" deny "$(bash_payload "git -C $CANON show origin/main:README.md \$(cat $CANON/$CARD) | head -5")"
+expect "git -C cat-file с флагом и 2>&1" allow "$(bash_payload "cd $CANON && git -C $CANON cat-file -p origin/main:$CARD 2>&1 | sed -n 1,5p")"
+
+# the command advised by the deny text must itself pass, from any directory
+ADVICE="$(printf '%s' "$(read_payload "$CANON/$CARD")" | IWE_ROOT="$IWE" bash "$HOOK" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -oE 'git -C [^ ]+ show origin/main:[^ ]+\.md')"
+[ "$(cd "$TMP" && bash -c "$ADVICE" 2>/dev/null)" = "$(cat "$TMP/seed/$CARD")" ] && ok || bad "совет отказа не читает свежую карточку: $ADVICE"
+expect "совет отказа проходит проверку" allow "$(bash_payload "cd $CANON && $ADVICE | head -5")"
 
 echo "wp-card-read-gate isolate smoke: pass=$PASS fail=$FAIL"
 [ "$FAIL" = 0 ]

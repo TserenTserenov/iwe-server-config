@@ -134,6 +134,10 @@ target_path_for() {
         || printf '%s' "$cmd" | grep -qE '(^|[;&|(])[[:space:]]*(egrep|rg|awk)([[:space:]]|$)' || return 0
       # `git show <ref>:<card>` is the read this gate's own deny text recommends.
       printf '%s' "$cmd" | grep -qE '(^|[;&|(])[[:space:]]*git[[:space:]]+(show|cat-file)([[:space:]]|$)' && return 0
+      # The same read with `-C <repo>` works from any directory. Only `show <server ref>` is
+      # dropped, not the whole command: the rest may still read a stale card from disk. The server ref
+      # is required, because `HEAD:<card>` is as old as the checkout itself.
+      cmd=$(printf '%s\n' "$cmd" | sed -E 's/(^|[;&|(])[[:space:]]*git[[:space:]]+-C[[:space:]]+[^[:space:]]+[[:space:]]+(show|cat-file)([[:space:]]+-[^[:space:];&|)]*)*[[:space:]]+"?origin\/[^[:space:];&|)"]+"?/\1/g')
       abs=$(card_abs_in "$cmd")
       if [ -n "$abs" ]; then printf '%s\n' "$abs"; else card_path_in "$cmd"; fi
       ;;
@@ -385,7 +389,7 @@ if [ "$TOOL_NAME" = "Grep" ]; then
     case "$AREA_RESULT" in
       deny:*)
         log_decision "deny" "$AREA_DIR" "${AREA_RESULT#deny:}"
-        deny_json "Поиск по каталогу карточек ${AREA_DIR}: ${AREA_RESULT#deny:}; читай через wp-sync-bundle.sh WP-N или git show origin/main:<карточка>. Результатам этого поиска доверять нельзя."
+        deny_json "Поиск по каталогу карточек ${AREA_DIR}: ${AREA_RESULT#deny:}; читай через wp-sync-bundle.sh WP-N или git -C ${AREA_TOP} show origin/main:<карточка>. Результатам этого поиска доверять нельзя."
         ;;
       unknown:*)
         log_decision "unresolved" "$AREA_DIR" "${AREA_RESULT#unknown:}"
@@ -447,12 +451,12 @@ if is_isolate_path "$TOPLEVEL_REAL"; then
     unknown:*)
       log_decision "unresolved" "$RELPATH" "изолированная копия, свежесть неизвестна: ${ISO_RESULT#unknown:}"
       if [ "$UNRESOLVED_DECISION" = "deny" ]; then
-        deny_json "Карточка ${RELPATH} в изолированной копии: свежесть не определить (${ISO_RESULT#unknown:}); читай через wp-sync-bundle.sh WP-N или git show origin/main:${RELPATH}."
+        deny_json "Карточка ${RELPATH} в изолированной копии: свежесть не определить (${ISO_RESULT#unknown:}); читай через wp-sync-bundle.sh WP-N или git -C ${TOPLEVEL} show origin/main:${RELPATH}."
       fi
       ;;
     deny:*)
       log_decision "deny" "$RELPATH" "isolate: ${ISO_RESULT#deny:}"
-      deny_json "Карточка ${RELPATH} в изолированной копии ${ISO_RESULT#deny:}; читай через wp-sync-bundle.sh WP-N (CARD_SOURCE: origin-pinned) или git show origin/main:${RELPATH}. Эту копию не использовать для выводов по карточке."
+      deny_json "Карточка ${RELPATH} в изолированной копии ${ISO_RESULT#deny:}; читай через wp-sync-bundle.sh WP-N (CARD_SOURCE: origin-pinned) или git -C ${TOPLEVEL} show origin/main:${RELPATH}. Эту копию не использовать для выводов по карточке."
       ;;
   esac
   exit 0
@@ -466,7 +470,7 @@ case "$RESULT" in
     ;;
   deny:*)
     REASON_DETAIL="${RESULT#deny:}"
-    REASON="Карточка ${RELPATH} в каноне ${REASON_DETAIL}; читай через wp-sync-bundle.sh WP-N (CARD_SOURCE: origin-pinned) или git show origin/main:${RELPATH}. Канон не использовать для выводов по этой карточке."
+    REASON="Карточка ${RELPATH} в каноне ${REASON_DETAIL}; читай через wp-sync-bundle.sh WP-N (CARD_SOURCE: origin-pinned) или git -C ${TOPLEVEL} show origin/main:${RELPATH}. Канон не использовать для выводов по этой карточке."
     log_decision "deny" "$RELPATH" "$REASON_DETAIL"
     deny_json "$REASON"
     exit 0
