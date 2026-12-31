@@ -31,7 +31,7 @@ let
     timers_json="["
     sep=""
     for unit in iwe-scheduler iwe-activity-hub-sync \
-                iwe-activity-hub-sync-iwe iwe-overnight-scout \
+                iwe-activity-hub-sync-iwe \
                 iwe-rule-classifier iwe-rule-classifier-hourly; do
       active=$(${pkgs.systemd}/bin/systemctl is-active "$unit.service" 2>/dev/null || true)
       last=$(${pkgs.systemd}/bin/systemctl show "$unit.service" \
