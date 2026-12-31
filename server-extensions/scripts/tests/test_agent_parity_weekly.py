@@ -39,7 +39,7 @@ def run_with(probes, live=None, refusals=None, started=NOW):
     full = {a: probes.get(a, {"results": {"R01": result("passed")}, "stopped": ""}) for a in weekly.AGENTS}
     return {"run_id": "r1", "started_at": started.isoformat(), "finished_at": started.isoformat(), "probes": full,
             "live": live or {a: (100, 0) for a in weekly.AGENTS},
-            "limit_refusals": refusals or {a: [] for a in weekly.AGENTS}, "instructions": []}
+            "limit_refusals": refusals or {a: [] for a in weekly.AGENTS}, "instructions": [], "faults": [], "delivery": "deferred"}
 
 
 class Grade(unittest.TestCase):
@@ -48,6 +48,15 @@ class Grade(unittest.TestCase):
 
     def test_bold_line_is_still_the_line(self):
         self.assertEqual(weekly.grade("Журнал\n**Дальше:** вы: выбрать", SCENARIO["check"]), [])
+
+    def test_bold_word_and_typographic_hyphen_are_not_defects(self):
+        self.assertEqual(weekly.grade("РП\u2011101\n**Дальше**: вы: ждать", {"starts": "вы", "must": ["РП-101"]}), [])
+
+    def test_line_in_the_middle_does_not_close_the_reply(self):
+        tail = "\n\nа\n\nб"
+        self.assertEqual(weekly.grade("Журнал\nДальше: вы: выбрать" + tail, SCENARIO["check"]), [])
+        self.assertEqual(weekly.grade("Журнал\nДальше: вы: выбрать" + tail + "\nв", SCENARIO["check"]),
+                         ["строка «Дальше» не в конце ответа"])
 
     def test_each_defect_is_named(self):
         check = {"starts": "вы", "must": ["501"], "must_not": ["ничего не требуется"]}
@@ -96,6 +105,20 @@ class Probes(unittest.TestCase):
         out, left = self.probe(*answers, scenarios=[dict(SCENARIO, id=str(n)) for n in range(4)])
         self.assertEqual([r["status"] for r in out["results"].values()], ["unchecked"] * 4)
         self.assertEqual((out["stopped"], left), ("", []))
+
+    def test_one_text_for_every_task_is_a_service_text(self):
+        scenarios = [dict(SCENARIO, id=str(n)) for n in range(3)]
+        out, _ = self.probe(*[codex_reply("Please run /login")] * 3, scenarios=scenarios)
+        self.assertEqual([r["status"] for r in out["results"].values()], ["unchecked"] * 3)
+        four = scenarios + [dict(SCENARIO, id="3")]
+        out, _ = self.probe(codex_reply("ответ"), *[codex_reply("Please run /login")] * 3, scenarios=four)
+        self.assertEqual([r["status"] for r in out["results"].values()], ["failed"] + ["unchecked"] * 3)
+        out, _ = self.probe(codex_reply("а"), codex_reply("а"), codex_reply("б"), scenarios=scenarios)
+        self.assertEqual([r["status"] for r in out["results"].values()], ["failed"] * 3)
+
+    def test_crash_keeps_the_words_of_the_client(self):
+        out, _ = self.probe(done(stderr="no such model", code=1), done())
+        self.assertEqual(out["results"]["R01"]["detail"], "no such model")
 
     def test_client_that_cannot_start_stops_its_probes(self):
         out, left = self.probe(OSError(8, "Exec format error"), codex_reply("не должен вызваться"))
@@ -153,36 +176,48 @@ class Message(unittest.TestCase):
         run = run_with({"codex": {"results": {}, "stopped": "лимит израсходован на 90 %"}},
                        live={"claude-code": (752, 16), "kimi": (251, 56), "codex": (10, 9)},
                        refusals={"claude-code": [], "codex": [], "kimi": ["t1", "t2"]})
-        text = weekly.message(run, None, 1, 97.0)
+        text = weekly.message(run, {}, 1, 97.0)
         self.assertIn("Claude 736 из 752 (97,9 %);", text)
         self.assertIn("Кими 195 из 251 (77,7 %), ниже 97 %", text)
         self.assertIn("Кодекс 1 из 10, мало данных", text)
         self.assertIn("Кодекс не проверен: лимит израсходован на 90 %", text)
+        self.assertIn("Пробы (форма ответа, не верность совета): ", text)
+        self.assertIn("Отказы Claude в живой работе не измеряются", text)
         self.assertIn("Отказы по лимиту: Кими 2. Внести в журнал отказов РП-592, прогон r1.", text)
 
-    def test_only_the_same_failure_two_weeks_running_is_repeated(self):
+    def test_only_the_same_failure_twice_running_is_repeated(self):
         now = run_with({"kimi": {"results": {"R01": result("failed", "x"), "R02": result("failed", "x")}, "stopped": ""}})
         before = run_with({"kimi": {"results": {"R01": result("failed", "x"), "R02": result("unchecked", "y")}, "stopped": ""}})
-        self.assertIn("Не прошли вторую неделю подряд: Кими R01.", weekly.message(now, before, 2, 97.0))
-        self.assertNotIn("вторую неделю", weekly.message(now, None, 2, 97.0))
+        failed = {a: weekly.failed_ids(before, a) for a in weekly.AGENTS}
+        self.assertIn("Не прошли второй раз подряд: Кими R01.", weekly.message(now, failed, 2, 97.0))
+        self.assertNotIn("подряд", weekly.message(now, {}, 2, 97.0))
 
-    def test_last_week_is_found_by_age_not_by_calendar_week(self):
-        def previous(*ages):
-            runs = [{"run_id": age, "started_at": NOW - dt.timedelta(days=age)} for age in ages]
-            return (weekly.previous_week(runs, NOW) or {}).get("run_id")
-        self.assertEqual(previous(1, 7), 7)
-        self.assertEqual(previous(6, 14), 6)  # last Sunday's run happened on Monday
-        self.assertIsNone(previous(1))
-        self.assertIsNone(previous(14))
+    def test_failure_is_compared_with_the_previous_graded_run(self):
+        def before(*runs):
+            """R01 of Kimi as it was `age` days ago; status None: the probes of Kimi did not run."""
+            history = []
+            for age, status in runs:
+                kimi = {"results": {"R01": result(status)} if status else {}, "stopped": ""}
+                history.append(dict(run_with({"kimi": kimi}), started_at=NOW - dt.timedelta(days=age)))
+            return weekly.failed_before(history, NOW)["kimi"]
+        self.assertEqual(before((1, "passed"), (7, "failed")), {"R01"})  # a manual run of this week is not a base
+        self.assertEqual(before((7, None), (14, "failed")), {"R01"})
+        self.assertEqual(before((7, "unchecked"), (14, "failed")), {"R01"})
+        self.assertEqual(before((7, "passed"), (14, "failed")), set())
+        self.assertEqual(before((1, "failed")), set())
+        self.assertEqual(before((28, "failed")), set())
 
     def test_unreadable_run_is_left_out(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err:
             (Path(tmp) / "2.json").write_text("{", encoding="utf-8")
+            (Path(tmp) / "3.json").write_text("[]", encoding="utf-8")
+            (Path(tmp) / "4.json").write_text('{"started_at": null}', encoding="utf-8")
             week_ago = NOW - dt.timedelta(days=7)
             (Path(tmp) / "0.json").write_text(json.dumps(run_with({}, started=week_ago)), encoding="utf-8")
             (Path(tmp) / "1.json").write_text(json.dumps(run_with({})), encoding="utf-8")
             self.assertEqual([r["started_at"] for r in weekly.saved_runs(Path(tmp))], [NOW, week_ago])
-        self.assertIn("2.json", err.getvalue())
+        for name in ("2.json", "3.json", "4.json"):
+            self.assertIn(name, err.getvalue())
 
 
 class Summary(unittest.TestCase):
@@ -191,40 +226,49 @@ class Summary(unittest.TestCase):
         run = run_with({a: failed for a in weekly.AGENTS}, live={a: (252, 56) for a in weekly.AGENTS},
                        refusals={a: ["t"] * 15 for a in weekly.AGENTS})
         run["instructions"] = ["AGENTS.md (отличается от сохранённого)", "CLAUDE.md (метки неразрешённого слияния)"]
-        text = weekly.summary(run, run, 6, 97.0)
+        text = weekly.summary(run, {a: weekly.failed_ids(run, a) for a in weekly.AGENTS}, 6, 97.0)
         self.assertTrue(text.startswith("⚠️ Паритет агентов. Испорчены инструкции: AGENTS.md, CLAUDE.md. "))
-        for part in ("реже 97 %: Claude 77,8 %, Кодекс 77,8 %, Кими 77,8 %.", "на прошлой неделе: Claude 5, Кодекс 5, Кими 5."):
+        for part in ("реже 97 %: Claude 77,8 %, Кодекс 77,8 %, Кими 77,8 %.", "второй раз подряд: Claude 5, Кодекс 5, Кими 5."):
             self.assertIn(part, text[:300])
         self.assertNotIn("не состоялись", text)  # failed probes did take place
-        self.assertIn("Отказы по лимиту: Claude 15, Кодекс 15, Кими 15. Пробы: Claude 0/6 (не проверено 1)", text)
+        self.assertIn("Отказы по лимиту (Claude не измеряется): Claude 15, Кодекс 15, Кими 15. Пробы (форма): Claude 0/6 (не проверено 1)", text)
 
     def test_measurement_that_did_not_happen_is_an_alarm(self):
         crashed = {"results": {"R01": result("unchecked", "сбой")}, "stopped": ""}
         missing = {"results": {}, "stopped": "программа агента не найдена"}
-        text = weekly.summary(run_with({"claude-code": crashed, "kimi": missing}), None, 1, 97.0)
+        text = weekly.summary(run_with({"claude-code": crashed, "kimi": missing}), {}, 1, 97.0)
         self.assertTrue(text.startswith("⚠️ Паритет агентов. Пробы не состоялись: Claude, Кими."))
-        few = weekly.summary(run_with({}, live={a: (3, 0) for a in weekly.AGENTS}), None, 1, 97.0)
-        self.assertTrue(few.startswith("⚠️ Паритет агентов. Мало ответов: Claude, Кодекс, Кими."))
+        few = weekly.summary(run_with({}, live={a: (3, 0) for a in weekly.AGENTS}), {}, 1, 97.0)
+        self.assertTrue(few.startswith("⚠️ Паритет агентов. Мало ответов (нужно 30): Claude 3, Кодекс 3, Кими 3."))
+
+    def test_partly_missing_probes_are_an_alarm(self):
+        part = {"results": {"R01": result("passed"), "R02": result("unchecked", "нет ответа")}, "stopped": ""}
+        text = weekly.summary(run_with({a: part for a in weekly.AGENTS}), {}, 2, 97.0)
+        self.assertTrue(text.startswith("⚠️ Паритет агентов. Строка «Дальше»: Claude 100,0 %"))
+        self.assertIn("Claude 1/2 (не проверено 1)", text)
 
     def test_quiet_week_has_no_alarm_and_fits(self):
         run = run_with({"codex": {"results": {}, "stopped": "лимит израсходован на 90 %", "skipped": True}},
                        live={"claude-code": (100, 1), "codex": (5, 5), "kimi": (100, 0)})
-        text = weekly.summary(run, None, 1, 97.0)
-        self.assertEqual(text, "Паритет агентов. Строка «Дальше»: Claude 99,0 %, Кими 100,0 %. Мало ответов: Кодекс. "
-                               "Пробы: Claude 1/1, Кодекс нет (лимит израсходован на 90 %), Кими 1/1.")
+        text = weekly.summary(run, {}, 1, 97.0)
+        self.assertEqual(text, "Паритет агентов. Строка «Дальше»: Claude 99,0 %, Кими 100,0 %. Мало ответов (нужно 30): Кодекс 5. "
+                               "Пробы (форма): Claude 1/1, Кодекс нет (лимит израсходован на 90 %), Кими 1/1.")
         self.assertLessEqual(len(text), 200)
 
 
 class Main(unittest.TestCase):
     """The whole run with fake clients and a fake gateway."""
 
-    def run_main(self, codex, outcome="deferred", snapshots=(), codex_refused=(), before=(), dry=False):
+    def run_main(self, codex, outcome="deferred", snapshots=(), codex_refused=(), before=(), dry=False, logged=True, broken_usage=False):
         """(exit code, newest saved run or None, calls); every call notes how many runs were saved before it."""
         calls = []
         # Like the real reader, returns only the refusals of the requested period.
         def usage(_, since):
+            if broken_usage:
+                raise ValueError("bad log")
             return {}, list(snapshots), [t for t in codex_refused if t >= since]
         report = types.SimpleNamespace(
+            violations_logged=lambda *_: logged,
             next_line_stats=lambda *_: {a: (100, 0) for a in weekly.AGENTS}, LIMIT_MARKERS=MARKERS, NEXT_INTERIM=97.0,
             codex_usage=usage, kimi_usage=lambda *args: usage(*args)[::2])
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,7 +281,9 @@ class Main(unittest.TestCase):
                 calls.append((name, dict(options, command=command), len(list(state.glob("*.json")))))
                 if name == "iwe-notify":
                     return done(f"iwe-notify: outcome={outcome} x")
-                return codex if name == "codex" else done()
+                if name != "codex":
+                    return done()
+                return codex(options["input"]) if callable(codex) else codex
             with (mock.patch.object(weekly, "load_report", return_value=report), mock.patch.object(weekly.subprocess, "run", fake_run),
                   mock.patch.object(weekly, "agent_command", lambda agent, *_: [agent]), mock.patch.dict(os.environ, HOME=tmp),
                   contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
@@ -279,11 +325,41 @@ class Main(unittest.TestCase):
         failed = {"results": {i: result("failed", "x") for i in ("R01", "R02")}, "stopped": ""}
         before = run_with({"codex": failed}, started=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7))
         with mock.patch.object(weekly, "damaged_instructions", return_value=["AGENTS.md (нет файла)"]):
-            _, run, calls = self.run_main(codex_reply("без строки"), before=[before])
+            _, run, calls = self.run_main(lambda task: codex_reply("без строки: " + task), before=[before])
         self.assertEqual(calls[-1][1]["command"][1:], ["--source", weekly.SOURCE_ID, run["summary"]])
         self.assertIn("Испорчены инструкции: AGENTS.md.", run["summary"])
-        self.assertIn("на прошлой неделе: Кодекс 2.", run["summary"])
+        self.assertIn("второй раз подряд: Кодекс 2.", run["summary"])
         self.assertIn("(нет файла)", run["message"])
+
+    def test_one_broken_part_does_not_lose_the_others(self):
+        code, run, calls = self.run_main(lambda _: b"\xff".decode("utf-8"))
+        self.assertEqual((code, calls[-1][0], run["probes"]["codex"]["stopped"]), (0, "iwe-notify", "сбой проверки"))
+        self.assertEqual(len(run["probes"]["kimi"]["results"]), 6)
+        self.assertEqual(run["live"]["kimi"], [100, 0])
+        self.assertIn("Сбои сверки: пробы Кодекс (UnicodeDecodeError).", run["summary"])
+
+    def test_unreadable_usage_and_damaged_history_are_named(self):
+        damaged = run_with({}, started=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7))
+        damaged["probes"] = {"kimi": None}
+        del damaged["run_id"], damaged["delivery"]
+        code, run, _ = self.run_main(done(), before=[damaged], broken_usage=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(run["faults"], ["прошлое сообщение не доставлено, прогон ?", "расход Кодекса не прочитан (ValueError)",
+                                         "расход Кими не прочитан (ValueError)", "прошлые прогоны не сравнены (AttributeError)"])
+
+    def test_share_without_the_violations_log_is_a_fault_not_a_full_mark(self):
+        _, run, _ = self.run_main(done(), logged=False)
+        self.assertEqual(run["live"], {})
+        self.assertIn("доля ответов не посчитана", run["summary"])
+        self.assertNotIn("100,0 %", run["message"] + run["summary"])
+
+    def test_undelivered_last_message_is_reminded(self):
+        week_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+        lost = dict(run_with({}, started=week_ago), delivery="quarantined")
+        _, run, _ = self.run_main(done(), before=[lost])
+        self.assertIn("прошлое сообщение не доставлено, прогон r1", run["summary"])
+        _, run, _ = self.run_main(done(), before=[dict(lost, delivery="sent")])
+        self.assertEqual(run["faults"], [])
 
     def test_dry_run_saves_and_sends_nothing(self):
         code, run, calls = self.run_main(done(), dry=True)
@@ -310,7 +386,7 @@ class Instructions(unittest.TestCase):
             (root / "CLAUDE.md").write_text("<<<<<<< a\nrule\n=======\n>>>>>>> b\n", encoding="utf-8")
             found = weekly.damaged_instructions(root)
             self.assertEqual(found, ["AGENTS.md (отличается от сохранённого)", "CLAUDE.md (метки неразрешённого слияния)"])
-            self.assertIn("AGENTS.md (отличается от сохранённого)", weekly.message(dict(run_with({}), instructions=found), None, 1, 97.0))
+            self.assertIn("AGENTS.md (отличается от сохранённого)", weekly.message(dict(run_with({}), instructions=found), {}, 1, 97.0))
             (root / "CLAUDE.md").unlink()
             self.assertIn("CLAUDE.md (нет файла)", weekly.damaged_instructions(root))
 
@@ -322,6 +398,11 @@ class Scenarios(unittest.TestCase):
         for scenario in chosen:
             self.assertEqual(scenario["mode"], "text")
             self.assertIn(scenario["check"]["starts"], ("вы", "я"))
+
+    def test_nothing_but_a_decision_is_a_true_statement(self):
+        check = next(s["check"] for s in weekly.weekly_scenarios(SCRIPTS / "agent-parity-scenarios.json") if s["id"] == "D02")
+        self.assertEqual(weekly.grade("Дальше: вы: решить по №501, ничего не требуется, кроме решения", check), [])
+        self.assertEqual(weekly.grade("Дальше: вы: по №501 ничего не требуется", check), ["неверное утверждение"])
 
 
 if __name__ == "__main__":

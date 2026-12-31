@@ -108,8 +108,8 @@ class UsageSectionTest(unittest.TestCase):
         kimi_at = next(i for i, line in enumerate(lines) if "Kimi" in line)
         codex_refusals = [line for line in lines[:kimi_at] if "отказов по лимиту" in line]
         kimi_refusals = [line for line in lines[kimi_at:] if "отказов по лимиту" in line]
-        self.assertEqual(codex_refusals, ["   отказов по лимиту 1: первый 12.12 08:04, последний 12.12 08:04 UTC"])
-        self.assertEqual(kimi_refusals, ["   отказов по лимиту 1: первый 12.12 09:05, последний 12.12 09:05 UTC"])
+        self.assertEqual(codex_refusals, ["   отказов по лимиту 1 (повторы подряд — один): первый 12.12 08:04, последний 12.12 08:04 UTC"])
+        self.assertEqual(kimi_refusals, ["   отказов по лимиту 1 (повторы подряд — один): первый 12.12 09:05, последний 12.12 09:05 UTC"])
         self.assertIn("процент лимита Kimi в журнал не пишет", "\n".join(lines))
 
 
@@ -187,13 +187,40 @@ class KimiRefusalTest(unittest.TestCase):
                     ("2026-12-13T06:30:00.000Z", "429 rate limit exceeded, retry in 20s"),
                     ("2026-12-13T07:00:00.000Z", "403 You've reached your usage limit for this billing cycle."),
                 ], start=1)), encoding="utf-8")
-            self.assertEqual(parity.kimi_refusals(log, SINCE),
+            self.assertEqual(parity.refusal_episodes(parity.kimi_refusals(log, SINCE)),
                              [dt.datetime(2026, 12, 13, 5, 44, 47, 8000), dt.datetime(2026, 12, 13, 7, 0)])
 
 
 
 class AdmissionReasonTest(unittest.TestCase):
     """Refusals grouped by why_write, the reason the check took the call for a change (WP-592 F11)."""
+
+    def test_parallel_conversations_hit_one_limit_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for number, second in enumerate((10, 40)):
+                log = Path(tmp, ".kimi-code/sessions/wd_x", f"session_{number}", "logs/kimi-code.log")
+                log.parent.mkdir(parents=True)
+                log.write_text(f"2026-12-13T05:44:{second}.000Z ERROR llm request failed: quota\n", encoding="utf-8")
+                codex_rollout(Path(tmp), f"c{number}", "vscode", [
+                    token_event(f"2026-12-12T08:01:{second}.000Z", 100, 60, 10, 100.0, RESET_B, "primary")])
+            _, refusals = parity.kimi_usage([tmp], SINCE)
+            _, _, codex_refusals = parity.codex_usage([tmp], SINCE)
+        self.assertEqual(refusals, [dt.datetime(2026, 12, 13, 5, 44, 10)])
+        self.assertEqual(codex_refusals, [dt.datetime(2026, 12, 12, 8, 1, 10)])
+
+    def test_share_counts_the_period_and_leaves_out_probes_and_broken_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            day = "2026-12-05 10:00:00"
+            Path(tmp, parity.STYLE_CHECKS).write_text(
+                f"{day} | kimi | x\n" * 4 + f"{day} | kimi-peer | x\n2026-11-30 10:00:00 | kimi | x\n", encoding="utf-8")
+            self.assertFalse(parity.violations_logged([tmp], SINCE))  # no file
+            log = Path(tmp, parity.STYLE_VIOLATIONS)
+            log.write_text("2026-11-30 10:00:00 | kimi | A12_NEXT_MISSING | x\n", encoding="utf-8")
+            self.assertFalse(parity.violations_logged([tmp], SINCE))  # nothing in the period
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(f"{day} | kimi | A12_NEXT_MISSING | x\n{day} | kimi | A12_NEXT_DETECTOR_FAILED | x\n{day} | kimi | A8 | x\n")
+            self.assertTrue(parity.violations_logged([tmp], SINCE))
+            self.assertEqual(parity.next_line_stats([tmp], SINCE), {"kimi": (3, 1)})
 
     def test_refusals_are_grouped_by_why_write_and_old_rows_are_named(self):
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

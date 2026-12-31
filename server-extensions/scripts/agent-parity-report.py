@@ -102,6 +102,11 @@ def pipe_rows(paths, since):
                     yield parts
 
 
+def violations_logged(sources, since):
+    """False when the violations log is missing or has no row of any rule: every share would read 100 %."""
+    return any(True for _ in pipe_rows(find_logs(sources, STYLE_VIOLATIONS), since))
+
+
 def next_line_stats(sources, since):
     checks, missing, failed = Counter(), Counter(), Counter()
     for parts in pipe_rows(find_logs(sources, STYLE_CHECKS), since):
@@ -340,7 +345,7 @@ def codex_usage(homes, since):
             row["convs"] += 1
             for field in ("calls", "input", "cached", "output"):
                 row[field] += usage[field]
-    return kinds, sorted(snapshots, key=lambda s: s[0]), sorted(refusals)
+    return kinds, sorted(snapshots, key=lambda s: s[0]), refusal_episodes(refusals)
 
 
 def kimi_turn_usage(wire, since):
@@ -366,8 +371,19 @@ def kimi_turn_usage(wire, since):
     return totals
 
 
+def refusal_episodes(moments):
+    """First moment of every refusal episode: retries and parallel conversations hit the same limit together."""
+    collapsed = []
+    for ts in sorted(moments):
+        if not collapsed or ts - collapsed[-1][1] > REFUSAL_GAP:
+            collapsed.append([ts, ts])
+        else:
+            collapsed[-1][1] = ts
+    return [first for first, _ in collapsed]
+
+
 def kimi_refusals(log, since):
-    """Quota refusals of one Kimi session, retries of the same refusal collapsed into one."""
+    """Moments of the quota refusals of one Kimi session, retries included."""
     moments = []
     with open(log, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -379,13 +395,7 @@ def kimi_refusals(log, since):
                 continue
             if ts >= since:
                 moments.append(ts)
-    collapsed = []
-    for ts in sorted(moments):
-        if not collapsed or ts - collapsed[-1][1] > REFUSAL_GAP:
-            collapsed.append([ts, ts])
-        else:
-            collapsed[-1][1] = ts
-    return [first for first, _ in collapsed]
+    return moments
 
 
 def kimi_usage(homes, since):
@@ -413,7 +423,7 @@ def kimi_usage(homes, since):
                     refusals += kimi_refusals(log, since)
             except OSError as exc:
                 print(f"пропущена сессия Kimi {session}: {exc}", file=sys.stderr)
-    return kinds, sorted(refusals)
+    return kinds, refusal_episodes(refusals)
 
 
 def usage_lines(kinds):
@@ -433,7 +443,7 @@ def usage_lines(kinds):
 def refusal_line(refusals):
     if not refusals:
         return "   отказов по лимиту в журналах нет"
-    return (f"   отказов по лимиту {len(refusals)}: первый {refusals[0]:%d.%m %H:%M}, "
+    return (f"   отказов по лимиту {len(refusals)} (повторы подряд — один): первый {refusals[0]:%d.%m %H:%M}, "
             f"последний {refusals[-1]:%d.%m %H:%M} UTC")
 
 
@@ -490,6 +500,8 @@ def report(sources, days, agent_homes):
     stats = next_line_stats(sources, since)
     if not stats:
         out.append("   данных нет")
+    elif not violations_logged(sources, since):
+        out.append("   журнала нарушений нет или он пуст за период: доли ниже недостоверны")
     for agent, (n, miss) in sorted(stats.items()):
         share = max(0.0, 100.0 * (n - miss) / n)
         out.append(f"   {agent:12} ответов {n:5}  без «Дальше» {miss:4}  с «Дальше» {share:5.1f} %  — {verdict_next(share)}")

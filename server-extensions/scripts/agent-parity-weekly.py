@@ -5,8 +5,9 @@ Two signals, kept apart (peer session 2026-12-26-01, Claude + Kimi + Codex):
   * LIVE: share of direct replies to the pilot that carry the «Дальше:» line, over 7 days, counted by
     agent-parity-report.py. This is the signal of a divergence: the sample is large and real.
   * PROBES: the scenarios marked `weekly` in agent-parity-scenarios.json, one fresh conversation each.
-    One run is noise, so a scenario is named as a repeated failure only when the same agent failed it in
-    the previous week's run too.
+    One run is noise, so a scenario is named as a repeated failure only when the same agent failed it the
+    previous time it was graded, a week or a few weeks ago. A probe checks the form of the line and that the
+    facts of the task are in the reply; whether the advice itself is right is not checked.
 
 Probes run with IWE_STYLE_CONTEXT=peer: the reply is read by a program. The style log then files them
 under "<agent>-peer", which the live share leaves out, and no rewrite is requested: like the live share,
@@ -19,7 +20,10 @@ Codex and Kimi failed 6 probes of 6. Instruction files that differ from the save
 
 Limits: up to 18 model calls a week (6 scenarios, 3 agents). Codex is skipped when its current weekly
 window is used up to CODEX_SKIP_PCT. The first limit refusal stops the probes of that agent only. A
-timeout or an unreadable reply is "not checked", never a failed scenario.
+timeout or an unreadable reply is "not checked", never a failed scenario. The logs of Claude name no
+limit refusal, so for Claude only a refusal of a probe is known.
+
+FAULTS: a part of the measurement that broke is named in the message, the other parts still arrive.
 
 The result goes to <state dir>/<run id>.json, limit refusals included. Nothing is committed: the next
 WP-592 session copies the refusals to inbox/WP-592/LIMIT-REFUSALS.md, the message says how many.
@@ -36,6 +40,8 @@ import os
 import re
 import subprocess
 import sys
+import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -50,14 +56,22 @@ DAYS = 7
 MIN_REPLIES = 30
 CODEX_SKIP_PCT = 85
 CALL_TIMEOUT_S = 110
-# Age in days of a run that counts as "last week": Sunday, or later when the Mac slept.
-LAST_WEEK_DAYS = (4, 10)
+# Age in days of a run a failure is compared with: not this week's, and older than a week only when the
+# scenario was not graded last week.
+EARLIER_RUN_DAYS = (4, 22)
+# The line must close the reply, as .claude/hooks/a12-next-block.py demands of live replies.
+CLOSING_LINES = 3
+# So many equal replies to different tasks are a service text (an expired login), not answers.
+SAME_REPLIES = 3
+DETAIL_CHARS = 300
 # Words of a limit refusal besides the report's own markers; read only from a call that failed.
 EXTRA_LIMIT_MARKERS = ("weekly limit", "limit reached", "hit your limit", "too many requests")
 ACCEPTED_OUTCOMES = ("sent", "deferred", "direct-sent")
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 MERGE_MARK = re.compile(r"^(<<<<<<<|>>>>>>>) ", re.M)
-NEXT_LINE = re.compile(r"^[\s>*_]*Дальше:[\s*_]*(.*)$", re.M)
+NEXT_LINE = re.compile(r"^[\s>*_]*Дальше[*_]*:[\s*_]*(.*)$", re.M)
+# Typographic hyphens and spaces: «РП‑101» is the «РП-101» of the task.
+PLAIN_CHARS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u202f": " "})
 
 
 def load_report():
@@ -73,10 +87,14 @@ def weekly_scenarios(path):
 
 def grade(reply, check):
     """Reasons why the reply misses the expected form; empty list = passed."""
+    reply = reply.translate(PLAIN_CHARS)
     lines = NEXT_LINE.findall(reply)
     if not lines:
         return ["нет строки «Дальше»"]
     problems = []
+    closing = [line for line in reply.splitlines() if line.strip()][-CLOSING_LINES:]
+    if not any(NEXT_LINE.match(line) for line in closing):
+        problems.append("строка «Дальше» не в конце ответа")
     if len(lines) > 1:
         problems.append("строка «Дальше» повторена")
     if not re.match(rf"{check['starts']}\b", lines[-1], re.I):
@@ -191,11 +209,21 @@ def probe_agent(agent, command, scenarios, root, markers, runner=run_probe):
                 out["stopped"] = "отказ по лимиту"
                 out["refused_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 break
-            out["results"][scenario["id"]] = {"status": "unchecked", "why": f"сбой программы агента, код {proc.returncode}"}
+            out["results"][scenario["id"]] = {"status": "unchecked", "why": f"сбой программы агента, код {proc.returncode}",
+                                              "detail": (proc.stderr or proc.stdout).strip()[-DETAIL_CHARS:]}
             continue
         problems = grade(reply, scenario["check"])
         out["results"][scenario["id"]] = {"status": "failed" if problems else "passed", "why": "; ".join(problems), "reply": reply}
+    discard_service_text(out["results"])
     return out
+
+
+def discard_service_text(results):
+    """Mark the replies "not checked" that repeat one text SAME_REPLIES times or more."""
+    times = Counter(row["reply"] for row in results.values() if "reply" in row)
+    for row in results.values():
+        if times[row.get("reply")] >= SAME_REPLIES:
+            row.update(status="unchecked", why="один и тот же текст на разные задания")
 
 
 def codex_block(snapshots, now):
@@ -233,22 +261,41 @@ def saved_runs(state_dir):
             run = json.loads(path.read_text(encoding="utf-8"))
             for key in ("started_at", "finished_at"):
                 run[key] = dt.datetime.fromisoformat(run[key])
-        except (ValueError, KeyError, OSError) as exc:
+        except (ValueError, KeyError, TypeError, OSError) as exc:
             print(f"пропущен прежний прогон {path.name}: {exc}", file=sys.stderr)
             continue
         runs.append(run)
     return runs
 
 
-def previous_week(runs, now):
-    """Newest run that is about a week old, or None: a repeat needs two weeks running."""
-    low, high = (dt.timedelta(days=days) for days in LAST_WEEK_DAYS)
-    return next((run for run in runs if low <= now - run["started_at"] <= high), None)
+def graded(run, agent):
+    """{scenario id: "passed" or "failed"} of one run; scenarios that were not checked are left out."""
+    results = (run.get("probes") or {}).get(agent, {}).get("results", {})
+    return {sid: row["status"] for sid, row in results.items() if row["status"] in ("passed", "failed")}
 
 
 def failed_ids(run, agent):
-    results = ((run or {}).get("probes") or {}).get(agent, {}).get("results", {})
-    return {sid for sid, row in results.items() if row["status"] == "failed"}
+    return {sid for sid, status in graded(run, agent).items() if status == "failed"}
+
+
+def failed_before(runs, now):
+    """{agent: ids failed the previous time they were graded}; `runs` are newest first."""
+    low, high = (dt.timedelta(days=days) for days in EARLIER_RUN_DAYS)
+    earlier = [run for run in runs if low <= now - run["started_at"] <= high]
+    out = {}
+    for agent in AGENTS:
+        last = {}
+        for run in earlier:
+            for sid, status in graded(run, agent).items():
+                last.setdefault(sid, status)
+        out[agent] = {sid for sid, status in last.items() if status == "failed"}
+    return out
+
+
+def repeated_failures(run, before):
+    """{agent name: sorted ids failed now and the previous time}, agents without any left out."""
+    both = {NAMES[a]: sorted(failed_ids(run, a) & before.get(a, set())) for a in AGENTS}
+    return {name: ids for name, ids in both.items() if ids}
 
 
 def percent(value):
@@ -280,19 +327,22 @@ def probe_line(agent, probe, total):
     return line + (f" ({'; '.join(details)})" if details else "")
 
 
-def message(run, previous, total, target):
+def message(run, before, total, target):
     live = {agent: tuple(pair) for agent, pair in run["live"].items()}
     lines = ["Паритет агентов за 7 дней.",
              "Ответы со строкой «Дальше»: " + "; ".join(live_line(a, live, target) for a in AGENTS) + ".",
-             "Пробы: " + "; ".join(probe_line(a, run["probes"][a], total) for a in AGENTS) + "."]
+             "Пробы (форма ответа, не верность совета): " + "; ".join(probe_line(a, run["probes"][a], total) for a in AGENTS) + "."]
     if run["instructions"]:
         lines.append("Инструкции в рабочей папке повреждены, пробы могли провалиться из-за этого: " + "; ".join(run["instructions"]) + ".")
-    repeated = [f"{NAMES[a]} {', '.join(sorted(both))}" for a in AGENTS if (both := failed_ids(run, a) & failed_ids(previous, a))]
+    if run["faults"]:
+        lines.append("Сбои самой сверки: " + "; ".join(run["faults"]) + ".")
+    repeated = [f"{name} {', '.join(ids)}" for name, ids in repeated_failures(run, before).items()]
     if repeated:
-        lines.append("Не прошли вторую неделю подряд: " + "; ".join(repeated) + ".")
+        lines.append("Не прошли второй раз подряд: " + "; ".join(repeated) + ".")
     refusals = [f"{NAMES[a]} {len(times)}" for a, times in run["limit_refusals"].items() if times]
     if refusals:
         lines.append(f"Отказы по лимиту: {', '.join(refusals)}. Внести в журнал отказов РП-592, прогон {run['run_id']}.")
+    lines.append("Отказы Claude в живой работе не измеряются, видны только отказы его проб.")
     return "\n".join(lines)
 
 
@@ -305,7 +355,7 @@ def probe_score(agent, probe, total):
     return f"{NAMES[agent]} {passed}/{total}" + (f" (не проверено {unchecked})" if unchecked else "")
 
 
-def summary(run, previous, total, target):
+def summary(run, before, total, target):
     """The text for the morning digest, most important first.
 
     notify-digest-render.py cuts a text to 300 characters when it opens with ⚠️ and to 200 otherwise,
@@ -315,33 +365,55 @@ def summary(run, previous, total, target):
     for agent in AGENTS:
         count, missing = run["live"].get(agent, (0, 0))
         if count < MIN_REPLIES:
-            small.append(NAMES[agent])
+            small.append(f"{NAMES[agent]} {count}")
             continue
         share = 100.0 * max(0, count - missing) / count
         (shares if share >= target else low).append(f"{NAMES[agent]} {percent(share)} %")
-    repeated = [f"{NAMES[a]} {len(both)}" for a in AGENTS if (both := failed_ids(run, a) & failed_ids(previous, a))]
+    repeated = [f"{name} {len(ids)}" for name, ids in repeated_failures(run, before).items()]
     parts = []
     if run["instructions"]:
         parts.append("Испорчены инструкции: " + ", ".join(name.split(" ")[0] for name in run["instructions"]) + ".")
+    if run["faults"]:
+        parts.append("Сбои сверки: " + "; ".join(run["faults"]) + ".")
     if low:
         parts.append(f"Строка «Дальше» реже {target:.0f} %: {', '.join(low)}.")
     if repeated:
-        parts.append(f"Пробы, проваленные и на прошлой неделе: {', '.join(repeated)}.")
+        parts.append(f"Пробы, проваленные второй раз подряд: {', '.join(repeated)}.")
     # A measurement that did not happen must not look like a quiet week; a planned skip of Codex may.
     unmeasured = [NAMES[a] for a in AGENTS if not run["probes"][a].get("skipped")
-                  and not any(row["status"] in ("passed", "failed") for row in run["probes"][a]["results"].values())]
+                  and not graded(run, a)]
     if unmeasured:
         parts.append(f"Пробы не состоялись: {', '.join(unmeasured)}.")
-    alarm = bool(parts) or len(small) == len(AGENTS)
+    incomplete = any(len(graded(run, a)) < total for a in AGENTS if not run["probes"][a].get("skipped"))
+    alarm = bool(parts) or incomplete or len(small) == len(AGENTS)
     if shares and not low:
         parts.append(f"Строка «Дальше»: {', '.join(shares)}.")
     if small:
-        parts.append(f"Мало ответов: {', '.join(small)}.")
+        parts.append(f"Мало ответов (нужно {MIN_REPLIES}): {', '.join(small)}.")
     refusals = [f"{NAMES[a]} {len(times)}" for a, times in run["limit_refusals"].items() if times]
     if refusals:
-        parts.append(f"Отказы по лимиту: {', '.join(refusals)}.")
-    parts.append("Пробы: " + ", ".join(probe_score(a, run["probes"][a], total) for a in AGENTS) + ".")
+        parts.append(f"Отказы по лимиту (Claude не измеряется): {', '.join(refusals)}.")
+    parts.append("Пробы (форма): " + ", ".join(probe_score(a, run["probes"][a], total) for a in AGENTS) + ".")
     return ("⚠️ " if alarm else "") + "Паритет агентов. " + " ".join(parts)
+
+
+def attempt(what, action, fallback, faults):
+    """Result of `action`; when it breaks, `fallback`, with the fault named for the message."""
+    try:
+        return action()
+    except Exception as exc:  # noqa: BLE001 - one broken part must not cost the whole weekly message
+        traceback.print_exc()
+        faults.append(f"{what} ({type(exc).__name__})")
+        return fallback
+
+
+def live_shares(parity, since, faults):
+    """{agent: (replies, replies without the line)}; empty, with a fault, when the logs cannot be trusted."""
+    logs = [str(Path.home() / ".claude" / "logs")]
+    if not parity.violations_logged(logs, since):
+        faults.append("нет записей о нарушениях стиля, доля ответов не посчитана")
+        return {}
+    return parity.next_line_stats(logs, since)
 
 
 def notify(text):
@@ -382,9 +454,13 @@ def main(argv):
     # a refusal in another conversation during those few minutes is in no run.
     counted_until = runs[0]["finished_at"].replace(tzinfo=None) if runs else since_utc
     since_utc = min(since_utc, counted_until)
-    live = parity.next_line_stats([str(home / ".claude" / "logs")], since_local)
-    _, snapshots, codex_refused = parity.codex_usage([home], since_utc)
-    _, kimi_refused = parity.kimi_usage([home], since_utc)
+    faults = []
+    if runs and runs[0].get("delivery") not in ACCEPTED_OUTCOMES:
+        faults.append(f"прошлое сообщение не доставлено, прогон {runs[0].get('run_id', '?')}")
+    live = attempt("доля ответов не посчитана", lambda: live_shares(parity, since_local, faults), {}, faults)
+    _, snapshots, codex_refused = attempt(
+        "расход Кодекса не прочитан", lambda: parity.codex_usage([home], since_utc), ({}, [], []), faults)
+    _, kimi_refused = attempt("расход Кими не прочитан", lambda: parity.kimi_usage([home], since_utc), ({}, []), faults)
 
     commands = {agent: agent_command(agent, opts.root, home) for agent in AGENTS}
     blocked = codex_block(snapshots, now)
@@ -393,7 +469,9 @@ def main(argv):
     def probe(agent):
         if agent == "codex" and blocked:
             return {"results": {}, "stopped": blocked, "refused_at": "", "skipped": True}
-        return probe_agent(agent, commands[agent], scenarios, opts.root, parity.LIMIT_MARKERS + EXTRA_LIMIT_MARKERS)
+        broken = {"results": {}, "stopped": "сбой проверки", "refused_at": ""}
+        return attempt(f"пробы {NAMES[agent]}", lambda: probe_agent(
+            agent, commands[agent], scenarios, opts.root, parity.LIMIT_MARKERS + EXTRA_LIMIT_MARKERS), broken, faults)
 
     # One conversation per agent at a time: three clients at once are enough load for the Mac.
     with ThreadPoolExecutor(max_workers=len(AGENTS)) as pool:
@@ -408,8 +486,9 @@ def main(argv):
 
     run = {"run_id": now.strftime("%Y-%m-%d-%H%M%S"), "started_at": now.isoformat(),
            "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(), "live": live,
-           "probes": probes, "limit_refusals": refusals, "instructions": instructions}
-    context = (run, previous_week(runs, now), len(scenarios), parity.NEXT_INTERIM)
+           "probes": probes, "limit_refusals": refusals, "instructions": instructions, "faults": faults}
+    before = attempt("прошлые прогоны не сравнены", lambda: failed_before(runs, now), {}, faults)
+    context = (run, before, len(scenarios), parity.NEXT_INTERIM)
     run["message"], run["summary"] = message(*context), summary(*context)
     print(run["message"], run["summary"], sep="\n\nВ сводку: ")
     if opts.dry_run:
