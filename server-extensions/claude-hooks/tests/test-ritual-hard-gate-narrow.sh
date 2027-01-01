@@ -1,15 +1,15 @@
 #!/bin/bash
-# test-ritual-hard-gate-narrow.sh -- ritual-hard-gate.sh (PreToolUse, narrow
-# scope, РП-484 Ф182, 13.10.2026). Denies only when the PILOT themselves
-# named a WP (РП-NNN/WP-NNN) in a user message AND no Ritual block has
-# appeared yet in the transcript. No nontriviality threshold applies here
-# (unlike ritual_detect_status) -- it must catch the
-# very first tool call of a session.
+# test-ritual-hard-gate-narrow.sh -- opening-gate.sh, parts 1 and 2: the session
+# and the Ritual (РП-484 Ф182, 13.10.2026; joined with the mailbox and the opening
+# message by WP-561 F125). Denies only when the conversation is bound to a WP by its
+# session or by the PILOT naming it in a user message. No nontriviality threshold
+# applies here (unlike ritual_detect_status): it must catch the very first change.
 
 set -uo pipefail
+export IWE_INBOX_ADMISSION_GATE=off  # the mailbox has its own suite
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOOK="$HOOK_DIR/ritual-hard-gate.sh"
+HOOK="$HOOK_DIR/opening-gate.sh"
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -63,12 +63,10 @@ P1="$TMP_DIR/p1"; mkdir -p "$P1/.claude/state"
 write_transcript "$P1/t.jsonl" "сделай что-то по РП-484"
 check "WP named, no ritual: denies" deny "$(decision_of "$(run_hook "$P1" "$P1/t.jsonl" sess-1 Bash)")"
 
-# === pilot named WP-N, ritual already shown -> allow, writes confirmed marker ===
+# === pilot named WP-N, ritual already shown -> allow ===
 P2="$TMP_DIR/p2"; mkdir -p "$P2/.claude/state"
 write_transcript "$P2/t.jsonl" "сделай что-то по WP-484" "$RITUAL_TEXT"
 check "WP named, ritual shown: allows" allow "$(decision_of "$(run_hook "$P2" "$P2/t.jsonl" sess-2 Bash)")"
-check "WP named, ritual shown: writes its own ritual-confirmed marker" yes \
-  "$([ -f "$P2/.claude/state/ritual-confirmed-sess-2" ] && echo yes || echo no)"
 
 # === WP-484 Ф267 п.4: Ritual stored in the conversation record counts as shown ===
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -76,8 +74,6 @@ R1="$TMP_DIR/r1"; mkdir -p "$R1/.claude/state"
 write_transcript "$R1/t.jsonl" "продолжай по РП-484"
 write_decl "$R1" sess-r1 WP-484 "$NOW"
 check "stored Ritual for the same WP: allows" allow "$(decision_of "$(run_hook "$R1" "$R1/t.jsonl" sess-r1 Bash)")"
-check "stored Ritual: writes no WP-less confirmed marker" no \
-  "$([ -f "$R1/.claude/state/ritual-confirmed-sess-r1" ] && echo yes || echo no)"
 
 R2="$TMP_DIR/r2"; mkdir -p "$R2/.claude/state"
 write_transcript "$R2/t.jsonl" "продолжай по РП-485"
@@ -181,12 +177,6 @@ P3="$TMP_DIR/p3"; mkdir -p "$P3/.claude/state"
 write_transcript "$P3/t.jsonl" "сделай что-то без номера"
 check "no WP named: allows (narrow scope only)" allow "$(decision_of "$(run_hook "$P3" "$P3/t.jsonl" sess-3 Bash)")"
 
-# === already-confirmed session (own marker set) -> allow regardless ===
-P4="$TMP_DIR/p4"; mkdir -p "$P4/.claude/state"
-write_transcript "$P4/t.jsonl" "сделай что-то по РП-484"
-touch "$P4/.claude/state/ritual-confirmed-sess-4"
-check "already-confirmed session: allows (skipped)" allow "$(decision_of "$(run_hook "$P4" "$P4/t.jsonl" sess-4 Bash)")"
-
 # === cold-review Critical #1 regression: Stop hook's ritual-checked-*
 # marker (written even on "absent") must NOT disarm this gate. ===
 P5="$TMP_DIR/p5"; mkdir -p "$P5/.claude/state"
@@ -198,7 +188,7 @@ check "ritual-checked marker (Stop hook's, absent status) does not disarm this g
 # === cold-review Critical #2 regression: a transcript that raises on read
 # (invalid UTF-8, not just a malformed JSON line -- read_transcript()
 # already tolerates those per-line) must fail OPEN (allow), not deny, in
-# both the WP lookup and ritual_block_present_now. ===
+# both the WP lookup and the search for a shown Ritual. ===
 P6="$TMP_DIR/p6"; mkdir -p "$P6/.claude/state"
 printf '\xff\xfe\x00invalid utf-8 garbage\x80\x81' > "$P6/t.jsonl"
 check "unreadable transcript: allows (fails open, not closed)" allow \
@@ -401,7 +391,7 @@ plant_session "$O" sess-o WP-484 ""
 check "F103: semaphore from a guard without the verdict field: allows" allow \
   "$(decision_of "$(run_hook_input "$O" "$O/t.jsonl" sess-o Bash "$COMMIT")")"
 check "F103: a pass without a verdict is logged" yes \
-  "$(grep -q 'event=no_verdict session=sess-o tool=Bash wp=WP-484 allowed' "$O/runtime/ritual-hard-gate.log" && echo yes || echo no)"
+  "$(grep -q 'event=no_verdict session=sess-o tool=Bash wp=WP-484 allowed' "$O/runtime/opening-gate.log" && echo yes || echo no)"
 
 # Pilot decision 05.12: a WP mentioned in passing does not move the session.
 X="$TMP_DIR/f103-mention"; mkdir -p "$X/.claude/state"
@@ -411,7 +401,7 @@ check "F103: another WP mentioned in passing: work on the session's WP goes on" 
   "$(decision_of "$(run_hook_input "$X" "$X/t.jsonl" sess-x Bash "$COMMIT")")"
 
 # Two sessions in one conversation: the WP the pilot names needs its own
-# Ritual; neither the marker nor a Ritual shown for the other WP covers it.
+# Ritual; a Ritual shown for the other WP does not cover it.
 Z="$TMP_DIR/f103-two"; mkdir -p "$Z/.claude/state"
 plant_session "$Z" sess-z WP-484 reminder
 mkdir -p "$Z/.iwe-runtime/sessions"
@@ -428,7 +418,6 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     for row in rows:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 PY2
-: > "$Z/.claude/state/ritual-confirmed-sess-z"
 check "F103: Ritual shown for WP-484 does not cover WP-485 (full): denies" deny \
   "$(decision_of "$(run_hook_input "$Z" "$Z/t.jsonl" sess-z Bash "$COMMIT")")"
 
@@ -461,8 +450,9 @@ check "I-70: the printed reclaim command has no stray words" yes \
   "$(case "$RECLAIM" in *'session-guard.sh" reclaim --agent claude-code') echo yes ;; *) echo no ;; esac)"
 check "I-70: the printed reclaim command passes the gate" allow \
   "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti "${RECLAIM:-git commit -m x}")")")"
-check "I-70: a Ritual marker does not stand in for the lost session" deny \
-  "$(: > "$L/.claude/state/ritual-confirmed-sess-l"; decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
+write_decl "$L" sess-l WP-621 "$NOW"
+check "I-70: a recorded Ritual does not stand in for the lost session" deny \
+  "$(decision_of "$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$COMMIT")")"
 OUT=$(run_hook_input "$L" "$L/t.jsonl" sess-l Bash "$(bash_ti 'W=/r; git -C $W fetch -q origin main')")
 check "I-70: a variable in git says why and how to read" "yes yes" \
   "$(has "$(reason_of "$OUT")" "git с подстановкой") $(has "$(reason_of "$OUT")" "напиши путь прямо")"

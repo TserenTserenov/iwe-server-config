@@ -7738,7 +7738,7 @@ $isolate_status_code $isolate_status_path"
     esac
     # WP-561 F103 (pilot decision 05.12): the opening summary. Read from the
     # card and mailbox that origin holds (both hosts and all agents publish
-    # there), recorded in the semaphore so ritual-hard-gate.sh reads one
+    # there), recorded in the semaphore so opening-gate.sh reads one
     # verdict instead of guessing the pause from chat text.
     OPEN_RITUAL_VERDICT=""
     OPEN_WP_LAST_SESSION=""
@@ -7801,7 +7801,7 @@ $isolate_status_code $isolate_status_path"
     # WP-484 Ф118: read by close-runner-gate.sh/close-gate-reminder.sh to pick
     # the enforcement path instead of assuming quick-close for every session.
     echo "close_path: ${CLOSE_PATH:-unknown}"
-    # WP-561 F103: read by ritual-hard-gate.sh (Ritual needed or not).
+    # WP-561 F103: read by opening-gate.sh (Ritual needed or not).
     [ -n "$OPEN_RITUAL_VERDICT" ] && echo "ritual_verdict: $OPEN_RITUAL_VERDICT"
     [ -n "$OPEN_WP_LAST_SESSION" ] && echo "wp_last_session: $OPEN_WP_LAST_SESSION"
     [ -n "$OPEN_INBOX_NEW" ] && echo "inbox_new: $OPEN_INBOX_NEW"
@@ -8071,7 +8071,7 @@ EOF
     esac
     echo "Итог открытия: новых писем в почте ${WP}: ${F103_INBOX_TEXT} · прошлая сессия РП: ${F103_LAST_TEXT} · Ритуал: ${F103_RITUAL_TEXT}. Дальше: разобрать почту, сверить карточку и фазы, показать пилоту одним сообщением."
     # WP-561 F110 (pilot decision 09.12): the opening message itself, ready to
-    # show, plus the record open-message-observer.sh checks against. Best-effort:
+    # show, plus the record opening-gate.sh checks against. Best-effort:
     # a failure here never fails `open`.
     F110_HELPER="$(dirname "${BASH_SOURCE[0]}")/session-open-message.py"
     if [ -f "$F110_HELPER" ] && [ -n "${OPEN_GOV_REPO:-}" ]; then

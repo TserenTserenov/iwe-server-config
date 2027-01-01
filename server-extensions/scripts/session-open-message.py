@@ -7,7 +7,7 @@ changes anything. The message is the receipt of the binding: which WP the
 change goes to and why, then the session line, new mail (only if any), what
 changed in the card since the previous session. On 08.12 an agent skipped it
 entirely and nothing noticed. The guard now prints the message ready-made,
-and open-message-observer.sh stops the first write until the agent's reply
+and opening-gate.sh stops the first write until the agent's reply
 carries the session id and the WP number (the agent clears it itself by
 showing the block).
 

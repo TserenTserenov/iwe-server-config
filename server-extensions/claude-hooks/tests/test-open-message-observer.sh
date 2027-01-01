@@ -1,12 +1,12 @@
 #!/bin/bash
 # test-open-message-observer.sh -- WP-561 F110: the opening message the guard
 # prints (scripts/session-open-message.py render) and the gate
-# (open-message-observer.sh) that stops a write made before it was shown.
+# (opening-gate.sh, part 4) that stops a write made before it was shown.
 
 set -uo pipefail
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOOK="$HOOK_DIR/open-message-observer.sh"
+HOOK="$HOOK_DIR/opening-gate.sh"
 HELPER="$(cd "$HOOK_DIR/../.." && pwd)/scripts/session-open-message.py"
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -88,13 +88,16 @@ PY
 }
 run_hook() {  # <conversation> <transcript> <tool> <tool_input json>
   printf '{"session_id":"%s","transcript_path":"%s","tool_name":"%s","tool_input":%s}' "$1" "$2" "$3" "$4" |
-    IWE_RUNTIME_DIR="$TMP_DIR" IWE_OPEN_MESSAGE_LOG="$TMP_DIR/log.jsonl" bash "$HOOK" 2>"$TMP_DIR/err.txt"
+    IWE_ROOT="$TMP_DIR" IWE_RUNTIME_DIR="$RUNTIME" bash "$HOOK" 2>"$TMP_DIR/err.txt"
 }
+settled() { [ -f "$RUNTIME/open-message/sid-1.done" ] && echo yes || echo no; }
 # Empty stdout is how a PreToolUse hook lets a call through.
 decision() { [ -z "$1" ] && { echo allow; return; }; printf '%s' "$1" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null; }
-mkdir -p "$TMP_DIR/open-message" "$TMP_DIR/sessions"
-cp "$STATE/conv-1.json" "$TMP_DIR/open-message/conv-1.json"
-: > "$TMP_DIR/sessions/claude-code-sid-1.open"   # the guard session is open
+RUNTIME="$TMP_DIR/.iwe-runtime"
+LOG="$RUNTIME/opening-gate.log"
+mkdir -p "$RUNTIME/open-message" "$RUNTIME/sessions"
+cp "$STATE/conv-1.json" "$RUNTIME/open-message/conv-1.json"
+: > "$RUNTIME/sessions/claude-code-sid-1.open"   # the guard session is open
 WRITE_INPUT='{"file_path":"/tmp/x.py","content":"x"}'
 
 # === message not shown -> the write is denied, the refusal carries the block
@@ -104,15 +107,20 @@ check "skipped: exit 0" 0 "$RC"
 check "skipped: write denied" deny "$(decision "$OUT")"
 check "skipped: refusal carries the block" yes \
   "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep -qF 'Изменение пойдёт по РП-9' && echo yes || echo no)"
-check "skipped: log record names what is missing" '["sid-1","РП-9"]' "$(jq -c '.missing' "$TMP_DIR/log.jsonl")"
-check "skipped: guard session not settled" no "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
+check "skipped: the refusal is logged" yes "$(has "$LOG" 'event=deny session=conv-1 tool=Write wp= basis=message')"
+check "skipped: guard session not settled" no "$(settled)"
+# A call sent together with the refused one has not seen the refusal: stopped too (F125)
+OUT=$(run_hook conv-1 "$TMP_DIR/t-skip.jsonl" Write "$WRITE_INPUT")
+check "same batch: denied" deny "$(decision "$OUT")"
+check "same batch: guard session not settled" no "$(settled)"
 # The retry passes even if the block is not in the transcript yet (one stop per session)
+touch -t 202612010000 "$RUNTIME/open-message/sid-1.denied"
 OUT=$(run_hook conv-1 "$TMP_DIR/t-skip.jsonl" Write "$WRITE_INPUT")
 check "retry: allowed" allow "$(decision "$OUT")"
-check "retry: logged as unconfirmed" '["blocked","passed_unconfirmed"]' \
-  "$(jq -sc 'map(.event)' "$TMP_DIR/log.jsonl")"
-check "retry: guard session settled" yes "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
-reset_gate() { rm -f "$TMP_DIR/open-message/sid-1.done" "$TMP_DIR/open-message/sid-1.denied"; }
+check "retry: logged as unconfirmed, with what is missing" yes \
+  "$(has "$LOG" 'event=message_unconfirmed session=conv-1 tool=Write wp=WP-9 missing=sid-1,РП-9')"
+check "retry: guard session settled" yes "$(settled)"
+reset_gate() { rm -f "$RUNTIME/open-message/sid-1.done" "$RUNTIME/open-message/sid-1.denied"; }
 
 # === only the session id, no WP -> still denied
 reset_gate
@@ -121,15 +129,15 @@ OUT=$(run_hook conv-1 "$TMP_DIR/t-sid.jsonl" Write "$WRITE_INPUT")
 check "no WP: denied" deny "$(decision "$OUT")"
 
 # === message shown (session id and the WP in any form) -> passes and settles
-rm -f "$TMP_DIR/log.jsonl"
+rm -f "$LOG"
 for form in "РП-9" "WP-9" "РП9"; do
   reset_gate
   transcript "$TMP_DIR/t-shown.jsonl" "**Изменение пойдёт по ${form}**: задача · Сессия:** sid-1"
   OUT=$(run_hook conv-1 "$TMP_DIR/t-shown.jsonl" Write "$WRITE_INPUT")
   check "shown with ${form}: allowed" allow "$(decision "$OUT")"
-  check "shown with ${form}: guard session settled" yes "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
+  check "shown with ${form}: guard session settled" yes "$(settled)"
 done
-check "shown: no log record" no "$([ -s "$TMP_DIR/log.jsonl" ] && echo yes || echo no)"
+check "shown: no log record" no "$([ -s "$LOG" ] && echo yes || echo no)"
 
 # === another WP whose number starts the same does not count (РП-91 is not РП-9)
 reset_gate
@@ -145,30 +153,30 @@ check "no timestamp: denied" deny "$(decision "$OUT")"
 
 # === a broken state file -> fails open, settles the guard session
 reset_gate
-cp "$TMP_DIR/open-message/conv-1.json" "$TMP_DIR/conv-1.good"
-jq 'del(.written_at)' "$TMP_DIR/conv-1.good" > "$TMP_DIR/open-message/conv-1.json"
+cp "$RUNTIME/open-message/conv-1.json" "$TMP_DIR/conv-1.good"
+jq 'del(.written_at)' "$TMP_DIR/conv-1.good" > "$RUNTIME/open-message/conv-1.json"
 OUT=$(run_hook conv-1 "$TMP_DIR/t-skip.jsonl" Write "$WRITE_INPUT"); RC=$?
 check "broken state: allowed" "0:allow" "$RC:$(decision "$OUT")"
-check "broken state: guard session settled" yes "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
-cp "$TMP_DIR/conv-1.good" "$TMP_DIR/open-message/conv-1.json"
+check "broken state: guard session settled" yes "$(settled)"
+cp "$TMP_DIR/conv-1.good" "$RUNTIME/open-message/conv-1.json"
 
 # === a read before the message is not a write -> passes, not settled
 reset_gate
 OUT=$(run_hook conv-1 "$TMP_DIR/t-skip.jsonl" Bash '{"command":"ls"}')
 check "read: allowed" allow "$(decision "$OUT")"
-check "read: guard session not settled" no "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
+check "read: guard session not settled" no "$(settled)"
 
 # === a subagent's write carries the parent's session: it passes (it could never clear the stop)
 OUT=$(printf '{"session_id":"conv-1","agent_id":"a1","transcript_path":"%s","tool_name":"Write","tool_input":%s}' \
-  "$TMP_DIR/t-skip.jsonl" "$WRITE_INPUT" | IWE_RUNTIME_DIR="$TMP_DIR" IWE_OPEN_MESSAGE_LOG="$TMP_DIR/log.jsonl" bash "$HOOK" 2>/dev/null)
+  "$TMP_DIR/t-skip.jsonl" "$WRITE_INPUT" | IWE_ROOT="$TMP_DIR" IWE_RUNTIME_DIR="$RUNTIME" bash "$HOOK" 2>/dev/null)
 check "subagent: allowed" allow "$(decision "$OUT")"
 
 # === the guard session is closed -> passes and settles (the close runner's own writes)
 reset_gate
-rm -f "$TMP_DIR/sessions/claude-code-sid-1.open"
+rm -f "$RUNTIME/sessions/claude-code-sid-1.open"
 OUT=$(run_hook conv-1 "$TMP_DIR/t-skip.jsonl" Write "$WRITE_INPUT")
 check "closed session: allowed" allow "$(decision "$OUT")"
-check "closed session: settled" yes "$([ -f "$TMP_DIR/open-message/sid-1.done" ] && echo yes || echo no)"
+check "closed session: settled" yes "$(settled)"
 
 # === a conversation without an opening record -> passes silently
 OUT=$(run_hook conv-x "$TMP_DIR/t-skip.jsonl" Write "$WRITE_INPUT"); RC=$?

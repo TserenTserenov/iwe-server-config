@@ -2,7 +2,7 @@
 # declare-intent.sh -- DP.SC.204 (pre-action intent gate). Writes a lightweight
 # record of what the calling agent is about to work on, BEFORE it calls any
 # tool: a WP number or an explicit "outside-wp" marker. Read by
-# ritual-hard-gate.sh and inbox-admission-gate.sh. Separate from DP.SC.201/DR-03's
+# opening-gate.sh. Separate from DP.SC.201/DR-03's
 # plan-hour admission machinery (plan_allocation.py) -- this is an
 # announcement, not an admission to a contested resource (pilot decision,
 # WP-561 F33, MC-sessions:2026-10/13/2026-10-13-07-wp561-f33-archgate-receiver).
@@ -16,11 +16,11 @@ if [[ ! "$INTENT" =~ ^(WP-[0-9]+|outside-wp)$ ]]; then
 fi
 shift
 # WP-484 Ф267 п.4: the pilot-agreed Ritual is kept in this per-conversation
-# record, so ritual-hard-gate.sh need not find it in the transcript again after
+# record, so opening-gate.sh need not find it in the transcript again after
 # the conversation is compacted (the summary names the WP, the Ritual text is gone).
 # WP-561 Ф94 part 2: --inbox-deferred keeps, next to the Ritual, the pilot's own
 # words that defer the triage of the WP inbox, bound to the server fingerprint of
-# its «новое» entries. .claude/hooks/inbox-admission-gate.sh admits work on it only
+# its «новое» entries. .claude/hooks/opening-gate.sh admits work on it only
 # while that fingerprint is unchanged and the words are in a message of the pilot.
 RITUAL=""
 RITUAL_REQUESTED=0

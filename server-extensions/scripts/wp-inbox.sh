@@ -16,7 +16,7 @@
 #                      F103, pilot decision 06.12): header «## И-N · date · из … · срочно · новое» and a line
 #                      «Срочно: <why>». An ordinary entry that arrives while a session of the WP works waits
 #                      for the next session or the pilot's request; an urgent one stops that session
-#                      (inbox-admission-gate.sh) until it is triaged. When marking an urgent entry, say in
+#                      (opening-gate.sh) until it is triaged. When marking an urgent entry, say in
 #                      --by whether the urgency held: «…; срочность: подтверждена» or «…; срочность: нет».
 #   wp-inbox.sh list   --wp WP-N [--all]       «новое» entries (with --all also «учтено»)
 #   wp-inbox.sh count  --wp WP-N               number of «новое» entries
