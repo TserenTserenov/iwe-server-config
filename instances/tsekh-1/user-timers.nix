@@ -250,9 +250,10 @@
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=WP-484 day close watchdog 23:30
+        Description=WP-484 day close watchdog 23:30, re-check of yesterday at 06:50 before the 07:00 digest
         [Timer]
         OnCalendar=*-*-* 23:30:00
+        OnCalendar=*-*-* 06:50:00 Asia/Nicosia
         Persistent=true
         [Install]
         WantedBy=timers.target
@@ -338,7 +339,7 @@
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=WP-625 informational alerts batch at 07:00 and 20:00 Cyprus time, retries at :10 and :20
+        Description=WP-625 informational alerts batch at 07:00 Cyprus time, retries at :10 and :20; the 20:00 run sends a missed batch and the heartbeat
 
         [Timer]
         OnCalendar=*-*-* 07,20:00,10,20:00 Asia/Nicosia
@@ -352,7 +353,7 @@
       text = ''
         [Unit]
         ConditionUser=tseren
-        Description=WP-625 batch of informational Grafana alerts (07:00 and 20:00 Cyprus time)
+        Description=WP-625 daily batch of informational Grafana alerts (07:00 Cyprus time)
 
         [Service]
         Type=oneshot
