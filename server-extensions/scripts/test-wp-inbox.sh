@@ -313,6 +313,33 @@ rc=0; inbox check-text --wp 15 < "$BOX15" >/dev/null 2>&1 || rc=$?
 check "все просьбы с итогом, «новых» нет: архив разрешён, код 0" "0" "$rc"
 rc=0; inbox resolve --wp 15 --id 1 --by "result=done; STUB-OK" --rev HEAD >/dev/null 2>&1 || rc=$?
 check "resolve с --rev: отказ (пишет в рабочую копию)" "2" "$rc"
+# Several letters in one call: the same decision for the listed ones only, all or none.
+mkdir -p "$REPO/inbox/WP-16"; echo card > "$REPO/inbox/WP-16/WP-16.md"
+BOX16="$REPO/inbox/WP-16/INBOX.md"
+for _ in 1 2 3 11; do inbox add --to WP-16 --from "РП-1" --pointer p --summary "справка" >/dev/null; done
+inbox add --to WP-16 --from "РП-1" --pointer p --summary "s" --ask "сделать" >/dev/null
+accounted() { sed -n 's/^## И-\([0-9]*\) · .* · учтено$/\1/p' "$BOX16" | tr '\n' ' '; }
+cp "$BOX16" "$REPO/box16.keep"
+for bad in "1,5" "1,99"; do
+  rc=0; inbox mark --wp 16 --id "$bad" --by "без адреса" >/dev/null 2>&1 || rc=$?
+  check "список $bad с отказом по одному письму: код 1" "1" "$rc"
+  check "список $bad с отказом по одному письму: ящик не тронут" "yes" "$(cmp -s "$REPO/box16.keep" "$BOX16" && echo yes || echo no)"
+done
+for bad in "1-3" "1, 2" "1," ",1" "все"; do
+  rc=0; inbox mark --wp 16 --id "$bad" --by "x" >/dev/null 2>&1 || rc=$?
+  check "--id «$bad» не список номеров: отказ, код 2" "2" "$rc"
+done
+sed 's/^\(## И-3 · .*\) · новое$/\1 · разобрано/' "$REPO/box16.keep" > "$BOX16"
+err=$(inbox mark --wp 16 --id 1,3 --by "x" 2>&1 >/dev/null || true)
+check "заголовок, правленный руками, внутри списка: отказ называет письмо" "yes" "$([[ "$err" == *"заголовок И-3 "* ]] && echo yes || echo no)"
+check "заголовок, правленный руками, внутри списка: ничего не помечено" "" "$(accounted)"
+cp "$REPO/box16.keep" "$BOX16"
+check "ответ называет каждое письмо один раз, даже при повторе номера" "И-1 помечена «учтено»|И-3 помечена «учтено»|" "$(inbox mark --wp 16 --id 1,3,1 --by "тест" | tr '\n' '|')"
+check "учтены только перечисленные" "1 3 " "$(accounted)"
+check "решение записано под каждым" "2" "$(grep -c '^Учтено: тест$' "$BOX16")"
+check "уже учтённое в списке пропущено, остальное помечено" "И-1 уже учтена|И-5 помечена «учтено»|" \
+  "$(inbox mark --wp 16 --id 1,5 --by "outcome=accepted; STUB-OK" | tr '\n' '|')"
+check "письма вне списков остались новыми" "2" "$(inbox count --wp 16)"
 rm -rf "$REPO/scripts"
 inbox add --to WP-15 --from "РП-5" --pointer p --summary "s" --ask "ещё" >/dev/null
 rc=0; err=$(inbox mark --wp 15 --id 4 --by "session=s; consent=c; place=Осталось; outcome=accepted" 2>&1 >/dev/null) || rc=$?

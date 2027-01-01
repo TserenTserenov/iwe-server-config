@@ -28,7 +28,9 @@
 #                      «Просьба: <text>». A request is not a reference: `mark` refuses it (see below).
 #                      An entry without --ask is a reference; if its text looks like a request
 #                      («ваша часть», «добавьте», «поставьте», «просим»), add only warns on stderr.
-#   wp-inbox.sh mark   --wp WP-N --id K --by "<who/what processed it>"   «новое» → «учтено», idempotent
+#   wp-inbox.sh mark   --wp WP-N --id K[,K2,…] --by "<who/what processed it>"   «новое» → «учтено», idempotent
+#                      Several numbers take the same decision, all or none: a refusal on one letter
+#                      leaves the mailbox as it was. Only the listed letters change; no ranges.
 #                      A request («· просьба ·» in the header) is marked only with a decision
 #                      that has an address: --by "session=…; consent=…; place=Осталось|Ф<N>;
 #                      outcome=accepted|done|forwarded|dropped[; commit=…|forward=…]"; mark asks
@@ -478,27 +480,35 @@ case "$cmd" in
     [[ -z "$out" ]] || printf '%s\n' "$out" | sha256_stdin
     ;;
   mark)
-    [[ "$id" =~ ^[0-9]+$ && -n "$by" ]] || die "mark требует числовой --id и --by"
+    [[ "$id" =~ ^[0-9]+(,[0-9]+)*$ && -n "$by" ]] || die "mark требует --by и --id: номер или номера через запятую без пробелов (12,15)"
     [[ -f "$box" ]] || die "у РП-$n нет ящика входящих" 1
-    header=$(LC_ALL=C grep -E "^## И-$id · " "$box" || true)
-    [[ -n "$header" ]] || die "в ящике РП-$n нет записи И-$id" 1
-    header="${header%$'\r'}"
-    if [[ "$header" == *" · учтено" ]]; then
-      echo "И-$id уже учтена"
-      exit 0
-    fi
-    # A request is not a reference (WP-503 F117): its decision carries an outcome and an address in
-    # the card, checked here by wp-inbox-decision.py check-ask (fail closed: no helper, no mark).
-    if [[ "$header" == *" · просьба · "* ]]; then
-      check_ask "$n" "$id" "$by" || die "И-$id в ящике РП-$n — просьба: пометка «учтено» отклонена (адрес в карточке и исход не подтверждены, см. выше)" 1
-    fi
+    ids=()
+    for one in ${id//,/ }; do
+      [[ " ${ids[*]-} " != *" $one "* ]] || continue
+      header=$(LC_ALL=C grep -E "^## И-$one · " "$box" || true)
+      [[ -n "$header" ]] || die "в ящике РП-$n нет записи И-$one" 1
+      header="${header%$'\r'}"
+      if [[ "$header" == *" · учтено" ]]; then
+        echo "И-$one уже учтена"
+        continue
+      fi
+      [[ "$header" == *" · новое" ]] || die "заголовок И-$one в ящике РП-$n не оканчивается на « · новое» (правили руками?) — не меняю; верните вид «## И-$one · дата · из … · новое»" 1
+      # A request is not a reference (WP-503 F117): its decision carries an outcome and an address in
+      # the card, checked here by wp-inbox-decision.py check-ask (fail closed: no helper, no mark).
+      if [[ "$header" == *" · просьба · "* ]]; then
+        check_ask "$n" "$one" "$by" || die "И-$one в ящике РП-$n — просьба: пометка «учтено» отклонена (адрес в карточке и исход не подтверждены, см. выше)" 1
+      fi
+      ids+=("$one")
+    done
+    [[ ${#ids[@]} -gt 0 ]] || exit 0
     tmp="$box.tmp.$$"
     # A CRLF header keeps its CR, and the «Учтено:» line gets one too: the file keeps its
     # line ends. A header that does not end in « · новое» (hand-edited) is not rewritten:
     # awk exits 3, the mailbox stays as it was, and mark refuses instead of reporting success.
     rc=0
-    LC_ALL=C awk -v id="$id" -v by="$(one_line "$by")" '
-      $0 ~ ("^## И-" id " · ") {
+    LC_ALL=C awk -v ids="${ids[*]}" -v by="$(one_line "$by")" '
+      BEGIN { gsub(/ /, "|", ids) }
+      $0 ~ ("^## И-(" ids ") · ") {
         cr = sub(/\r$/, "") ? "\r" : ""
         if (!sub(/ · новое$/, " · учтено")) { bad = 1; exit 3 }
         print $0 cr; print "Учтено: " by cr; next
@@ -508,11 +518,10 @@ case "$cmd" in
     ' "$box" > "$tmp" || rc=$?
     if [[ "$rc" -ne 0 ]]; then
       rm -f "$tmp"
-      [[ "$rc" -eq 3 ]] && die "заголовок И-$id в ящике РП-$n не оканчивается на « · новое» (правили руками?) — не меняю; верните вид «## И-$id · дата · из … · новое»" 1
       die "не удалось переписать ящик РП-$n (awk, код $rc) — ящик не изменён" 1
     fi
     mv "$tmp" "$box"
-    echo "И-$id помечена «учтено»"
+    printf 'И-%s помечена «учтено»\n' "${ids[@]}"
     ;;
   resolve)
     # Final outcome of a request that is already «учтено» (outcome=accepted): the fields are
