@@ -50,6 +50,12 @@ TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
 
 COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -n "$COMMAND" ] || exit 0
+# Both branches below need one of these words in the command. Any other call leaves
+# before the release lock, which reads every session mark twice (WP-561 F125).
+case "$COMMAND" in
+  *quick-close*|*commit*|*push*) ;;
+  *) exit 0 ;;
+esac
 
 SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 # Fallback (bug-2026-08-31-close-runner-gate-empty-session-id-breaks-witness-mapping,
@@ -115,7 +121,11 @@ fi
 # либо повторный проход циклом; один python3-вызов читает каждый файл ровно
 # один раз и печатает "MATCH" только если выбранный (freshest) кандидат несёт
 # close_path: peer-session.
-CLOSE_PATH_MATCH=$(python3 - "$IWE_ROOT/.iwe-runtime/sessions" "$SESSION_ID" <<'PYEOF'
+# A function, called only for a direct git commit/push after a declared close: it reads
+# every session mark (about 3000 files, 0.7 s), and every Bash call paid for that while
+# the answer was needed for these few (WP-561 F125).
+close_path_match() {
+  python3 - "$IWE_ROOT/.iwe-runtime/sessions" "$SESSION_ID" <<'PYEOF'
 import sys, glob, os
 
 def field(text, name):
@@ -154,26 +164,7 @@ for path in candidates:
 if best_text is not None and "close_path: peer-session" in best_text.splitlines():
     print("MATCH")
 PYEOF
-)
-# NB (bug-2026-08-31-close-runner-gate-owner-session-id-null-under-peer-session,
-# live diagnostic same day): CLOSE_PATH_MATCH is deliberately NOT checked here
-# anymore. It used to `exit 0` at this point -- before the quick-close-start
-# bookkeeping block below ever ran. That silently skipped the harness-session
-# mapping write AND the close-ticket issuance for any "process-runner.py start
-# quick-close" invoked from a peer-session-flagged conversation, producing a
-# permanently null owner_session_id on the resulting card even though the
-# payload session_id resolved correctly. Confirmed live: three real
-# `process-runner.py start quick-close` calls from this exact session (which
-# carries a `close_path: peer-session` semaphore) all hit this exit before the
-# fallback added earlier today (CLAUDE_CODE_SESSION_ID) ever got a chance to
-# matter -- that fallback was fixing a real but unrelated defect, not this one.
-# The Ф118 exemption's actual intent (19.08) was narrower: let a peer-session
-# `git commit`/`git push` through without the runner-required block below,
-# because peer-sessions normally close via close_obligation.py
-# cancel/close-override, not via this runner. It was never meant to suppress
-# bookkeeping for a quick-close start that a peer-session DOES issue directly
-# (as happened here). CLOSE_PATH_MATCH is checked again further down, right
-# before the git-commit/push block it was actually written to exempt.
+}
 
 RUNNER_MARKER_DIR="/tmp/iwe-close-runner-started"
 RUNNER_MARKER="$RUNNER_MARKER_DIR/$SESSION_ID_SAFE.flag"
@@ -324,30 +315,6 @@ sys.stdout.write(re.sub(r"(process-runner\.py\s+start\s+quick-close)", r"\1 --cl
   fi
 fi
 
-# WP-484 Ф118 (19.08) exemption, moved here from before the quick-close-start
-# bookkeeping block above (bug-2026-08-31-close-runner-gate-owner-session-id-
-# null-under-peer-session): a peer-session that declared its close_path in
-# advance has nothing left for THIS gate to check on a direct git commit/push
-# -- the runner is structurally not applicable to its close flow. That is
-# still true, but it must not also skip the bookkeeping above for a
-# quick-close start the peer-session issues directly (own bug, same day).
-# WP-561 F61 stage 2 (pilot decision 15.11, one close path): with the close route
-# switch on, the declaration no longer exempts -- a peer session with changes closes
-# through the runner like any other, so its direct commit after a close intent waits
-# for the runner card exactly as an ordinary session's does.
-. "${BASH_SOURCE[0]%/*}/lib/close-route-switch.sh" 2>/dev/null || {
-  echo "[close-runner-gate] lib/close-route-switch.sh не найден — выключатель пути закрытия считается выключенным" >&2
-  close_route_enforced() { return 1; }
-}
-if [ "$CLOSE_PATH_MATCH" = "MATCH" ]; then
-  if close_route_enforced "$IWE_ROOT"; then
-    echo "[close-runner-gate] session=$SESSION_ID_SAFE close_path=peer-session, исполнение по фактам включено — объявление от раннера не освобождает" >&2
-  else
-    echo "[close-runner-gate] session=$SESSION_ID_SAFE close_path=peer-session — раннер не требуется, гейт пропускает" >&2
-    exit 0
-  fi
-fi
-
 # Применимо к блокировке только прямой git commit/push. process-runner.py сам
 # вызывает git commit внутри commit-push.sh как subprocess — PreToolUse видит
 # только верхний Bash-вызов LLM (`python3 process-runner.py ...`), не увидит
@@ -377,6 +344,29 @@ echo "$NORMALIZED_COMMAND" | grep -qE "(^|[;&|(]) *(([A-Za-z_][A-Za-z0-9_]*=[^ ]
 SENTINEL="/tmp/iwe-close-intent/$SESSION_ID_SAFE.flag"
 # Close не объявлен в этой сессии (или sentinel не создан) — не мешать штатной работе.
 [ -f "$SENTINEL" ] || exit 0
+
+# WP-484 Ф118 (19.08) exemption: a peer-session that declared its close_path in
+# advance has nothing left for THIS gate to check on a direct git commit/push
+# -- the runner is structurally not applicable to its close flow. It must stay
+# below the quick-close-start bookkeeping: placed above it, the exemption skipped
+# the session mapping and the close ticket of a quick-close start the peer-session
+# issued itself (bug-2026-08-31-close-runner-gate-owner-session-id-null-under-peer-session).
+# WP-561 F61 stage 2 (pilot decision 15.11, one close path): with the close route
+# switch on, the declaration no longer exempts -- a peer session with changes closes
+# through the runner like any other, so its direct commit after a close intent waits
+# for the runner card exactly as an ordinary session's does.
+. "${BASH_SOURCE[0]%/*}/lib/close-route-switch.sh" 2>/dev/null || {
+  echo "[close-runner-gate] lib/close-route-switch.sh не найден — выключатель пути закрытия считается выключенным" >&2
+  close_route_enforced() { return 1; }
+}
+if [ "$(close_path_match)" = "MATCH" ]; then
+  if close_route_enforced "$IWE_ROOT"; then
+    echo "[close-runner-gate] session=$SESSION_ID_SAFE close_path=peer-session, исполнение по фактам включено — объявление от раннера не освобождает" >&2
+  else
+    echo "[close-runner-gate] session=$SESSION_ID_SAFE close_path=peer-session — раннер не требуется, гейт пропускает" >&2
+    exit 0
+  fi
+fi
 
 # WP-484 Ф74б-фикс (08.08, Claude Code): широкая эвристика («заливай/запуши» —
 # mode=warn) не должна ЖЁСТКО блокировать git commit/push здесь — иначе сегодняшний

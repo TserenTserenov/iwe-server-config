@@ -3,7 +3,7 @@
 # scope, РП-484 Ф182, 13.10.2026). Denies only when the PILOT themselves
 # named a WP (РП-NNN/WP-NNN) in a user message AND no Ritual block has
 # appeared yet in the transcript. No nontriviality threshold applies here
-# (unlike ritual_detect_status / ritual-pre-gate.sh) -- it must catch the
+# (unlike ritual_detect_status) -- it must catch the
 # very first tool call of a session.
 
 set -uo pipefail

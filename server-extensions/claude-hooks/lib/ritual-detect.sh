@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ritual-detect.sh -- shared detection of Ritual согласования block presence
 # in a session transcript (TACT-01). Factored out of ritual-shown-detector.sh
-# (РП-484 Ф182, 13.10.2026) so the Stop-hook observer, the warn-only
-# pre-gate and the hard gate all share one signature implementation
-# (ritual_signature.py) instead of drifting apart on separate copies.
+# (РП-484 Ф182, 13.10.2026) so the Stop-hook observer and the hard gate
+# share one signature implementation (ritual_signature.py) instead of
+# drifting apart on separate copies.
 #
 # RITUAL_LIB_DIR must point at this file's own directory -- callers source
 # it via an absolute path, so $PWD cannot be assumed.
@@ -101,71 +101,5 @@ try:
     print("yes" if found else "no")
 except Exception:
     print("error")
-PY
-}
-
-# ritual_prompt_wp_number TRANSCRIPT_PATH -> "WP-NNN" or "" (no match or an
-# unreadable transcript: fail-open): the WP named in the pilot's LATEST own
-# message. Only the latest one: scanning the whole session would arm the gate
-# for every later call once any message mentioned a WP (cold review
-# 13.10.2026). "Own" is decided by is_pilot_message: tool results and
-# background-task notifications are "user" records too, and the first tool
-# result of a turn used to erase the number (WP-170 Ф22, 27.12.2026).
-# Several numbers in one message → the first one; this gate does not referee.
-ritual_prompt_wp_number() {
-  local transcript_path="$1"
-  RITUAL_LIB_DIR="$RITUAL_LIB_DIR" TRANSCRIPT_PATH="$transcript_path" python3 <<'PY' 2>/dev/null || echo ""
-import os, re, sys
-
-sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
-import ritual_signature as rs
-from inbox_admission import is_pilot_message
-
-try:
-    pattern = re.compile(r"(?<!\w)(?:WP|РП)(?: ?[#№] ?|[-\u2010\u2011\u2013\u2014] ?)?(\d+)\b", re.IGNORECASE)  # РП-561, РП561, РП №561; not «РП 1» (WP-561 F92, 04.12)
-    last_user_text = ""
-    for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
-        if is_pilot_message(r):
-            last_user_text = rs.message_text(r)
-    m = pattern.search(last_user_text) if last_user_text else None
-    print(f"WP-{int(m.group(1))}" if m else "")  # РП-0561 is WP-561
-except Exception:
-    print("")
-PY
-}
-
-# transcript_has_read_of TRANSCRIPT_PATH PATH_SUBSTRING -> "yes"/"no": did
-# any Read tool_use in the transcript target a file_path containing this
-# substring? Used by session-handoff-gate.sh to confirm the agent actually
-# opened the flagged report.md, not just that the scanner printed its path.
-# Fails open ("no" on parse error is safe here — caller treats "no" as
-# "requirement not yet met", not as a reason to crash; the deny path it
-# feeds is itself fail-open at the hook's own top-level try/except).
-transcript_has_read_of() {
-  local transcript_path="$1"
-  local needle="$2"
-  RITUAL_LIB_DIR="$RITUAL_LIB_DIR" TRANSCRIPT_PATH="$transcript_path" NEEDLE="$needle" python3 <<'PY' 2>/dev/null || echo "no"
-import os, sys
-
-sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
-import ritual_signature as rs
-
-try:
-    needle = os.environ["NEEDLE"]
-    found = False
-    for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
-        if rs.role_of(r) != "assistant":
-            continue
-        for b in rs.text_blocks(r):
-            if b.get("type") == "tool_use" and b.get("name") == "Read":
-                fp = (b.get("input") or {}).get("file_path", "")
-                if needle in fp:
-                    found = True
-                    break
-        if found:
-            break
-    print("yes" if found else "no")
-except Exception:
-    print("no")
 PY
 }

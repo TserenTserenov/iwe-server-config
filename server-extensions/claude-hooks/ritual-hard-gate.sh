@@ -9,8 +9,8 @@
 # With a session the guard's opening verdict decides whether a Ritual is due;
 # without one the first write asks to open a session. Reads and the opening
 # bookkeeping (session mark, intent record, inbox triage) always pass. When
-# no WP is bound at all, this hook stays silent -- ritual-pre-gate.sh (same
-# PreToolUse point, warn-only) watches that case.
+# no WP is bound at all, this hook stays silent; session-open-gate.sh stops
+# the commit of such a conversation.
 #
 # Why PreToolUse and not UserPromptSubmit: verified same day
 # (claude-code-guide agent, two rounds) that a UserPromptSubmit block
@@ -47,11 +47,10 @@ esac
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$HOME/IWE}"
 STATE_DIR="$PROJECT_DIR/.claude/state"
-# ritual-confirmed-<session_id>: same OWN marker as ritual-pre-gate.sh (see
-# that file's comment -- NOT ritual-shown-detector.sh's ritual-checked-*,
-# which gets written on ANY ritual_status including "absent" and would
-# permanently disarm this gate on the first Stop otherwise, cold-review
-# 13.10.2026 Critical #1).
+# ritual-confirmed-<session_id>: this hook's OWN marker, NOT
+# ritual-shown-detector.sh's ritual-checked-*, which gets written on ANY
+# ritual_status including "absent" and would permanently disarm this gate on
+# the first Stop otherwise (cold-review 13.10.2026 Critical #1).
 CONFIRMED_MARKER="$STATE_DIR/ritual-confirmed-$SESSION_ID"
 
 # shellcheck source=lib/ritual-detect.sh

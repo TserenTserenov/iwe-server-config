@@ -231,5 +231,58 @@ else
 fi
 rm -rf "$HARNESS_MAP_DIR_TEST"
 
+# === Scenario 17 (WP-561 F125): session marks are read only for a direct commit/push
+# after a declared close. A named pipe among the marks blocks whoever opens it, so the
+# time limit tells a call that reads the marks (124) from one that does not (0).
+# macOS has the limiter only as gtimeout, from coreutils.
+TIME_LIMIT=$(command -v timeout || command -v gtimeout) \
+  || { echo "FAIL: neither timeout nor gtimeout found, scenario 17 needs one"; exit 1; }
+mkfifo "$SEM_DIR/claude-code-blocking.open"
+run_gate_limited() { # $1 = command, $2 = session_id → exit code, 124 = the marks were opened
+  jq -nc --arg c "$1" --arg s "$2" '{tool_name:"Bash",tool_input:{command:$c},session_id:$s}' \
+    | IWE_ROOT="$IWE_ROOT_TEST" "$TIME_LIMIT" 5 bash "$HOOK" >/dev/null 2>&1
+  echo $?
+}
+expect_limited() { # $1 = description, $2 = expected code, $3 = command, $4 = session_id
+  local got
+  got=$(run_gate_limited "$3" "$4")
+  if [ "$got" = "$2" ]; then
+    PASS=$((PASS+1))
+  else
+    FAIL=$((FAIL+1))
+    echo "FAIL: $1 (expected $2, got $got): $3"
+  fi
+}
+arm
+expect_limited "ordinary command does not read the session marks"            0   'ls -la'        "$SID"
+expect_limited "commit without a declared close does not read them either"   0   'git commit -m x' "sess-never-armed-$$"
+expect_limited "commit after a declared close reads them (the pipe is hit)" 124 'git commit -m x' "$SID"
+rm -f "$SEM_DIR/claude-code-blocking.open"
+
+# === Scenario 18 (WP-561 F125): an ordinary command leaves before the release lock;
+# a commit, a push and a quick-close start still go through it. The stub stands in for
+# the lock program and only records that it was called.
+LOCK_STUB="$IWE_ROOT_TEST/DS-my-strategy/scripts/session_local_release.py"
+LOCK_LOG="$IWE_ROOT_TEST/lock-calls"
+mkdir -p "$(dirname "$LOCK_STUB")"
+printf 'open(%s, "a").write("called\\n")\n' "'$LOCK_LOG'" > "$LOCK_STUB"
+expect_lock() { # $1 = yes|no, $2 = command
+  local got=no
+  rm -f "$LOCK_LOG"
+  run_gate "$2" >/dev/null
+  [ -s "$LOCK_LOG" ] && got=yes
+  if [ "$got" = "$1" ]; then
+    PASS=$((PASS+1))
+  else
+    FAIL=$((FAIL+1))
+    echo "FAIL: release lock called (expected $1, got $got): $2"
+  fi
+}
+expect_lock no  'ls -la'
+expect_lock no  'git -C repo status --short'
+expect_lock yes 'git commit -m x'
+expect_lock yes "$(printf 'git add x\ngit -C repo push')"
+expect_lock yes "$(printf 'python3 scripts/process-runner.py start \\\n  quick-close --slug x')"
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
