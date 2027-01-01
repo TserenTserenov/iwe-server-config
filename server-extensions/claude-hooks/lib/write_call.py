@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Is a tool call a write? Shared by ritual-hard-gate.sh and inbox-admission-gate.sh.
+"""Is a tool call a write? Shared by opening_gate.py (Claude) and agent_admission.py.
 
 WP-561 F92, pilot decision 04.12.2026: a conversation that changes nothing
 (research, a question, a check, showing the inbox) needs no Ritual, no session
@@ -34,11 +34,7 @@ database client inside it); nothing here sees that. A plain GET to an address
 that acts (a bot's sendMessage URL) is read as well, and so is ffprobe on a
 network address. The uuid one-liner imports `uuid`, and Python looks for it in
 the current folder first.
-
-CLI: `write_call.py classify [--wp WP-N]` reads the PreToolUse hook JSON on
-stdin and prints {"kind": ..., "reason": ...}.
 """
-import json
 import os
 import re
 import sys
@@ -982,25 +978,3 @@ def classify(tool_name, tool_input, cwd="", named_wp=""):
     if tool_name == "Bash":
         return classify_bash(tool_input.get("command") or "", cwd)
     return WRITE, tool_name or UNKNOWN_TOOL
-
-
-def main(argv):
-    args = argv[1:]
-    if not args or args[0] != "classify" or len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--wp"):
-        print("usage: write_call.py classify [--wp WP-N] < hook-input.json", file=sys.stderr)
-        return 2
-    named_wp = args[2] if len(args) == 3 else ""
-    data = json.load(sys.stdin)
-    tool_input = data.get("tool_input")
-    kind, reason = classify(
-        data.get("tool_name") or "",
-        tool_input if isinstance(tool_input, dict) else {},
-        data.get("cwd") or "",
-        named_wp,
-    )
-    print(json.dumps({"kind": kind, "reason": reason}, ensure_ascii=False))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

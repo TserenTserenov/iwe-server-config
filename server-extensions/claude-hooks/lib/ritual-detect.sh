@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # ritual-detect.sh -- shared detection of Ritual согласования block presence
 # in a session transcript (TACT-01). Factored out of ritual-shown-detector.sh
-# (РП-484 Ф182, 13.10.2026) so the Stop-hook observer and the hard gate
-# share one signature implementation (ritual_signature.py) instead of
-# drifting apart on separate copies.
+# (РП-484 Ф182, 13.10.2026). The signature itself is in ritual_signature.py,
+# shared with opening_gate.py.
 #
 # RITUAL_LIB_DIR must point at this file's own directory -- callers source
 # it via an absolute path, so $PWD cannot be assumed.
@@ -63,43 +62,5 @@ else:
 
 status = "text_and_pause" if pause_found else "text_only"
 print(json.dumps({"applies": True, "ritual_status": status, "total_records": total_records}))
-PY
-}
-
-# ritual_block_present_now TRANSCRIPT_PATH -> "yes"/"no"/"error": does an
-# assistant message ANYWHERE in the transcript so far already contain the
-# Ritual signature? No nontriviality threshold (unlike ritual_detect_status)
-# -- the hard gate fires on the FIRST tool call of a session, when
-# total_records may still be small and no prior tool_use exists yet; that
-# threshold exists only to protect the Stop-hook observer against flagging
-# sessions long after they ended, which does not apply here.
-#
-# "error" (transcript unreadable, encoding issue, any unexpected exception)
-# is a DISTINCT outcome from "no", not folded into it (cold-review
-# 13.10.2026, Critical #2): ritual-hard-gate.sh's deny path must fail OPEN
-# on a parse error, same as every other hook in this family (a missing jq
-# field already exits 0 elsewhere) -- treating "error" as "no" would make a
-# transient parse failure synchronously deny a legitimate Write/Edit/Bash
-# call fleet-wide, which is a correctness bug, not a design choice.
-ritual_block_present_now() {
-  local transcript_path="$1"
-  RITUAL_LIB_DIR="$RITUAL_LIB_DIR" TRANSCRIPT_PATH="$transcript_path" python3 <<'PY' 2>/dev/null || echo "error"
-import os, sys
-
-sys.path.insert(0, os.environ["RITUAL_LIB_DIR"])
-import ritual_signature as rs
-
-try:
-    found = False
-    for r in rs.read_transcript(os.environ["TRANSCRIPT_PATH"]):
-        if rs.role_of(r) != "assistant":
-            continue
-        text = rs.message_text(r)
-        if text and rs.ritual_block_present(text):
-            found = True
-            break
-    print("yes" if found else "no")
-except Exception:
-    print("error")
 PY
 }

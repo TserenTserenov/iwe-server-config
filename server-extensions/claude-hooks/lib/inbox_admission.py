@@ -1,28 +1,19 @@
 #!/usr/bin/env python3
-"""Inbox admission gate: logic behind .claude/hooks/inbox-admission-gate.sh.
+"""The WP mailbox and the WP of a conversation: functions behind the admission checks.
 
 WP-561 Ф94 part 2 (pilot decision 28.11.2026, design agreed with Codex in a
-peer session). The hook is the only caller. It runs in interactive Claude Code
-sessions (hooks of .claude/settings.json); Codex and Kimi do not read that
-file, so they are NOT covered by this gate.
+peer session). Used by opening_gate.py (Claude Code) and agent_admission.py
+(Codex and Kimi). A failure raises; the caller decides what it means.
 
-Every command prints one JSON object and exits 0. Any other exit code is an
-internal failure, which the hook turns into a logged allow (the gate must never
-lock the pilot out because of its own bug).
+  bash_allowed(command, cwd)
+      May the command run before the admission: reads and the triage commands.
 
-  prepare
-      stdin: the PreToolUse input. A call that is allowed before admission
-      whatever the WP is (reads, the triage commands, see bash_allowed) gives
-      {"action": "allow"} without touching the transcript. Otherwise
-      {"action": "check", "target_wp": "WP-N" or "", "blocked": "<the call>"}.
-
-  binding --session ID --transcript FILE --sessions-dir DIR
+  binding(sessions_dir, session, transcript)
       Which WP the conversation works on (WP-561 F103): its open session
       semaphore, else the pilot's latest own message:
       {"wp": "WP-N" or "", "verdict": "none|reminder|full" or "", "source": "..."}.
-      Also read by ritual-hard-gate.sh.
 
-  admit --wp WP-N ...
+  cmd_admit(opts)
       Checks admission for the named WP against the server inbox, the working
       copies of this conversation and its deferral record:
       {"decision": "allow"|"deny", "basis": "...", "message": "...", "notice": "..."}.
@@ -36,7 +27,6 @@ lock the pilot out because of its own bug).
       after an hour without a successful read the agent gets one notice.
 """
 
-import argparse
 import glob
 import hashlib
 import importlib.util
@@ -780,50 +770,6 @@ def card_target_wp(path, cwd):
 def _short(text, limit=160):
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def cmd_prepare(opts):
-    # Imported here, not at module level: write_call imports this module. An import
-    # or classifier failure falls into this gate's own policy (internal error ->
-    # allow, logged), unlike ritual-hard-gate.sh, which denies on a failed
-    # classification.
-    from write_call import WRITE, classify_bash, journal_path, temp_path
-
-    data = json.load(sys.stdin)
-    tool = data.get("tool_name") or ""
-    tool_input = data.get("tool_input")
-    if not isinstance(tool_input, dict):
-        tool_input = {}
-    if tool in ("Read", "Grep", "Glob"):
-        return {"action": "allow"}
-    target_wp = ""
-    if tool == "Bash":
-        command = tool_input.get("command") or ""
-        allowed, why = bash_allowed(command, data.get("cwd") or os.getcwd())
-        if allowed:
-            return {"action": "allow"}
-        # WP-561 F92 (pilot decision 04.12.2026): a conversation that changes
-        # nothing needs no triage; admission is checked from the first write.
-        kind, write_why = classify_bash(command, data.get("cwd") or os.getcwd())
-        if kind != WRITE:
-            return {"action": "allow"}
-        why = write_why or why
-        blocked = "Bash `" + _short(command) + "` (вне списка: " + why + ")"
-    elif tool in ("Edit", "Write", "MultiEdit"):
-        path = tool_input.get("file_path") or ""
-        if journal_path(path, data.get("cwd") or ""):
-            return {"action": "allow"}  # the conversation journal (WP-561 F92)
-        if temp_path(path, data.get("cwd") or ""):
-            return {"action": "allow"}  # a scratch file is not a change (WP-561 F103)
-        target_wp = card_target_wp(path, data.get("cwd") or "")
-        blocked = tool + " " + (path or "(путь не указан)")
-    else:
-        blocked = (
-            tool
-            + " "
-            + (tool_input.get("notebook_path") or tool_input.get("file_path") or "")
-        )
-    return {"action": "check", "target_wp": target_wp, "blocked": blocked.strip()}
 
 
 # --------------------------------------------------------------------------
@@ -1753,45 +1699,3 @@ def cmd_admit(opts):
         }
     write_last_good(opts, result["decision"] == "allow")
     return result
-
-
-def main(argv):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    sub = parser.add_subparsers(dest="command")
-    sub.add_parser("prepare")
-    admit = sub.add_parser("admit")
-    for name in (
-        "--wp",
-        "--session",
-        "--transcript",
-        "--gov-repo",
-        "--root",
-        "--runtime-dir",
-        "--sessions-dir",
-        "--blocked",
-    ):
-        admit.add_argument(name, required=True)
-    bind = sub.add_parser("binding")
-    for name in ("--session", "--transcript", "--sessions-dir"):
-        bind.add_argument(name, required=True)
-    shown = sub.add_parser("ritual-shown")
-    shown.add_argument("--transcript", required=True)
-    shown.add_argument("--wp", required=True)
-    opts = parser.parse_args(argv)
-    if opts.command == "prepare":
-        result = cmd_prepare(opts)
-    elif opts.command == "binding":
-        result = binding(opts.sessions_dir, opts.session, opts.transcript)
-    elif opts.command == "ritual-shown":
-        result = {"shown": ritual_shown_for(opts.transcript, opts.wp)}
-    elif opts.command == "admit":
-        opts.inbox_script = os.path.join(opts.root, "scripts", "wp-inbox.sh")
-        result = cmd_admit(opts)
-    else:
-        parser.error("command required")
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

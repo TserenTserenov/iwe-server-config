@@ -11,7 +11,7 @@
 # Claude+Kimi+Codex): блок на Stop физически не может сработать РАНЬШЕ
 # начала работы — Stop срабатывает, когда ход уже произведён и большая
 # часть вывода уже видна пилоту (стриминг). Поэтому блокирующая ветка
-# убрана целиком; запрет до начала работы ставит ritual-hard-gate.sh
+# убрана целиком; запрет до начала работы ставит opening-gate.sh
 # (PreToolUse).
 #
 # Не путать с полем session_opened.sync_gate_marker_present — то фиксирует
@@ -164,11 +164,6 @@ fi
 if [ "$LEDGER_WRITTEN" = "true" ]; then
   mkdir -p "$STATE_DIR"
   printf '%s\n' "$RITUAL_STATUS" > "$STATE_FILE"
-  # Уборка старых маркеров (>24ч) — тот же паттерн, что response-clarity-hook.sh.
-  # ritual-confirmed-* принадлежит ritual-hard-gate.sh
-  # (не этому хуку), но уборка живёт здесь централизованно, той же меткой
-  # времени — два отдельных find-а по одному state-каталогу не нужны.
-  find "$STATE_DIR" -maxdepth 1 -name "ritual-confirmed-*" -mmin +1440 -delete 2>/dev/null || true
   find "$STATE_DIR" -maxdepth 1 -name "ritual-checked-*" -mtime +30 -delete 2>/dev/null || true
 fi
 

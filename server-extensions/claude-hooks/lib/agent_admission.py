@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Ritual and inbox admission for Codex and Kimi (WP-592 F6, pilot decision 08.12.2026).
 
-Claude Code has ritual-hard-gate.sh and inbox-admission-gate.sh; both read the
-Claude transcript, so they cannot run for Codex or Kimi. This check decides from
+Claude Code has opening-gate.sh; it reads the Claude transcript, so it cannot
+run for Codex or Kimi. This check decides from
 the agent's own open session semaphore instead and never reads a transcript:
 
   1. reads, opening steps, inbox triage and the session journal always pass

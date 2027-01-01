@@ -1,5 +1,5 @@
 #!/bin/bash
-# test-inbox-admission-gate.sh -- inbox-admission-gate.sh (PreToolUse, WP-561 Ф94
+# test-inbox-admission-gate.sh -- opening-gate.sh, part 3: the WP mailbox (WP-561 Ф94
 # part 2) and declare-intent.sh --inbox-deferred, on a fixture governance repo
 # with a bare origin, a session working copy (worktree) and synthetic transcripts.
 #
@@ -37,7 +37,7 @@ set -uo pipefail
 TEST_BASH="${TEST_BASH:-bash}"
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HOOK="$HOOK_DIR/inbox-admission-gate.sh"
+HOOK="$HOOK_DIR/opening-gate.sh"
 ROOT="$(cd "$HOOK_DIR/../.." && pwd)"
 DECLARE="$ROOT/scripts/declare-intent.sh"
 DECISION_MODULE="${TEST_INBOX_DECISION_MODULE:-${IWE_WORKSPACE:-$HOME/IWE}/DS-my-strategy/scripts/wp-inbox-decision.py}"
@@ -60,7 +60,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 export IWE_ROOT="$TMP_DIR/iwe" IWE_RUNTIME_DIR="$TMP_DIR/iwe/.iwe-runtime"
 export IWE_WORKSPACE="$TMP_DIR/iwe" IWE_GOVERNANCE_REPO="DS-gov"
 export IWE_INBOX_ADMISSION_SERVER_TTL=0 CLAUDE_CODE_ENTRYPOINT=cli IWE_AGENT=claude-code
-LOG="$IWE_RUNTIME_DIR/inbox-admission-gate.log"
+LOG="$IWE_RUNTIME_DIR/opening-gate.log"
 SID="sess-1"
 
 # --- fixture: origin, canonical checkout, session working copy, writer ---------
@@ -74,7 +74,9 @@ mkdir -p "$TMP_DIR/scripts/lib" "$IWE_ROOT/.iwe-runtime/sessions"
 cp "$ROOT/scripts/wp-inbox.sh" "$TMP_DIR/scripts/wp-inbox.sh"
 cp "$ROOT/scripts/lib/run-limited.sh" "$TMP_DIR/scripts/lib/run-limited.sh"
 
-gitq() { git -c user.email=t@example.invalid -c user.name=fixture -c commit.gpgsign=false \
+# Without IWE_ROOT: on the author's server `git` is a guard that refuses writes
+# to a repository under that root.
+gitq() { env -u IWE_ROOT git -c user.email=t@example.invalid -c user.name=fixture -c commit.gpgsign=false \
   -c core.hooksPath=/dev/null "$@"; }
 inbox() { bash "$ROOT/scripts/wp-inbox.sh" "$@"; }
 
@@ -100,12 +102,18 @@ wp: WP-77
 harness_session_id: $SID
 governance_worktree: $WT
 EOF
+for n in 79 80; do
+  printf 'agent: claude-code\nsession_id: guard%s\nwp: WP-%s\nharness_session_id: sess-%s\nritual_verdict: none\n' \
+    "$n" "$n" "$n" > "$IWE_ROOT/.iwe-runtime/sessions/claude-code-guard$n.open"
+done
 
 # --- transcripts ------------------------------------------------------------------
 # write_transcript <path> <pilot text> [mode]: the pilot's message (origin human),
 # then an assistant tool call and its tool result as the LAST "user" record.
 # mode "spoof": the deferral words appear only outside the pilot's messages.
 # mode "old-wp": the pilot named the WP earlier, his latest message names none.
+# mode "ritual": the assistant showed the Ritual, so a conversation without a session
+#   mark passes the session question and reaches the mailbox.
 # mode "meta-only": the WP is named only by a skill injection and a task notification.
 write_transcript() {
   python3 - "$1" "$2" "${3:-plain}" <<'PY'
@@ -119,6 +127,9 @@ if mode == "old-wp":
     rows.append(human("Работаем по РП-77"))
     rows.append({"type": "assistant", "message": {"content": [{"type": "text", "text": "ок"}]}})
 rows.append(human(pilot))
+if mode == "ritual":
+    rows.append({"type": "assistant", "message": {"content": [{"type": "text", "text":
+        "> **Роль Claude:** инженер\n> **РП:** WP-77\n> **Целевой переход состояния:** нет"}]}})
 if mode == "spoof":
     rows.append({"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Предлагаю разбор ящика отложить."}]}})
@@ -141,6 +152,8 @@ PY
 
 T_NAMED="$TMP_DIR/t-named.jsonl";    write_transcript "$T_NAMED" "Работаем по РП-77, начинай"
 T_DEFER="$TMP_DIR/t-defer.jsonl";    write_transcript "$T_DEFER" $'Работаем по РП-77.\nРазбор ящика отложить'
+T_NAMED_RITUAL="$TMP_DIR/t-named-ritual.jsonl"; write_transcript "$T_NAMED_RITUAL" "Работаем по РП-77, начинай" ritual
+T_DEFER_RITUAL="$TMP_DIR/t-defer-ritual.jsonl"; write_transcript "$T_DEFER_RITUAL" $'Работаем по РП-77.\nРазбор ящика отложить' ritual
 T_SPOOF="$TMP_DIR/t-spoof.jsonl";    write_transcript "$T_SPOOF" "Работаем по РП-77, начинай" spoof
 T_OLD="$TMP_DIR/t-old.jsonl";        write_transcript "$T_OLD" "а теперь другое, без номера" old-wp
 T_META="$TMP_DIR/t-meta.jsonl";      write_transcript "$T_META" "продолжай" meta-only
@@ -164,6 +177,7 @@ decision_of() {  # <hook stdout> -> deny | allow | broken
   fi
 }
 reason_of() { printf '%s' "$1" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty'; }
+mailbox_basis_of() { sed -n "s/.*event=deny session=$1 .* basis=\([a-z_]*\).*/\1/p" "$LOG" | tail -1; }
 has() { printf '%s' "$1" | grep -qF -- "$2" && echo yes || echo no; }
 write_input() { jq -nc --arg p "$1" '{file_path: $p, content: "x"}'; }
 bash_input() { jq -nc --arg c "$1" '{command: $c}'; }
@@ -225,8 +239,9 @@ check "отсрочка до прихода И-2 продолжает дейст
 check "о пришедшей обычной И-2 агенту сообщено на оценку" yes \
   "$(has "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty')" "И-2")"
 plant_deferral sess-nobase "$FP_FIRST"
-OUT=$(hook "$T_DEFER" Write "$OTHER_FILE" sess-nobase)
-check "без отметки сессии та же отсрочка после новой записи не действует" deny "$(decision_of "$OUT")"
+OUT=$(hook "$T_DEFER_RITUAL" Write "$OTHER_FILE" sess-nobase)
+check "без отметки сессии та же отсрочка после новой записи не действует" "deny new_entries" \
+  "$(decision_of "$OUT") $(mailbox_basis_of sess-nobase)"
 # The newest opening decides: without a number there the baseline comes from
 # the mailbox history at its opening, not from the older semaphore's 0.
 plant_arrival_session sess-two 0 2026-12-06T08:00:00Z -a
@@ -377,7 +392,8 @@ gitq -C "$WRITER" commit -q -m restored-entry
 gitq -C "$WRITER" push -q origin main
 check "серверный текст снова совпадает с пометкой: разрешено" allow \
   "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE")")"
-check "пометки другой беседы не засчитываются" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE" sess-other)")"
+OUT=$(hook "$T_NAMED_RITUAL" Write "$OTHER_FILE" sess-other)
+check "пометки другой беседы не засчитываются" "deny new_entries" "$(decision_of "$OUT") $(mailbox_basis_of sess-other)"
 gitq -C "$WT" checkout -q -- inbox/WP-77/INBOX.md
 check "пометки сняты: снова отклонено" deny "$(decision_of "$(hook "$T_NAMED" Write "$OTHER_FILE")")"
 
@@ -435,7 +451,6 @@ check "новое явное решение пилота допускает но
   "$(decision_of "$(hook "$T_DEFER" Write "$OTHER_FILE")")"
 
 # === 5. no inbox file; server unreachable ===========================================
-# A conversation without an open session: the WP comes from the pilot's message.
 check "у РП нет ящика на сервере: разрешено" allow "$(decision_of "$(hook "$T_79" Write "$OTHER_FILE" sess-79)")"
 # WP-561 F103: with a session open, another WP in the message does not move the binding.
 check "сессия по РП-77, пилот упомянул РП-79: проверяется РП-77" deny "$(decision_of "$(hook "$T_79" Write "$OTHER_FILE")")"
@@ -472,8 +487,9 @@ check "кэш: сервер пропал в сессии с чистым ящи�
   "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE" sess-cache)")"
 check "кэш: сессия без даты открытия, сервер пропал: отклонено" deny \
   "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE")")"
-check "кэш: без сессии беседы сервер пропал: отклонено" deny \
-  "$(decision_of "$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED" Write "$OTHER_FILE" sess-cache-none)")"
+OUT=$(IWE_INBOX_ADMISSION_SERVER_TTL=300 hook "$T_NAMED_RITUAL" Write "$OTHER_FILE" sess-cache-none)
+check "кэш: без сессии беседы сервер пропал: отклонено" "deny read_error" \
+  "$(decision_of "$OUT") $(mailbox_basis_of sess-cache-none)"
 gitq -C "$WT" checkout -q -- inbox/WP-77/INBOX.md
 gitq -C "$GOV" remote set-url origin "$ORIGIN"
 
@@ -487,8 +503,8 @@ check "выключатель-переменная: разрешено" allow "$
 check "выключатель-переменная: запись в журнале" yes "$(grep -q 'event=kill_switch .*allowed: IWE_INBOX_ADMISSION_GATE=off' "$LOG" && echo yes || echo no)"
 OUT=$(IWE_INBOX_ADMISSION_PYTHON=/nonexistent/python3 hook "$T_NAMED" Write "$OTHER_FILE")
 check "сбой самой проверки (нет python): разрешено" allow "$(decision_of "$OUT")"
-check "сбой самой проверки: громкая строка в журнале" yes "$(grep -q 'event=internal_error session=sess-1 tool=Write allowed: prepare' "$LOG" && echo yes || echo no)"
-check "сбой самой проверки: предупреждение в stderr" yes "$(grep -q 'ВНИМАНИЕ: сбой самой проверки' "$TMP_DIR/hook-stderr.log" && echo yes || echo no)"
+check "сбой самой проверки: громкая строка в журнале" yes "$(grep -q 'event=internal_error allowed: program failed' "$LOG" && echo yes || echo no)"
+check "сбой самой проверки: предупреждение в stderr" yes "$(grep -q 'ВНИМАНИЕ: проверка не запустилась' "$TMP_DIR/hook-stderr.log" && echo yes || echo no)"
 # WP-561 F103: an open session of this conversation binds the WP, so a reply
 # without the number («да») no longer switches the gate off.
 check "пилот назвал РП раньше, последнее сообщение без номера: сессия держит РП" deny "$(decision_of "$(hook "$T_OLD" Write "$OTHER_FILE")")"

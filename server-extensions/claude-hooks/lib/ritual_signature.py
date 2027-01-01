@@ -2,9 +2,8 @@
 
 Single source of truth for "does this transcript text contain the Ritual
 согласования block" (protocol-open.md §Ритуал согласования, Шаг 1) --
-reused by ritual-detect.sh's bash functions so the Stop-hook observer, the
-warn-only pre-gate, and the hard gate never drift apart on what counts as
-"shown".
+reused by ritual-detect.sh's bash functions and opening_gate.py, so the
+Stop-hook observer and the gate never drift apart on what counts as "shown".
 """
 import json
 import re

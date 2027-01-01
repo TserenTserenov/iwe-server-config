@@ -172,13 +172,10 @@ age() {  # age <days> <file>: set the file's modification time that many days ba
   touch -t "$(date -v-"$1"d +%Y%m%d%H%M 2>/dev/null || date -d "$1 days ago" +%Y%m%d%H%M)" "$2"
 }
 age 40 "$P5/.claude/state/ritual-checked-stale"
-age 2 "$P5/.claude/state/ritual-confirmed-stale"
 age 2 "$P5/.claude/state/ritual-checked-recent"
 run_hook "$P5" "$P5/transcript.jsonl" sess-cleanup >/dev/null
 check "cleanup: старый маркер проверки удалён" no \
   "$([ -f "$P5/.claude/state/ritual-checked-stale" ] && echo yes || echo no)"
-check "cleanup: двухдневный маркер согласия удалён" no \
-  "$([ -f "$P5/.claude/state/ritual-confirmed-stale" ] && echo yes || echo no)"
 check "cleanup: двухдневный маркер проверки жив" yes \
   "$([ -f "$P5/.claude/state/ritual-checked-recent" ] && echo yes || echo no)"
 check "cleanup: свежий маркер проверки остался" yes \
