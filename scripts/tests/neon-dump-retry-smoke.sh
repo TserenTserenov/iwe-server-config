@@ -18,6 +18,7 @@ url="${*: -1}"
 db=${url##*/}
 db=${db%%\?*}
 echo "$db" >> "$WORK/calls"
+echo "$url" >> "$WORK/urls"
 calls=$(grep -cx "$db" "$WORK/calls")
 echo "dump of $db"
 case "$db" in
@@ -55,6 +56,7 @@ u:PWHEAD/PWTAIL h:5432
 u:PWHEADPWTAIL h:5432
 u:PWHEAD%2FPWTAIL h/flaky
 u:PWHEADPWTAIL h/healthy
+u:PWHEAD-pooler.PWTAIL ep-a-1-pooler.c-2.neon.tech/pooled?sslmode=require
 DBS
 
 awk '/writeShellScript "restic-neon-dump"/ { on = 1; next } on && /^  \047\047;$/ { exit } on' \
@@ -74,11 +76,15 @@ if grep -qE 'PWHEAD|PWTAIL' "$work/log"; then fail "password leaked to the log";
 expect_calls broken 3
 expect_calls flaky 2
 expect_calls healthy 1
+grep -q 'PWHEAD-pooler[.]PWTAIL@ep-a-1[.]c-2[.]neon[.]tech/pooled?sslmode=require$' "$work/urls" \
+  || fail "the dump must bypass the pooler host and keep the rest of the URL"
+[ "$(grep 'заменён на прямой' "$work/log")" = "  Адрес посредника заменён на прямой: pooled" ] \
+  || fail "only the rewritten address is reported"
 [ "$(cat "$work/out-fail-count")" = 8 ] || fail "fail count must be 8"
 [ "$(cat "$work/out/flaky.dump")" = "dump of flaky" ] || fail "flaky dump missing"
 [ "$(cat "$work/out/healthy.dump")" = "dump of healthy" ] || fail "healthy dump missing"
 [ ! -e "$work/out/broken.dump" ] || fail "truncated dump left for the snapshot"
-grep -q "OK=2 ОШИБКА=8" "$work/log" || fail "summary line"
+grep -q "OK=3 ОШИБКА=8" "$work/log" || fail "summary line"
 grep -q "server closed the connection" "$work/log" || fail "first error line is not logged"
 [ "$(tr '\n' ' ' < "$work/sleeps")" = "20 40 20 40 20 40 20 40 20 40 20 40 20 40 20 40 20 " ] || fail "pauses between attempts"
 echo "neon-dump-retry-smoke: OK"
