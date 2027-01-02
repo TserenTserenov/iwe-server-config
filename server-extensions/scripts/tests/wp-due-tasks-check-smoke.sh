@@ -87,7 +87,7 @@ check no  "$OUT" "⏰ И-14" "the date a deadline was moved from is not the dead
 check yes "$OUT" "⏰ И-15, срок 2026-12-03" "a plain number is not a new deadline"
 check yes "$OUT" "⏰ И-13, срок 2026-12-02" "a numbered item keeps its label"
 equals "$(grep -o '⏰ [^,]*' <<< "$OUT" | head -1)" "⏰ И-13" "the oldest deadline comes first"
-equals "$(wc -c < "$GH_LOG")" 0 "GitHub is not asked when no condition names a merge"
+equals "$(cat "$GH_LOG")" "" "GitHub is not asked when no condition names a merge"
 
 echo "scenario B: finished and foreign lines stay silent"
 OUT=$(run '- [x] И-1: отмечено; исполнитель: Claude; срок: 2026-12-01

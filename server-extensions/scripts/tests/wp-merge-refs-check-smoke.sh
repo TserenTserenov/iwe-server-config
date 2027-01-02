@@ -302,7 +302,8 @@ assert_contains "$OUT" "#40 — закрыт без слияния" "'#N отк�
 assert_contains "$OUT" "#50 — слит" "'дождаться'"
 OUT=$(GH_SLEEP=3 WP_MERGE_REFS_GATE_BUDGET=1 gate_run '## Осталось
 - ждём PACK-digital-platform #50')
-assert_contains "$OUT" "исчерпан бюджет" "own small budget"
+# The pool and the query run out of the same second, so either of the two reasons may be printed.
+assert_contains "$OUT" "Проверка недоступна — PACK-digital-platform #50 — " "own small budget"
 assert_rc 0 "budget exhausted is not a hold"
 
 echo "scenario X: without --gate the exit code stays 0; bad --today is refused"

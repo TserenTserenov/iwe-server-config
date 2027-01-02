@@ -169,15 +169,17 @@ def heading_liveness(title: str, phases: dict[str, str]) -> bool | None:
     return status in OPEN_PHASE_STATUSES
 
 
-def live_line_numbers(text: str) -> set[int]:
+def live_line_numbers(text: str, phases: dict[str, str] | None = None) -> set[int]:
     """Line numbers of the live place; front matter and other sections are not live.
 
     A section runs to the next heading of the same or a higher level; a phase heading decides
     for itself ("### Ф12" of a closed phase under "## Осталось" is not live), any other heading
-    inherits its parent.
+    inherits its parent. `phases` replaces the strict reader of the front matter (wp-due-tasks-check.py
+    passes the statuses of cards that keep `phases:` as a list).
     """
     lines = text.splitlines()
-    phases = frontmatter_phases(lines)
+    if phases is None:
+        phases = frontmatter_phases(lines)
     live: set[int] = set()
     in_front_matter = bool(lines) and lines[0].strip() == "---"
     stack: list[tuple[int, bool]] = []  # (heading level, live) of the enclosing sections
