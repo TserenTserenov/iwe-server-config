@@ -104,14 +104,14 @@ test -d ~/personal-guide || test -d ~/IWE/personal-guide && echo "repo OK" || ec
 ✅ Подключение завершено.
 
 Готовы основные команды для занятий:
-• /lesson [дата] — пройти занятие из assignments/
-• /lesson-close — закрыть занятие, push в workbook, обновить ЦД
+• /lesson [дата] — пройти занятие из guide/ и panel/
+• /lesson-close — закрыть занятие, push в lesson/, обновить ЦД
 
 Следующий шаг — запусти первый рендер руководства:
-• /personal-guide-render — Портной создаст 6 файлов в репо + первый assignment
+• /personal-guide-render — Портной создаст 6 файлов в репо + первое занятие
 
 Контур замкнут:
-  Портной → assignments/ → /lesson → /lesson-close → push → webhook → ЦД → завтрашний assignment
+  Портной → guide/ и panel/ → /lesson → /lesson-close → push lesson/ → webhook → ЦД → завтрашнее руководство
 ```
 
 ## Граничные случаи
