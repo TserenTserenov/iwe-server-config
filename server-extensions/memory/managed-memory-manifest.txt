@@ -14,6 +14,7 @@ protocol-work.md
 r-questionnaire.md
 repo-type-rules.md
 roles.md
+session-rare-cases.md
 sota-reference.md
 t-checklist.md
 templates-dayplan.md
