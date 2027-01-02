@@ -24,6 +24,7 @@ CONVERSATION, GUARD_SESSION, WP = "conv-1", "guard-1", "WP-9"
 RITUAL = f"> **Роль Claude:** x\n> **РП:** {WP} y\n> **Целевой переход состояния:** z"
 MESSAGE = f"Изменение пойдёт по РП-9. Сессия: {GUARD_SESSION}"
 MAIL_DENY = {"decision": "deny", "basis": "untriaged", "message": "РАЗБЕРИ ПОЧТУ"}
+CLOSE_RUN = "python3 scripts/process-runner.py start quick-close --slug x"
 MAIL_CLEAR = {"decision": "allow", "basis": "clear"}
 
 
@@ -208,6 +209,18 @@ class OpeningGateTest(unittest.TestCase):
         self.assert_parts(self.refusal(), False, False, True)
         self.say(MESSAGE)
         self.assertEqual(self.call(), {"additionalContext": "пришло письмо"})
+
+    def test_close_runner_is_not_asked(self):
+        self.open_session()
+        with mock.patch.dict(os.environ, {"IWE_WORKSPACE": "/r"}):
+            self.assertEqual(self.call(CLOSE_RUN, cwd="/r/DS-my-strategy"), {})
+        self.admit.assert_not_called()
+
+    def test_refused_form_names_the_one_that_passes(self):
+        self.open_session()
+        for run in (CLOSE_RUN, "python3 scripts/process-runner.py next quick-close-x-1"):
+            self.assertIn("отдельной командой", self.refusal(command=f"(cd /r && timeout 9 {run})"))
+        self.assertNotIn("отдельной командой", self.refusal())
 
 
 if __name__ == "__main__":

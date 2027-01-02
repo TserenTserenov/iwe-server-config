@@ -17,7 +17,11 @@ classify() returns one of:
                  scripts/journal-publish.sh: a text file under a dated
                  YYYY-MM/ folder of the sessions repository, no dot
                  components) and that script at its standard path (pilot
-                 decision 04.12: publishing the journal needs no close);
+                 decision 04.12: publishing the journal needs no close); and
+                 the standard session close (process-runner.py on a
+                 quick-close run) that publishes nothing but the journal and WP
+                 cards: it proves the session and the delivery, but not the
+                 Ritual or the mail (pilot decision 01.01.2027, WP-561 F125);
   write       -- everything else. A command this module does not recognise as
                  a reader is a write (allowlist, not denylist): unknown
                  programs, shell keywords, wrappers (sudo, eval, xargs ...),
@@ -35,6 +39,7 @@ that acts (a bot's sendMessage URL) is read as well, and so is ffprobe on a
 network address. The uuid one-liner imports `uuid`, and Python looks for it in
 the current folder first.
 """
+import json
 import os
 import re
 import sys
@@ -75,6 +80,8 @@ BOOKKEEPING_SCRIPTS = {
 # session id this way. Any other (IWE_CLOSE_DATE, IWE_LEDGER_DIR ...) would be kept
 # by --prepare for every later step of the close.
 DAY_CLOSE_START_ENV = frozenset(("IWE_SESSION_ID",))
+CLOSE_RUN_STEPS = frozenset(("next", "assign-r23", "submit-r23"))
+GOVERNANCE_REPO = os.environ.get("IWE_GOVERNANCE_REPO") or "DS-my-strategy"
 SESSION_GUARD_READS = frozenset(("owner-status", "markers"))
 # Scripts that commit, publish, archive, sync or run agents.
 WRITER_SCRIPTS = frozenset(
@@ -666,10 +673,52 @@ def _check_script(script, cwd):
     return any(_inside(real, root) for root in roots if root)
 
 
+def _runs_session_close(args):
+    """process-runner.py arguments: start quick-close, or a step of such a run."""
+    return args[:2] == ["start", "quick-close"] or (
+        len(args) > 1 and args[0] in CLOSE_RUN_STEPS and args[1].startswith("quick-close-"))
+
+
+def _standard_runner(script, cwd):
+    """scripts/process-runner.py inside the workspace: session copies live there too."""
+    workspace = os.environ.get("IWE_WORKSPACE") or os.path.join(os.path.expanduser("~"), "IWE")
+    real = os.path.realpath(os.path.join(cwd or "/", script))
+    return _inside(real, workspace) and real.endswith("/scripts/process-runner.py") and not SCRATCH_RE.match(real)
+
+
+def _published_by_close(args):
+    """The first path a close run would commit besides the journal and WP cards, or ""."""
+    for arg in args:
+        if "{" not in arg:
+            continue
+        try:  # from the brace on: the value may be glued to its option ('--input={…}')
+            for item in json.loads(arg[arg.index("{"):]).get("commits") or ():
+                if not item["paths"] or "commit" in item or "hash" in item:
+                    return "готовый коммит"
+                repo = os.path.basename(item["repo"])
+                for path in item["paths"]:
+                    journal = repo == "MC-sessions" and (path == "00-index.md" or JOURNAL_FILE_RE.match(path))
+                    card = repo == GOVERNANCE_REPO and path.startswith("inbox/") and card_target_wp("/" + path, "")
+                    if ".." in path.split("/") or not (journal or card):
+                        return path
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return "список commits не разобран"
+    return ""
+
+
 def _script(script, args, cwd):
     """Kind of a script run by path; None when the word is not a path or a known script."""
     script = _expand_known(script)
     base = _basename(script)
+    if base == "process-runner.py" and _runs_session_close(args) and _standard_runner(script, cwd):
+        try:
+            _check_session_ending(args)
+        except NotAllowed as why:
+            return WRITE, str(why)
+        published = _published_by_close(args)
+        if published:
+            return WRITE, "закрытие публикует изменения: " + published
+        return BOOKKEEPING, ""
     if base in WRITER_SCRIPTS:
         return WRITE, base
     if base in BOOKKEEPING_SCRIPTS:
@@ -724,22 +773,28 @@ def _split_assignments(words):
     return [w.split("=", 1)[0] for w in words[:k]], words[k:]
 
 
-def _ends_session(command):
-    """The command runs session-guard.sh close|heal, directly or through an interpreter."""
+def _session_ending(command):
+    """"guard" for session-guard.sh close|heal, "runner" for the close runner, run
+    directly or through an interpreter; "" for anything else."""
     if command and INTERPRETER_RE.match(_basename(command[0])):
         command = command[1:]
         while command and command[0].startswith("-"):
             command = command[1:]
-    return (len(command) > 1 and _basename(_expand_known(command[0])) == "session-guard.sh"
-            and command[1] in SESSION_ENDINGS)
+    base = _basename(_expand_known(command[0])) if len(command) > 1 else ""
+    if base == "session-guard.sh" and command[1] in SESSION_ENDINGS:
+        return "guard"
+    return "runner" if base == "process-runner.py" and _runs_session_close(command[1:]) else ""
 
 
 def _check_session_ending_chain(commands):
     """A variable set anywhere in the chain may reach the guard: an assignment on its
     own changes an already exported variable for every later command."""
     parts = [_split_assignments(_strip_reserved(words)) for words in commands]
-    if any(_ends_session(command) for _, command in parts):
-        _check_session_ending_env(name for names, _ in parts for name in names)
+    endings = {_session_ending(command) for _, command in parts} - {""}
+    if endings:
+        # Codex and Kimi name their session to the runner this way; it checks the owner.
+        known = {"IWE_SESSION_ID"} if endings == {"runner"} else set()
+        _check_session_ending_env({name for names, _ in parts for name in names} - known)
 
 
 def _simple(words, cwd):

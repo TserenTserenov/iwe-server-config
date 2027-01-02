@@ -56,6 +56,7 @@ SAFE_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 # refusal yet, so none counts as the retry after it (75 openings went unshown, F125).
 # Counted from the latest refusal, so a long batch does not outlast it.
 SAME_BATCH_SEC = 5
+CLOSE_RUN_RE = re.compile(r"process-runner\.py['\"]?\s+(?:start|next)\s+quick-close")
 RITUAL_WANTED = {
     "full": "полный Ритуал (новый РП): роль, работа, РП, ставка, класс, метод, оценка, модель — "
             "и согласие пилота",
@@ -346,7 +347,16 @@ class Gate:
             steps = "\n\n".join(f"{n}. {text}" for n, text in enumerate(texts, 1))
             texts = [f"Перед этим изменением не хватает шагов: {len(missing)}. Выполни все, затем повтори "
                      f"вызов.\n\n{steps}"]
-        return {"permissionDecision": "deny", "permissionDecisionReason": texts[0]}
+        return {"permissionDecision": "deny", "permissionDecisionReason": texts[0] + self.close_note()}
+
+    def close_note(self):
+        """The close runner passes, but only in a form the classifier can read."""
+        command = str(self.tool_input.get("command") or "")
+        if self.tool != "Bash" or not CLOSE_RUN_RE.search(command):
+            return ""
+        return ("\n\nЗакрытию сессии, которое публикует только журнал и карточку РП, эти шаги не нужны: "
+                "запусти его отдельной командой «cd <копия сессии> && python3 scripts/process-runner.py …» "
+                "без скобок вокруг и без timeout, номер прогона и значения впиши прямо.")
 
 
 def main():

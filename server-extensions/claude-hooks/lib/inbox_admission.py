@@ -692,12 +692,12 @@ def _trusted_script(command, cwd):
 
 
 def _check_session_ending(args):
-    """session-guard.sh close|heal: no loss-accepting flag, none hidden by an expansion."""
+    """session-guard.sh close|heal, close runner: no loss-accepting flag, none hidden by an expansion."""
     for arg in args:
         if arg in SESSION_ENDING_BYPASSES:
-            raise NotAllowed("session-guard.sh " + args[0] + " " + arg)
+            raise NotAllowed("закрытие сессии: " + args[0] + " " + arg)
         if arg.expands or not (arg.fully_quoted or LITERAL_ARG_RE.fullmatch(arg)):
-            raise NotAllowed("session-guard.sh " + args[0] + " с подстановкой в аргументах")
+            raise NotAllowed("закрытие сессии: " + args[0] + " с подстановкой в аргументах")
 
 
 def _check_session_ending_env(names):

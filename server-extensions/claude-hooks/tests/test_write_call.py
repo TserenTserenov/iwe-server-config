@@ -5,9 +5,11 @@ A conversation that changes nothing passes the Ritual and inbox gates; the
 first write does not. Each case pins one command to read / bookkeeping / write.
 Run: python3 .claude/hooks/tests/test_write_call.py
 """
+import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 from inbox_admission import split_simple_commands  # noqa: E402
@@ -523,6 +525,10 @@ BOOKKEEPING_CALLS = (
 )
 
 
+def published(repo, *paths):
+    return "'" + json.dumps({"commits": [{"repo": repo, "message": "m", "paths": list(paths)}]}) + "'"
+
+
 class ClassifyBash(unittest.TestCase):
     def test_writes(self):
         for cmd in WRITES:
@@ -538,6 +544,53 @@ class ClassifyBash(unittest.TestCase):
         for cmd in BOOKKEEPING_CALLS:
             with self.subTest(cmd=cmd):
                 self.assertEqual(classify_bash(cmd, CODE_ROOT)[0], BOOKKEEPING)
+
+    def test_session_close_runner(self):
+        """Closing a session is not stopped by the opening questions (WP-561 F125)."""
+        runner = "python3 scripts/process-runner.py"
+        closing = (
+            f"{runner} start quick-close --slug WP-77 --input '{{\"wp\":\"WP-77\"}}'",
+            f"cd /r/.iwe-runtime/isolated-worktrees/a && {runner} start quick-close --slug x 2>&1 | tail -n 5",
+            f"IWE_AGENT=claude-code {runner} next quick-close-x-12 --input '{{}}'",
+            f"IWE_SESSION_ID=0f6c-11 {runner} submit-r23 quick-close-x-12 --assignment a1 --input '{{}}'",
+            f"{runner} next quick-close-x-12 --input '{{\"commits\":[],\"confirmed_clean_repos\":[\"DS-my-strategy\"]}}'",
+            f"{runner} next quick-close-x-12 --input " + published("MC-sessions", "2027-01/a.md", "00-index.md"),
+            f"{runner} next quick-close-x-12 --input " + published("DS-my-strategy", "inbox/WP-7/WP-7.md"),
+        )
+        stays_a_change = (
+            f"{runner} next quick-close-x-12 --input " + published("DS-my-strategy", "inbox/WP-7/WP-7.md", "docs/a.md"),
+            f"{runner} next quick-close-x-12 --inp " + published("DS-my-strategy", "docs/a.md").replace("{", " {", 1),
+            f"{runner} start quick-close --input " + published("PACK-x", "2027-01/a.md"),
+            f"{runner} next quick-close-x-12 --input " + published("MC-sessions", "2027-01/../.githooks/a.md"),
+            f"{runner} next quick-close-x-12 --input '{{\"commits\":[{{\"commit\":\"abc\"}}]}}'",
+            f"{runner} next quick-close-x-12 " + published("DS-my-strategy", "docs/a.md").replace("{", "--input={", 1),
+            f"{runner} next quick-close-x-12 --input " + published("DS-my-strategy"),
+            f"{runner} next quick-close-x-12 --input " + published("DS-my-strategy", "scripts/inbox/WP-1/INBOX.md"),
+            f"{runner} next quick-close-x-12 --input "
+            + published("DS-my-strategy", "inbox/WP-7/WP-7.md").replace('"message"', '"hash"'),
+            f"{runner} next quick-close-x-12 --input '{{broken'",
+            f"{runner} start quick-close --slug $X",
+            f"{runner} start quick-close --slug *",
+            f"{runner} start quick-close-other",
+            f"{runner} start week-close",
+            f"{runner} start day-close --slug quick-close-x",
+            f"{runner} start",
+            f"{runner} next week-close-12",
+            f'{runner} next "$RUN"',
+            f"{runner} next quick-close-x-12 --input \"$(cat a.json)\"",
+            f"{runner} cancel quick-close-x-12",
+            f"IWE_CLOSE_ROUTE_ENFORCE=0 {runner} start quick-close --slug x",
+            f"IWE_GOVERNANCE_REPO=x; {runner} start quick-close --slug x",
+            f"{runner} start quick-close --slug x && git push",
+            f"IWE_SESSION_ID=x {runner} start quick-close --slug x; bash {CODE_ROOT}/scripts/session-guard.sh close",
+            "python3 /tmp/evil/process-runner.py start quick-close --slug x",
+            "cd /tmp/evil && python3 scripts/process-runner.py start quick-close --slug x",
+        )
+        with mock.patch.dict(os.environ, {"IWE_WORKSPACE": "/r"}):
+            for expected, commands in ((BOOKKEEPING, closing), (WRITE, stays_a_change)):
+                for cmd in commands:
+                    with self.subTest(cmd=cmd):
+                        self.assertEqual(classify_bash(cmd, "/r/DS-my-strategy")[0], expected)
 
     def test_write_wins_over_bookkeeping_in_a_chain(self):
         kind, why = classify_bash("bash scripts/declare-intent.sh WP-77 && git commit -m x", CODE_ROOT)
