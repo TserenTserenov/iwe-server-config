@@ -50,7 +50,8 @@ let
     ok_count=0
 
     # WP-602 F18 (26.12.2026): on 25-26.12 three runs in a row each lost one random DB
-    # (persona, learning, metabase) within a second of connecting; the cause is unknown.
+    # (persona, learning, metabase) within a second of connecting. The full error, "invalid
+    # server parameter", comes from PgBouncer, see the pooler host below.
     # Without a retry such a DB stays without a fresh copy until the next night.
     max_attempts=3
 
@@ -93,6 +94,10 @@ let
       label="$dbname"
       [[ "$url" =~ $safe_url ]] || label="строка $line_number списка баз"
       echo "  Дамп: $label"
+      # Neon's "-pooler" host is PgBouncer; the same host without the suffix is the database itself.
+      direct_url=$(printf '%s\n' "$url" | sed -E 's#^([^@]*@[^/?@]*)-pooler\.#\1.#')
+      [ "$direct_url" = "$url" ] || echo "  Адрес посредника заменён на прямой: $label"
+      url="$direct_url"
       attempt=1
       until dump_db "$url" "$dbname"; do
         # The whole error goes to the journal: its last line alone ("Query was: ...")
