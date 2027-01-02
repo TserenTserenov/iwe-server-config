@@ -1,0 +1,2 @@
+server-extensions/scripts/wp-due-tasks-check.py	wp-due-tasks-check-smoke.sh
+server-extensions/scripts/wp-merge-refs-check.py	wp-merge-refs-check-smoke.sh

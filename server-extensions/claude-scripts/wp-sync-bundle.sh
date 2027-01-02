@@ -69,6 +69,8 @@ ARCHIVE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/wp-a
 # WP-561 Ф60: real GitHub state of pull requests / branches the card names
 # (incident 10.11: a merge recorded only in a pack repo stayed invisible).
 MERGE_REFS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/wp-merge-refs-check.py"
+# WP-503 Ф116: tasks of the card whose date has passed or whose awaited merge has happened.
+DUE_TASKS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/wp-due-tasks-check.py"
 # WP-561 Ф74: state of external repositories (release branch, tags, issues, failed runs) next to the card.
 EXTERNAL_WATCH_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/wp-external-watch-check.py"
 REGISTRY_FILE="$STRATEGY_DIR/docs/WP-REGISTRY.md"
@@ -1112,6 +1114,17 @@ main() {
   else
     echo "## Запросы на слияние и ветки из карточки (РП-561 Ф60)"
     echo "- ⚠️ проверка недоступна: нет python3 или ${MERGE_REFS_SCRIPT}"
+    echo ""
+  fi
+
+  # WP-503 Ф116: a reminder, not drift, so no --drift-file. Never fatal.
+  local due_py
+  if due_py=$("$FIND_PYTHON3" --stdlib-only 2>/dev/null) && [[ -r "$DUE_TASKS_SCRIPT" ]]; then
+    "$due_py" "$DUE_TASKS_SCRIPT" "$wp_file" --workspace "$IWE_WORKSPACE" \
+      || { echo "- ⚠️ проверка сроков и условий не выполнена (код $?)"; echo ""; }
+  else
+    echo "## Дела с прошедшим сроком или наступившим условием, сверьте с фактом (РП-503 Ф116)"
+    echo "- ⚠️ проверка недоступна: нет python3 или ${DUE_TASKS_SCRIPT}"
     echo ""
   fi
 
